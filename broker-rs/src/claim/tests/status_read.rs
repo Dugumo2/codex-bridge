@@ -1331,11 +1331,8 @@ fn 关闭时静默取消在途读取() {
 
 #[test]
 fn 完成按调用方分派到各处理函数() {
+    // ContinueCheck、StopVerify、Reconcile、LateSettlement 的分派由各自的用例覆盖。
     for (caller, warning) in [
-        (
-            StatusCaller::ContinueCheck { round: 1 },
-            "状态读取调用点尚未迁移",
-        ),
         (StatusCaller::Settlement { attempt: 0 }, "状态读取调用点尚未迁移"),
         (
             StatusCaller::DerivedStopVerify {
