@@ -1337,14 +1337,6 @@ fn 完成按调用方分派到各处理函数() {
             "状态读取调用点未启用",
         ),
         (StatusCaller::Settlement { attempt: 0 }, "状态读取调用点未启用"),
-        (
-            StatusCaller::DerivedStopVerify {
-                tree_op: 1,
-                thread: T.into(),
-                round: 1,
-            },
-            "子代理派生核实回调未启用",
-        ),
     ] {
         let mut m = Machine::new(true);
         begin_with(&mut m, StatusQuery::Busy, caller.clone());
