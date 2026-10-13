@@ -20,6 +20,7 @@ pub mod relations;
 pub mod requests;
 pub mod results;
 pub mod runs;
+pub mod subagent_join;
 pub mod serve;
 pub mod stop;
 pub mod store;

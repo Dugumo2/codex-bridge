@@ -3,3 +3,7 @@ pub(crate) mod status_read;
 pub(crate) mod subagent;
 
 pub(crate) mod background;
+
+// 各模块单测可复用；独立集成测试也按 path 引入同一实现。
+#[allow(dead_code)]
+pub(crate) mod subagent_join;
