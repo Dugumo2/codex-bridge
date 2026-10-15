@@ -10,6 +10,7 @@ mod review;
 mod runs;
 mod settlement;
 mod upstream_error_policy;
+mod upstream_error_stall;
 mod upstream_error;
 
 fn apply(machine: &mut Machine, event: Event) -> Vec<Action> {
