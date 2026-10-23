@@ -14,6 +14,7 @@ mod upstream_error_child;
 mod upstream_error_policy;
 mod upstream_error_stall;
 mod upstream_error;
+mod wait_superseded;
 
 fn apply(machine: &mut Machine, event: Event) -> Vec<Action> {
     let (next, mut actions) = step(std::mem::take(machine), event);
