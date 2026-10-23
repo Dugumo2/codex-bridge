@@ -21,7 +21,7 @@ export class SubagentJoinHarness {
   async open(options: { pageSize?: number } = {}) {
     const module = pathToFileURL(join(import.meta.dir, "subagent-join-mock.ts")).href;
     writeMockCodexScript(this.tempDir, `import { createSubagentJoinMock } from ${JSON.stringify(module)};
-const mock = createSubagentJoinMock(message => process.stdout.write(JSON.stringify(message) + "\\n"), ${JSON.stringify(options)});
+const mock = createSubagentJoinMock((message, connectionId) => { if (connectionId === undefined || connectionId === "broker") process.stdout.write(JSON.stringify(message) + "\\n"); }, ${JSON.stringify(options)});
 let buffer = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", chunk => { buffer += chunk; let end; while ((end = buffer.indexOf("\\n")) >= 0) { const line = buffer.slice(0,end); buffer = buffer.slice(end+1); if (line.trim()) mock.handle(JSON.parse(line)); } });
