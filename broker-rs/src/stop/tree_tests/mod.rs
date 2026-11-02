@@ -15,6 +15,7 @@ mod derived;
 mod background_cleanup;
 mod gate;
 mod lifecycle;
+mod lineage;
 mod tree;
 
 pub(super) const P: &str = "父线程";
