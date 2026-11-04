@@ -19,6 +19,7 @@ pub mod proto;
 pub mod relations;
 pub mod requests;
 pub mod results;
+pub mod rollout;
 pub mod runs;
 pub mod subagent_join;
 pub mod serve;
