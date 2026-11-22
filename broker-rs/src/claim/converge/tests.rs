@@ -12,6 +12,7 @@ const R: &str = "run-convergence";
 
 mod causal_pairing;
 mod lineage;
+mod long_agent_path;
 mod message_floor_lost;
 mod parent_snapshot_hint;
 mod placeholder;
