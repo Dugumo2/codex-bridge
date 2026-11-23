@@ -353,7 +353,11 @@ impl Machine {
                     ChildWaiter::Run { thread: root, .. } if ready => {
                         self.submit_stream(&root, actions)
                     }
-                    ChildWaiter::Discovery(id) => self.discovery_start_sources(id, actions),
+                    ChildWaiter::Discovery(id) => {
+                        // 屏障放行算一次进展：期限续到「现在加空闲期」，不超过硬上限。
+                        self.discovery_extend_deadline(id);
+                        self.discovery_start_sources(id, actions);
+                    }
                     _ => {}
                 }
             }
@@ -401,6 +405,8 @@ impl Machine {
                             .or_default()
                             .push("attachmentMissing".into());
                     }
+                    // 屏障到期也计入进展计时（attachmentMissing 照常记下）。
+                    self.discovery_extend_deadline(id);
                     self.discovery_start_sources(id, actions);
                 }
             }
