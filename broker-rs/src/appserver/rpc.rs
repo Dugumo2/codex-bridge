@@ -20,16 +20,23 @@ const WRITE_LIMIT: Duration = Duration::from_secs(10);
 const MAX_ACKED_REPLIES: usize = crate::inbox::MAX_ITEMS;
 
 /// 传输损坏也必须占据原有入站队列中的位置，不能通过旁路抢先或迟到。
-pub(super) enum Inbound {
+/// `pub(crate)` 是因为 `core` 的集成测试要直接构造 `Oversize` 标记喂入。
+pub(crate) enum Inbound {
     Text(String),
     ObservationGap(String),
     /// 超大消息的信封标记；正文已被传输层丢弃。
-    Oversize(super::envelope::OversizeEnvelope),
+    Oversize(crate::appserver::envelope::OversizeEnvelope),
 }
 
 impl From<String> for Inbound {
     fn from(text: String) -> Self {
         Self::Text(text)
+    }
+}
+
+impl From<&str> for Inbound {
+    fn from(text: &str) -> Self {
+        Self::Text(text.to_owned())
     }
 }
 
@@ -82,15 +89,21 @@ enum ReplyTo {
 struct Pending {
     reply: ReplyTo,
     timer: AbortHandle,
+    /// 原请求方法；超大回包按方法生成提示话术（`thread/fork` 多一句「找到新线程」）。
+    method: String,
+    /// 转发 `thread/fork` 时记下参数是否带 `attachToSource: true`。
+    attach_to_source: bool,
 }
 
 impl State {
     fn observation_gap(&self, reason: impl Into<String>) {
+        self.observation_gap_in(reason.into(), None);
+    }
+    /// `thread` 是消息携带的线程号（信封能识别时），`None` 记全局缺口。
+    fn observation_gap_in(&self, reason: String, thread: Option<String>) {
         if self.closed_reason.is_none() {
             if let Some(events) = &self.events {
-                let _ = events.send(AppEvent::ObservationGap {
-                    reason: reason.into(),
-                });
+                let _ = events.send(AppEvent::ObservationGap { reason, thread });
             }
         }
     }
@@ -123,10 +136,10 @@ impl State {
         while self
             .timed_out
             .front()
-            .is_some_and(|(_, _, deadline)| now >= *deadline)
+            .is_some_and(|entry| now >= entry.deadline)
         {
-            let (_, tag, _) = self.timed_out.pop_front().unwrap();
-            self.discard_timeout(tag);
+            let entry = self.timed_out.pop_front().unwrap();
+            self.discard_timeout(entry.tag);
             tracing::warn!("RPC 迟到回包登记已满 10 分钟，丢弃");
         }
     }
@@ -138,6 +151,15 @@ impl State {
     fn evict_timeout(&self, tag: u64) {
         if let Some(events) = &self.events {
             let _ = events.send(AppEvent::LateEvicted { tag });
+        }
+    }
+    /// 迟到回包登记：除编号外保留方法与 `attach_to_source`，超大迟到回包要用它们生成话术。
+    fn push_timeout(&mut self, entry: LateEntry) {
+        self.timed_out.push_back(entry);
+        if self.timed_out.len() > crate::stop::MAX_LATE {
+            let retired = self.timed_out.pop_front().unwrap();
+            self.evict_timeout(retired.tag);
+            tracing::warn!("RPC 迟到回包登记超过 64 条，丢弃最旧登记");
         }
     }
     /// 交付一个请求的结果。必须在持有状态锁时调用，事件通道的入队顺序才与读入顺序一致。
@@ -160,6 +182,16 @@ impl State {
     }
 }
 
+/// 一条迟到回包登记：`id`/`tag` 定位请求，`deadline` 是丢弃时刻；
+/// `method`/`attach_to_source` 供超大迟到回包生成错误话术。
+struct LateEntry {
+    id: u64,
+    tag: u64,
+    deadline: tokio::time::Instant,
+    method: String,
+    attach_to_source: bool,
+}
+
 struct State {
     next_id: u64,
     acked: HashMap<u64, AckedReply>,
@@ -167,7 +199,7 @@ struct State {
     last_ack: Option<u64>,
     closed_sent: bool,
     pending: HashMap<u64, Pending>,
-    timed_out: VecDeque<(u64, u64, tokio::time::Instant)>,
+    timed_out: VecDeque<LateEntry>,
     server_requests: HashSet<String>,
     closed_reason: Option<String>,
     // 已受理回答先结算，随后发送 Closed 并释放发送端。
@@ -299,20 +331,16 @@ impl Shared {
                     return;
                 };
                 // 请求表保持数字 id 的精确类型；仅服务端请求使用 String(id) 去重。
-                let numeric_id = id.as_u64().or_else(|| {
-                    id.as_f64()
-                        .filter(|n| *n >= 0.0 && n.fract() == 0.0 && *n < u64::MAX as f64)
-                        .map(|n| n as u64)
-                });
+                let numeric_id = numeric_id(&id);
                 let pending = numeric_id.and_then(|id| state.pending.remove(&id));
                 if let Some(pending) = pending {
                     pending.timer.abort();
                     state.settle(pending.reply, reply);
                 } else if let Some(index) = numeric_id.and_then(|id| {
                     state.prune_timeouts();
-                    state.timed_out.iter().position(|(got, _, _)| *got == id)
+                    state.timed_out.iter().position(|entry| entry.id == id)
                 }) {
-                    let (_, tag, _) = state.timed_out.remove(index).unwrap();
+                    let tag = state.timed_out.remove(index).unwrap().tag;
                     if let Some(events) = &state.events {
                         let _ = events.send(AppEvent::LateReply { tag, result: reply });
                     }
@@ -343,10 +371,141 @@ impl Shared {
             }
         }
     }
+
+    /// 超大消息标记按信封类别分发：
+    /// 结果/错误回包结算对应请求（带结构化错误）；服务端请求回小错误并清去重；
+    /// 通知丢弃但记所属线程的缺口；无法识别记全局缺口。
+    /// 带 `method` 的标记一律不碰在途请求表，避免把同编号的请求误结算。
+    fn dispatch_oversize(
+        &self,
+        envelope: crate::appserver::envelope::OversizeEnvelope,
+        outbound: &mpsc::UnboundedSender<Outbound>,
+    ) {
+        use crate::appserver::envelope::EnvelopeKind;
+        let mut state = self.state.lock().unwrap();
+        if state.closed_reason.is_some() {
+            return;
+        }
+        let reason = |kind: &str| {
+            format!(
+                "超大入站消息（{} 字节超过 {} 字节上限），信封类别 {kind}，已丢弃",
+                envelope.bytes, envelope.limit
+            )
+        };
+        match &envelope.kind {
+            EnvelopeKind::Result | EnvelopeKind::Error { .. } => {
+                let numeric_id = envelope.id.as_ref().and_then(numeric_id);
+                let pending = numeric_id.and_then(|id| state.pending.remove(&id));
+                if let Some(pending) = pending {
+                    pending.timer.abort();
+                    let result =
+                        oversize_reply(&envelope, &pending.method, pending.attach_to_source);
+                    state.settle(pending.reply, result);
+                } else if let Some(index) = numeric_id.and_then(|id| {
+                    state.prune_timeouts();
+                    state.timed_out.iter().position(|entry| entry.id == id)
+                }) {
+                    let entry = state.timed_out.remove(index).unwrap();
+                    let result = oversize_reply(&envelope, &entry.method, entry.attach_to_source);
+                    if let Some(events) = &state.events {
+                        let _ = events.send(AppEvent::LateReply {
+                            tag: entry.tag,
+                            result,
+                        });
+                    }
+                } else if numeric_id.is_some_and(|id| id > 0 && id < state.next_id) {
+                    // 本连接的请求编号从 1 单调分配；清理业务登记不抹去服务器已回应的事实。
+                    if let Some(events) = &state.events {
+                        let _ = events.send(AppEvent::Responsive);
+                    }
+                } else {
+                    tracing::debug!(id = ?envelope.id, "忽略超大回包的未知编号");
+                }
+            }
+            EnvelopeKind::ServerRequest => {
+                if let Some(id) = envelope.id.clone() {
+                    let key = proto::request_id_key(&id);
+                    if state.server_requests.insert(key.clone()) {
+                        let message = proto::response_err(
+                            id,
+                            proto::error_object(
+                                proto::code::GENERAL_ERROR,
+                                "服务端请求超过 broker 的消息上限",
+                                None,
+                            ),
+                        );
+                        let failed = outbound
+                            .send(Outbound::Message(message.to_string()))
+                            .is_err();
+                        // `fail` 会再锁同一把 state：先放锁再上报，与另外三处一致。
+                        if failed {
+                            drop(state);
+                            self.fail("出站写任务已结束".to_owned());
+                            return;
+                        }
+                        state.server_requests.remove(&key);
+                    }
+                }
+                state.observation_gap_in(reason("服务端请求"), envelope.thread_id.clone());
+            }
+            EnvelopeKind::Notification => {
+                state.observation_gap_in(reason("通知"), envelope.thread_id.clone());
+            }
+            EnvelopeKind::Unrecognized => {
+                state.observation_gap_in(reason("无法识别"), None);
+            }
+        }
+    }
 }
 
 fn valid_id(id: &Value) -> bool {
     matches!(id, Value::Null | Value::String(_) | Value::Number(_))
+}
+
+/// 请求表保持数字 id 的精确类型；超大回包的 id 字段与 `dispatch` 同一套提取规则。
+fn numeric_id(id: &Value) -> Option<u64> {
+    id.as_u64().or_else(|| {
+        id.as_f64()
+            .filter(|n| *n >= 0.0 && n.fract() == 0.0 && *n < u64::MAX as f64)
+            .map(|n| n as u64)
+    })
+}
+
+/// 超大回包的结算值：结果包带 `OversizeResult` 变体（生成端
+/// 唯一在 `proto::oversize_reply_error`），错误包沿用 `Rpc` 变体、`data` 里带
+/// `upstreamCode` 等字段。错误对象形状只由 `proto` 产生，这里只做拆装。
+fn oversize_reply(
+    envelope: &crate::appserver::envelope::OversizeEnvelope,
+    method: &str,
+    attach_to_source: bool,
+) -> Result<Value, AppError> {
+    use crate::appserver::envelope::EnvelopeKind;
+    match envelope.kind {
+        EnvelopeKind::Result => Err(AppError::OversizeResult {
+            bytes: envelope.bytes,
+            limit: envelope.limit,
+            method: method.to_owned(),
+            attach_to_source,
+        }),
+        EnvelopeKind::Error { code } => {
+            let object = proto::oversize_reply_error(
+                proto::UpstreamReply::Error,
+                Some(code),
+                envelope.bytes,
+                envelope.limit,
+                method,
+                attach_to_source,
+            );
+            Err(AppError::Rpc {
+                code: object["code"]
+                    .as_i64()
+                    .unwrap_or(proto::code::GENERAL_ERROR),
+                message: object["message"].as_str().unwrap_or_default().to_owned(),
+                data: object.get("data").cloned(),
+            })
+        }
+        _ => unreachable!("dispatch_oversize 只对结果与错误回包调用"),
+    }
 }
 
 /// 可克隆的非阻塞句柄；所有调用共用一把短锁和一个出站队列。
@@ -483,6 +642,8 @@ impl ClientHandle {
                             Pending {
                                 reply: ReplyTo::DurableLate(tag),
                                 timer: pending.timer,
+                                method: pending.method,
+                                attach_to_source: pending.attach_to_source,
                             },
                         );
                         if let Some(events) = &state.events {
@@ -497,12 +658,13 @@ impl ClientHandle {
                         let late_deadline = tokio::time::Instant::now()
                             + Duration::from_millis(crate::stop::LATE_MS);
                         state.prune_timeouts();
-                        state.timed_out.push_back((id, tag, late_deadline));
-                        if state.timed_out.len() > crate::stop::MAX_LATE {
-                            let (_, retired, _) = state.timed_out.pop_front().unwrap();
-                            state.evict_timeout(retired);
-                            tracing::warn!("RPC 迟到回包登记超过 64 条，丢弃最旧登记");
-                        }
+                        state.push_timeout(LateEntry {
+                            id,
+                            tag,
+                            deadline: late_deadline,
+                            method: pending.method.clone(),
+                            attach_to_source: pending.attach_to_source,
+                        });
                         if let Some(events) = &state.events {
                             let _ = events.send(AppEvent::TimedOut {
                                 tag,
@@ -528,6 +690,14 @@ impl ClientHandle {
             Pending {
                 reply,
                 timer: timer.abort_handle(),
+                method: method.to_owned(),
+                // 转发 `thread/fork` 时记下参数是否带 `attachToSource: true`。
+                attach_to_source: method == "thread/fork"
+                    && params
+                        .as_ref()
+                        .and_then(|p| p.get("attachToSource"))
+                        .and_then(Value::as_bool)
+                        == Some(true),
             },
         );
         let failed = self
@@ -551,7 +721,7 @@ impl ClientHandle {
             .lock()
             .unwrap()
             .timed_out
-            .retain(|(_, got, _)| *got != tag);
+            .retain(|entry| entry.tag != tag);
     }
 
     /// 不回答某个服务端请求（交给真正的 owner）：把它移出「处理中」，
@@ -740,7 +910,7 @@ where
     new_client_inbound(inbound, writer, cleanup, request_timeout_ms)
 }
 
-pub(super) fn new_client_inbound<I, W, C, F>(
+pub(crate) fn new_client_inbound<I, W, C, F>(
     mut inbound: mpsc::UnboundedReceiver<I>,
     mut writer: W,
     cleanup: C,
@@ -783,6 +953,7 @@ where
         timeout_ms: request_timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS),
     });
     let reader_shared = shared.clone();
+    let reader_outbound = outbound.clone();
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -793,15 +964,7 @@ where
                     Some(message) => match message.into() {
                         Inbound::Text(text) => reader_shared.dispatch(&text),
                         Inbound::ObservationGap(reason) => reader_shared.state.lock().unwrap().observation_gap(reason),
-                        // 暂记全局观察缺口、丢弃；后续按信封类别分发。
-                        Inbound::Oversize(envelope) => reader_shared
-                            .state
-                            .lock()
-                            .unwrap()
-                            .observation_gap(format!(
-                                "超大入站消息（{} 字节超过 {} 字节上限），信封类别 {:?}，已丢弃",
-                                envelope.bytes, envelope.limit, envelope.kind
-                            )),
+                        Inbound::Oversize(envelope) => reader_shared.dispatch_oversize(envelope, &reader_outbound),
                     },
                     None => {
                         reader_shared.fail("入站传输已结束".into());
@@ -885,7 +1048,7 @@ mod tests {
 
     struct Memory {
         client: ClientHandle,
-        input: mpsc::UnboundedSender<String>,
+        input: mpsc::UnboundedSender<Inbound>,
         output: mpsc::UnboundedReceiver<String>,
         events: mpsc::UnboundedReceiver<AppEvent>,
     }
@@ -894,7 +1057,7 @@ mod tests {
         fn new(timeout_ms: Option<u64>) -> Self {
             let (input, inbound) = mpsc::unbounded_channel();
             let (outbound, output) = mpsc::unbounded_channel();
-            let (client, events) = new_client(inbound, outbound, || async {}, timeout_ms);
+            let (client, events) = new_client_inbound(inbound, outbound, || async {}, timeout_ms);
             Self {
                 client,
                 input,
@@ -904,11 +1067,40 @@ mod tests {
         }
 
         fn feed(&self, value: Value) {
-            self.input.send(value.to_string()).unwrap();
+            self.input.send(Inbound::Text(value.to_string())).unwrap();
+        }
+
+        /// 超大消息的信封标记（正文已被传输层丢弃），与线上 FramedInbound::Oversize 等价。
+        fn feed_oversize(
+            &self,
+            kind: crate::appserver::envelope::EnvelopeKind,
+            id: Option<Value>,
+            method: Option<&str>,
+            thread_id: Option<&str>,
+        ) {
+            self.input
+                .send(Inbound::Oversize(
+                    crate::appserver::envelope::OversizeEnvelope {
+                        kind,
+                        id,
+                        method: method.map(str::to_owned),
+                        thread_id: thread_id.map(str::to_owned),
+                        bytes: 12_000_000,
+                        limit: 10 * 1024 * 1024,
+                    },
+                ))
+                .unwrap();
         }
 
         async fn sent(&mut self) -> Value {
-            serde_json::from_str(&self.output.recv().await.unwrap()).unwrap()
+            // 「不回上游」的实现会在测试里立即断言失败，而不是挂住。
+            serde_json::from_str(
+                &tokio::time::timeout(Duration::from_secs(10), self.output.recv())
+                    .await
+                    .expect("等待出站消息超时")
+                    .unwrap(),
+            )
+            .unwrap()
         }
 
         async fn barrier(&mut self) {
@@ -1315,7 +1507,7 @@ mod tests {
                 .timed_out
                 .front()
                 .unwrap()
-                .2
+                .deadline
                 .into_std(),
             deadline
         );
@@ -1569,7 +1761,7 @@ mod tests {
         let mut m = Memory::new(None);
         let request = m.client.request("good", None, None);
         m.sent().await;
-        m.input.send("{bad".into()).unwrap();
+        m.input.send(Inbound::Text("{bad".into())).unwrap();
         for value in [
             json!([]),
             json!({"id":1}),
@@ -2057,6 +2249,361 @@ mod tests {
         assert!(m.events.recv().await.is_none());
         assert!(m.client.respond_acked(1, json!(1), Ok(json!({}))).is_err());
         assert!(m.client.respond_acked(1, json!(1), Ok(json!({}))).is_err());
+    }
+
+    // ── 超大消息标记的分发与错误回报 ──
+
+    fn oversize_data(result: &Result<Value, AppError>) -> &serde_json::Map<String, Value> {
+        match result {
+            Err(AppError::OversizeResult { .. }) => {
+                panic!("OversizeResult 在 rpc 层不直接带错误对象字段");
+            }
+            Err(AppError::Rpc {
+                code,
+                data: Some(data),
+                ..
+            }) => {
+                assert_eq!(*code, proto::code::GENERAL_ERROR);
+                data.as_object().unwrap()
+            }
+            other => panic!("超大回包应结算为结构化错误：{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn 超大结果回包结算在途请求为带结构化原因的错误() {
+        let mut m = Memory::new(None);
+        m.client
+            .request_ordered("thread/read", None, None, 7)
+            .unwrap();
+        let sent = m.sent().await;
+        m.feed_oversize(
+            crate::appserver::envelope::EnvelopeKind::Result,
+            Some(sent["id"].clone()),
+            None,
+            None,
+        );
+        match m.events.recv().await.unwrap() {
+            AppEvent::Reply { tag, result } => {
+                assert_eq!(tag, 7);
+                match &result {
+                    Err(AppError::OversizeResult { method, .. }) => {
+                        assert_eq!(method, "thread/read")
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+        m.client.close().await;
+    }
+
+    #[tokio::test]
+    async fn 超大错误回包结算并带上游原码() {
+        let mut m = Memory::new(None);
+        m.client
+            .request_ordered("turn/start", None, None, 8)
+            .unwrap();
+        m.client
+            .request_ordered("turn/list", None, None, 88)
+            .unwrap();
+        let sent = m.sent().await;
+        let other = m.sent().await;
+        m.feed_oversize(
+            crate::appserver::envelope::EnvelopeKind::Error { code: -32001 },
+            Some(sent["id"].clone()),
+            None,
+            None,
+        );
+        match m.events.recv().await.unwrap() {
+            AppEvent::Reply { tag, result } => {
+                assert_eq!(tag, 8);
+                let message = match &result {
+                    Err(AppError::Rpc { message, .. }) => message.clone(),
+                    other => panic!("{other:?}"),
+                };
+                assert!(message.contains("上游返回了错误"));
+                let data = oversize_data(&result);
+                assert_eq!(data["upstreamReply"].as_str(), Some("error"));
+                assert_eq!(data["upstreamCode"].as_i64(), Some(-32001));
+                assert!(data.get("effect").is_none());
+            }
+            other => panic!("{other:?}"),
+        }
+        // 编号相邻的其他在途请求不被结算：正常回包照常交付。
+        m.feed(json!({"id": other["id"], "result": {"data": []}}));
+        assert!(matches!(
+            m.events.recv().await,
+            Some(AppEvent::Reply {
+                tag: 88,
+                result: Ok(_)
+            })
+        ));
+        m.client.close().await;
+    }
+
+    #[tokio::test]
+    async fn 超大结果回包按方法与挂源参数选话术() {
+        for (attach, want, absent) in [
+            (false, "用 `thread/list` 找到它", "attachedToThreadId"),
+            (
+                true,
+                "用 `thread/list` 加 `attachedToThreadId`（填源线程号）找到它",
+                "",
+            ),
+        ] {
+            let mut m = Memory::new(None);
+            m.client
+                .request_ordered(
+                    "thread/fork",
+                    Some(json!({"attachToSource": attach})),
+                    None,
+                    9,
+                )
+                .unwrap();
+            let sent = m.sent().await;
+            m.feed_oversize(
+                crate::appserver::envelope::EnvelopeKind::Result,
+                Some(sent["id"].clone()),
+                None,
+                None,
+            );
+            match m.events.recv().await.unwrap() {
+                AppEvent::Reply { tag, result } => {
+                    assert_eq!(tag, 9);
+                    let (method, attach_to_source) = match &result {
+                        Err(AppError::OversizeResult {
+                            method,
+                            attach_to_source,
+                            ..
+                        }) => (method.clone(), *attach_to_source),
+                        other => panic!("{other:?}"),
+                    };
+                    let object = proto::oversize_reply_error(
+                        proto::UpstreamReply::Result,
+                        None,
+                        12_000_000,
+                        10 * 1024 * 1024,
+                        &method,
+                        attach_to_source,
+                    );
+                    assert_eq!(object["data"]["effect"].as_str(), Some("threadCreated"));
+                    let message = object["message"].as_str().unwrap();
+                    assert!(message.contains("新线程已创建，重试会再建一个"));
+                    assert!(message.contains(want));
+                    if !absent.is_empty() {
+                        assert!(!message.contains(absent));
+                    }
+                }
+                other => panic!("{other:?}"),
+            }
+            m.client.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn 超大回包的用过编号报存活而未知编号忽略() {
+        let mut m = Memory::new(None);
+        m.client.request_ordered("ping", None, None, 4).unwrap();
+        let sent = m.sent().await;
+        // 已结算过的编号：先正常回包，再以超大标记重复到达。
+        m.feed(json!({"id": sent["id"], "result": null}));
+        assert!(matches!(
+            m.events.recv().await,
+            Some(AppEvent::Reply {
+                tag: 4,
+                result: Ok(_)
+            })
+        ));
+        m.feed_oversize(
+            crate::appserver::envelope::EnvelopeKind::Result,
+            Some(sent["id"].clone()),
+            None,
+            None,
+        );
+        // 已分配过的编号计为一次上游存活报告。
+        assert!(matches!(m.events.recv().await, Some(AppEvent::Responsive)));
+        m.feed_oversize(
+            crate::appserver::envelope::EnvelopeKind::Result,
+            Some(json!(999999)),
+            None,
+            None,
+        );
+        m.barrier().await;
+        // 未知编号的超大标记什么都没产生。
+        assert!(m.events.try_recv().is_err());
+        m.client.close().await;
+    }
+
+    #[tokio::test]
+    async fn 扫描器产出的编号与分发取编号一致() {
+        // 接缝用例：用真实 EnvelopeScanner 扫出的标记喂入分发，
+        // 核对扫描出的 id 能被 numeric_id 认出（空 result 数组不误判）。
+        let mut m = Memory::new(None);
+        m.client.request_ordered("ping", None, None, 6).unwrap();
+        let sent = m.sent().await;
+        let scan = crate::appserver::envelope::EnvelopeScanner::scan(
+            format!("{{\"id\":{},\"result\":[]}}", sent["id"].as_u64().unwrap()).as_bytes(),
+        );
+        assert_eq!(scan.kind, crate::appserver::envelope::EnvelopeKind::Result);
+        m.input
+            .send(Inbound::Oversize(
+                crate::appserver::envelope::OversizeEnvelope {
+                    kind: scan.kind,
+                    id: scan.id,
+                    method: scan.method,
+                    thread_id: scan.thread_id,
+                    bytes: 12_000_000,
+                    limit: 10 * 1024 * 1024,
+                },
+            ))
+            .unwrap();
+        // 在途请求被结算成超限错误。
+        assert!(matches!(
+            m.events.recv().await,
+            Some(AppEvent::Reply {
+                tag: 6,
+                result: Err(AppError::OversizeResult { .. })
+            })
+        ));
+        m.client.close().await;
+    }
+
+    #[tokio::test]
+    async fn 带方法的超大标记不碰在途请求表() {
+        let mut m = Memory::new(None);
+        m.client
+            .request_ordered("turn/start", None, None, 5)
+            .unwrap();
+        let sent = m.sent().await;
+        // 超大服务端请求标记的编号恰与在途请求相同：不结算它。
+        m.feed_oversize(
+            crate::appserver::envelope::EnvelopeKind::ServerRequest,
+            Some(sent["id"].clone()),
+            Some("item/tool/call"),
+            None,
+        );
+        // 随后真正的回包仍正常结算。
+        m.feed(json!({"id": sent["id"], "result": {"ok": true}}));
+        assert!(matches!(
+            m.events.recv().await,
+            Some(AppEvent::ObservationGap { thread: None, .. })
+        ));
+        assert!(matches!(
+            m.events.recv().await,
+            Some(AppEvent::Reply {
+                tag: 5,
+                result: Ok(_)
+            })
+        ));
+        m.client.close().await;
+    }
+
+    #[tokio::test]
+    async fn 超大服务端请求回小错误并记所属线程缺口() {
+        let mut m = Memory::new(None);
+        m.feed_oversize(
+            crate::appserver::envelope::EnvelopeKind::ServerRequest,
+            Some(json!(42)),
+            Some("item/tool/call"),
+            Some("t9"),
+        );
+        let reply = m.sent().await;
+        assert_eq!(reply["id"].as_u64(), Some(42));
+        assert_eq!(
+            reply["error"]["code"].as_i64(),
+            Some(proto::code::GENERAL_ERROR)
+        );
+        assert!(reply["error"].get("data").is_none());
+        assert!(matches!(
+            m.events.recv().await,
+            Some(AppEvent::ObservationGap { thread: Some(thread), .. }) if thread == "t9"
+        ));
+        // 同编号的正常服务端请求不被去重表拦住：超大回复已即时清除登记。
+        m.feed(json!({"id": 42, "method": "item/tool/call", "params": {}}));
+        assert!(matches!(
+            m.events.recv().await,
+            Some(AppEvent::ServerRequest { .. })
+        ));
+        m.client.close().await;
+    }
+
+    #[tokio::test]
+    async fn 超大通知丢弃但记所属线程缺口且顺序不变() {
+        let mut m = Memory::new(None);
+        m.feed(json!({"method":"before"}));
+        m.feed_oversize(
+            crate::appserver::envelope::EnvelopeKind::Notification,
+            None,
+            Some("item/completed"),
+            Some("t3"),
+        );
+        m.feed(json!({"method":"after"}));
+        assert!(matches!(
+            m.events.recv().await,
+            Some(AppEvent::Notification { ref method, .. }) if method == "before"
+        ));
+        assert!(matches!(
+            m.events.recv().await,
+            Some(AppEvent::ObservationGap { thread: Some(thread), .. }) if thread == "t3"
+        ));
+        assert!(matches!(
+            m.events.recv().await,
+            Some(AppEvent::Notification { ref method, .. }) if method == "after"
+        ));
+        m.client.close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 无法识别的超大消息记全局缺口且不结算在途请求() {
+        let mut m = Memory::new(Some(100));
+        m.client.request_ordered("slow", None, None, 6).unwrap();
+        m.sent().await;
+        m.feed_oversize(
+            crate::appserver::envelope::EnvelopeKind::Unrecognized,
+            None,
+            None,
+            Some("t4"),
+        );
+        assert!(matches!(
+            m.events.recv().await,
+            Some(AppEvent::ObservationGap { thread: None, .. })
+        ));
+        // 在途请求未被结算：正常超时仍按本地截止到达。
+        tokio::time::advance(Duration::from_millis(150)).await;
+        assert!(matches!(
+            m.events.recv().await,
+            Some(AppEvent::TimedOut { tag: 6, .. })
+        ));
+        m.client.close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn 超大迟到回包以迟到事件交付同样形状的错误() {
+        let mut m = Memory::new(Some(100));
+        m.client.request_ordered("slow", None, None, 7).unwrap();
+        let sent = m.sent().await;
+        tokio::time::advance(Duration::from_millis(150)).await;
+        assert!(matches!(
+            m.events.recv().await,
+            Some(AppEvent::TimedOut { tag: 7, .. })
+        ));
+        m.feed_oversize(
+            crate::appserver::envelope::EnvelopeKind::Error { code: -32002 },
+            Some(sent["id"].clone()),
+            None,
+            None,
+        );
+        match m.events.recv().await.unwrap() {
+            AppEvent::LateReply { tag, result } => {
+                assert_eq!(tag, 7);
+                let data = oversize_data(&result);
+                assert_eq!(data["upstreamReply"].as_str(), Some("error"));
+                assert_eq!(data["upstreamCode"].as_i64(), Some(-32002));
+            }
+            other => panic!("{other:?}"),
+        }
+        m.client.close().await;
     }
 }
 

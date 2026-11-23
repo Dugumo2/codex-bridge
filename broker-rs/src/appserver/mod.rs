@@ -37,7 +37,11 @@ mod gap_tests;
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppEvent {
     /// 入站记录无法解释；与通知和回包沿同一条有序事件链交付。
-    ObservationGap { reason: String },
+    /// `thread` 是消息携带的线程号（信封能识别时），为 `None` 时是全局缺口。
+    ObservationGap {
+        reason: String,
+        thread: Option<String>,
+    },
     /// 私有 app-server 进程实例已退出；身份用于结算旧实例上的生命周期请求。
     PrivateInstanceExited {
         instance: crate::store::lifecycle::Instance,
@@ -104,6 +108,16 @@ pub enum AppError {
     /// 连接已断开，或在请求发出之前就已断开。
     #[error("{0}")]
     Closed(String),
+    /// 上游已返回结果但正文超过传输上限被丢弃：
+    /// `app_result` 把它转成带结构化原因的错误对象，`method`/`attach_to_source`
+    /// 决定 `thread/fork` 的提示话术。
+    #[error("upstream result reply exceeded the message limit ({bytes} bytes > {limit})")]
+    OversizeResult {
+        bytes: u64,
+        limit: u64,
+        method: String,
+        attach_to_source: bool,
+    },
 }
 
 /// 当前接入的是哪种 app-server，用于 `initialize` 回包的 `server` 字段和 `broker/health`。
