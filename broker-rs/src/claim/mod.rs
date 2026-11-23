@@ -855,6 +855,9 @@ pub struct Machine {
     pub shared: bool,
     /// 仍连着的客户端；父认领过期时判断 review 子线程的 owner 是否在线。
     pub live_conns: HashSet<ConnId>,
+    /// 转发的 `thread/resume` 发出时的 app-server 连接代次：超大回包只在
+    /// 回包来自发出请求时的那条连接时才记订阅事实。
+    resume_conn_epoch: HashMap<String, u64>,
     next_claim_id: u64,
     record_order: VecDeque<String>,
     ended_order: VecDeque<String>,
@@ -1054,7 +1057,13 @@ pub fn step(mut state: Machine, event: Event) -> (Machine, Vec<Action>) {
             conn_epoch,
             result,
         } => state.rollout_read_done(id, &thread, conn_epoch, result, &mut actions),
-        Event::ObservationGap { thread } => state.invalidate_rollout_reads(thread.as_deref()),
+        Event::ObservationGap { thread } => {
+            // 没认领也没订阅的线程号按全局缺口处理，不为它建线程状态（已定事项 10）。
+            let thread = thread
+                .as_deref()
+                .filter(|t| state.claims.contains_key(*t) || state.records.contains_key(*t));
+            state.invalidate_rollout_reads(thread)
+        }
     }
     if let Some(thread) = settled_goal {
         state.abandoned_root_goal_settled(&thread, &mut actions);
@@ -1491,6 +1500,12 @@ impl Machine {
                     );
                     return;
                 }
+            }
+        }
+        if request.method == "thread/resume" {
+            if let Some(thread_id) = &thread_id {
+                self.resume_conn_epoch
+                    .insert(thread_id.clone(), self.relations.conn_epoch);
             }
         }
         let stream_id = ReqKind::from_method(&request.method).map(|_| self.reserve_stream_slot());
@@ -3211,7 +3226,20 @@ impl Machine {
         if self.closing {
             return;
         }
-        let Ok(value) = result else { return };
+        let sent_epoch = if context.method == "thread/resume" {
+            thread_id(&context.params).and_then(|t| self.resume_conn_epoch.remove(t))
+        } else {
+            None
+        };
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => {
+                if let Some(kind) = proto::oversize_reply_kind(error) {
+                    self.oversize_reply_state(context, kind, sent_epoch, actions);
+                }
+                return;
+            }
+        };
         if matches!(
             context.method.as_str(),
             "thread/start" | "thread/resume" | "thread/fork"
@@ -3306,6 +3334,73 @@ impl Machine {
                 self.guard_goal(thread_id, None, loop_guard::GoalSource::Reply);
                 self.learn_goal(thread_id, false, actions);
             }
+        }
+    }
+
+    /// 上游回包超过消息上限被丢弃时，broker 记什么、不记什么。
+    /// 只处理转发请求；broker 自己发的请求由 `apply_reply` 各自的失败分支处理。
+    fn oversize_reply_state(
+        &mut self,
+        context: &RequestContext,
+        kind: proto::UpstreamReply,
+        sent_epoch: Option<u64>,
+        actions: &mut Vec<Action>,
+    ) {
+        if context.operation != Operation::Forward {
+            return;
+        }
+        let thread_id = thread_id(&context.params);
+        match context.method.as_str() {
+            "thread/resume" if kind == proto::UpstreamReply::Result => {
+                let Some(thread_id) = thread_id else {
+                    self.invalidate_rollout_reads(None);
+                    return;
+                };
+                // 裸线程号：无 history，path 缺省或空串。
+                let bare = context.params.as_ref().is_some_and(|params| {
+                    params.get("history").is_none()
+                        && match params.get("path") {
+                            None | Some(Value::Null) => true,
+                            Some(Value::String(path)) => path.is_empty(),
+                            Some(_) => false,
+                        }
+                });
+                // 请求上下文与连接仍有效：不在关闭中、回包来自发出请求时的那条连接、认领未换代。
+                let live = !self.quiescing
+                    && sent_epoch.is_some_and(|epoch| epoch == self.relations.conn_epoch)
+                    && context
+                        .token
+                        .as_ref()
+                        .is_none_or(|token| self.current(token));
+                if bare && live {
+                    // 订阅事实照记，索引字段不学，记该线程一次观察缺口。
+                    self.record(thread_id).subscribed = true;
+                    self.invalidate_rollout_reads(Some(thread_id));
+                } else {
+                    // 不记订阅、不学索引：记全局观察缺口并写一条带请求线程号的告警。
+                    self.invalidate_rollout_reads(None);
+                    actions.push(Action::Warn(format!(
+                        "thread/resume（线程 {thread_id}）的上游回包超过上限已丢弃，记一次全局观察缺口"
+                    )));
+                }
+            }
+            "thread/fork" => {
+                // 什么都不学；记全局观察缺口；结果回包附一条带源线程号的告警。
+                self.invalidate_rollout_reads(None);
+                if kind == proto::UpstreamReply::Result {
+                    actions.push(Action::Warn(format!(
+                        "thread/fork{}的上游回包超过上限已丢弃，记一次全局观察缺口",
+                        thread_id
+                            .map(|t| format!("（线程 {t}）"))
+                            .unwrap_or_default()
+                    )));
+                }
+            }
+            // 只读请求：不记任何状态。
+            "thread/read" | "thread/turns/list" | "thread/items/list" | "thread/goal/get" => {}
+            // 其他带线程号、有副作用的转发请求（含 thread/resume 的错误回包）：不学回包内容，
+            // 记该线程一次观察缺口；不带线程号的记全局缺口。
+            _ => self.invalidate_rollout_reads(thread_id),
         }
     }
 
