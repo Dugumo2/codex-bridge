@@ -340,8 +340,13 @@ pub enum DiscoveryCaller {
     Lifecycle {
         request: ClientRequest,
         attempt: u64,
+        /// 第一次登记时刻：两次尝试共用同一个硬上限（`LIFECYCLE_DISCOVERY_MS` 从它起算）。
+        first_started_at_ms: Option<u64>,
     },
 }
+/// 整树停止每次发现的硬上限；生命周期两次尝试合计的硬上限。
+pub const TREE_DISCOVERY_HARD_MS: u64 = 120_000;
+pub const LIFECYCLE_DISCOVERY_MS: u64 = 40_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveryResult {
     pub root: String,
@@ -361,9 +366,13 @@ pub struct DiscoveryOperation {
     pub caller: DiscoveryCaller,
     pub started_at_ms: u64,
     pub deadline_ms: u64,
-    /// 协调器的发现按「多久没有回包」判超时：每个有效回包把 `deadline_ms` 往后推这么久，不超过总期限。
-    /// 其他调用方有人在等结果，是 None，`deadline_ms` 从头到尾不变。
+    /// 按「多久没有回包」判超时：每个有效回包把 `deadline_ms` 往后推这么久，不超过 `hard_deadline_ms`。
+    /// 收敛沿用运行配置 `discovery_timeout_ms`，其他调用方固定 `DISCOVERY_MS`。
     pub idle_timeout_ms: Option<u64>,
+    /// 登记时定下的绝对上限，任何路径都不能把它后推。
+    pub hard_deadline_ms: u64,
+    /// 登记时的连接代际：旧连接的回包不算进展。
+    pub conn_epoch: u64,
     pub completed: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -231,3 +231,117 @@ fn 无子代理事实的线程保持原归档行为() {
             .all(|b| !ours.contains(&b["reason"].as_str().unwrap_or_default())))));
     assert!(s.m.trees.aux.lifecycle.is_empty(), "不发起发现");
 }
+
+/// 正常成功路径不得出现缺口、陈旧、不完整、冲突、过期类提示，也不得发警告。
+pub(super) fn assert_no_alarm(actions: &[Action]) {
+    for action in actions {
+        match action {
+            Action::Warn(warning) => panic!("正常路径不应告警：{warning}"),
+            Action::Store(crate::store::StoreOp::AppendLog { lines, .. }) => {
+                for line in lines {
+                    for word in [
+                        "缺口",
+                        "冲突",
+                        "陈旧",
+                        "不完整",
+                        "过期",
+                        "coverageIssue",
+                        "Incomplete",
+                        "stale",
+                    ] {
+                        assert!(!line.contains(word), "正常路径不应出现「{word}」：{line}");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+// 正常路径——发现如期完成、归档照常放行，请求序列与旧行为一致且无任何告警。
+#[test]
+fn 生命周期_正常路径无误报() {
+    let mut s = Sim::new();
+    finished_run(&mut s, "子甲", "v1");
+    let (_id, actions) = s.call(OWNER, "broker/threads/archive", json!({"threadId": "子甲"}));
+    assert_no_alarm(&actions);
+    let after = s.advance(5_000);
+    assert_no_alarm(&after);
+    // 放行：归档推进到 Forwarded——上游 thread/archive 已发出。
+    // 无答复不成立：被阻塞或发现未完成的请求不会进入生命周期操作。
+    let record =
+        s.m.lifecycle_record("子甲")
+            .expect("发现完整：原请求放行成生命周期操作");
+    assert_eq!(record.phase, crate::store::lifecycle::Phase::Forwarded);
+    assert_eq!(record.kind, crate::store::lifecycle::Kind::Archive);
+    assert!(s.m.trees.aux.lifecycle.is_empty(), "发现如期结束");
+    // 请求序列与旧行为逐条相同：两个分页来源、已加载清单、成员核实读，按序各一次。
+    let methods: Vec<&str> = s
+        .log
+        .iter()
+        .filter_map(|a| match a {
+            Action::Request(c)
+                if matches!(c.operation, crate::claim::Operation::Discovery { .. }) =>
+            {
+                Some(c.method.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "thread/list",
+            "thread/list",
+            "thread/loaded/list",
+            "thread/read"
+        ],
+        "发现请求序列逐条不变"
+    );
+}
+
+// 生命周期发现慢上游——期限内收到回包续期、30 秒完成照常放行；40 秒硬上限判 discoveryIncomplete/timeout。
+#[test]
+fn 生命周期_慢上游三十秒完成照常放行() {
+    let mut s = Sim::new();
+    finished_run(&mut s, "子甲", "v1");
+    s.hold.push(("thread/list".into(), String::new()));
+    s.hold.push(("thread/loaded/list".into(), String::new()));
+    let (id, actions) = s.call(OWNER, "broker/threads/archive", json!({"threadId": "子甲"}));
+    assert!(s.response(&actions, id).is_none(), "发现未完暂不放行");
+    assert_eq!(s.m.trees.aux.lifecycle.len(), 1, "登记了发现检查");
+    // 15 秒放行一批算作进展续期到 35 秒。
+    s.advance(15_000);
+    s.release("thread/list", "");
+    s.hold.push(("thread/list".into(), String::new()));
+    s.advance(15_000);
+    assert!(
+        s.response(&s.log, id).is_none(),
+        "上游慢但续期未到，不放行也不拒绝"
+    );
+    s.release("thread/list", "");
+    s.release("thread/loaded/list", "");
+    assert!(s.m.trees.aux.lifecycle.is_empty(), "30 秒发现如期结束放行");
+    assert!(
+        s.response(&s.log, id).is_none_or(|r| r
+            .get("error")
+            .is_none_or(|e| e["data"]["reason"] != "threadBusy")),
+        "慢但完成的发现不误报"
+    );
+}
+
+#[test]
+fn 生命周期_四十秒硬上限拒归档() {
+    let mut s = Sim::new();
+    finished_run(&mut s, "子甲", "v1");
+    s.hold.push(("thread/list".into(), String::new()));
+    s.hold.push(("thread/loaded/list".into(), String::new()));
+    let (id, _) = s.call(OWNER, "broker/threads/archive", json!({"threadId": "子甲"}));
+    s.advance(crate::relations::LIFECYCLE_DISCOVERY_MS);
+    let list = blockers(&s, &s.log, id);
+    let item = list
+        .iter()
+        .find(|b| b["reason"] == "discoveryIncomplete")
+        .expect("硬上限到期记 discoveryIncomplete");
+    assert_eq!(item["detail"], json!(["timeout"]));
+}
