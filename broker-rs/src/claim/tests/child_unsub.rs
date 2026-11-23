@@ -1092,6 +1092,8 @@ fn 发现挂回失败保持缺附着证据且总期限后结束() {
     let a = loaded(&mut m, &a);
     let child = rpc(&a, "thread/resume", C);
     reply(&mut m, &child, Err(json!({"message":"挂回失败"})));
+    // 续期后的期限到期：手动注入的定时器等价于排程触发的时刻。
+    m.clock.mono_ms = m.relations.discoveries[&id].deadline_ms;
     apply(
         &mut m,
         Event::Timer {
@@ -1426,6 +1428,8 @@ fn 未完成发现保护普通子退订_发现结束后补退() {
     );
     assert!(!has_rpc(&a, "thread/unsubscribe", C));
     assert!(m.records[C].subscribed);
+    // 同上：先走到当前期限再注入定时器。
+    m.clock.mono_ms = m.relations.discoveries[&discovery].deadline_ms;
     let a = apply(
         &mut m,
         Event::Timer {

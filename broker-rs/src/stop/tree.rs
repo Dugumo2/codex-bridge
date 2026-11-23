@@ -236,6 +236,8 @@ pub struct LifecycleCheck {
     pub request: ClientRequest,
     pub thread: String,
     pub attempt: u64,
+    /// 第一次登记时刻：重查与第二次尝试共用同一个硬上限（40 秒从它起算）。
+    pub first_started_at_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

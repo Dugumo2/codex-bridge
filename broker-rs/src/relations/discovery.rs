@@ -68,22 +68,8 @@ impl Machine {
         let op_id = self.relations.aux.next();
         let generation = self.relations.aux.next();
         let now = self.clock.mono_ms;
-        let timeout = match &caller {
-            DiscoveryCaller::Converge { token, .. } => self
-                .convergences
-                .runs
-                .get(&token.run_id)
-                .map(|r| r.deadline_mono_ms.saturating_sub(now))
-                .unwrap_or(0)
-                .min(
-                    self.runs
-                        .runs
-                        .get(&token.run_id)
-                        .and_then(|r| r.convergence_config.as_ref())
-                        .map_or(DISCOVERY_MS, |c| c.discovery_timeout_ms),
-                ),
-            _ => DISCOVERY_MS,
-        };
+        // 发现按「多久没有进展」计时：登记期限 = 空闲期与硬上限的较小者；
+        // 每次有效进展（回包、屏障释放、屏障超时）把期限续到「现在加空闲期」，不超过硬上限。
         let idle_timeout_ms = match &caller {
             DiscoveryCaller::Converge { token, .. } => Some(
                 self.runs
@@ -92,8 +78,26 @@ impl Machine {
                     .and_then(|r| r.convergence_config.as_ref())
                     .map_or(DISCOVERY_MS, |c| c.discovery_timeout_ms),
             ),
-            _ => None,
+            _ => Some(DISCOVERY_MS),
         };
+        let hard_deadline_ms = match &caller {
+            DiscoveryCaller::Converge { token, .. } => self
+                .convergences
+                .runs
+                .get(&token.run_id)
+                .map_or(u64::MAX, |r| r.deadline_mono_ms),
+            DiscoveryCaller::TreeStop { .. } => now.saturating_add(TREE_DISCOVERY_HARD_MS),
+            DiscoveryCaller::Lifecycle {
+                first_started_at_ms,
+                ..
+            } => first_started_at_ms
+                .unwrap_or(now)
+                .saturating_add(LIFECYCLE_DISCOVERY_MS),
+            _ => u64::MAX,
+        };
+        let deadline_ms = now
+            .saturating_add(idle_timeout_ms.unwrap_or(u64::MAX))
+            .min(hard_deadline_ms);
         self.relations.discoveries.insert(
             op_id,
             DiscoveryOperation {
@@ -103,8 +107,10 @@ impl Machine {
                 scope,
                 caller,
                 started_at_ms: now,
-                deadline_ms: now.saturating_add(timeout),
+                deadline_ms,
                 idle_timeout_ms,
+                hard_deadline_ms,
+                conn_epoch: self.relations.conn_epoch,
                 completed: false,
             },
         );
@@ -115,7 +121,7 @@ impl Machine {
         actions.push(Action::Schedule {
             token: Self::relation_token(),
             kind: TimerKind::DiscoveryDeadline { op_id, generation },
-            delay_ms: timeout,
+            delay_ms: deadline_ms.saturating_sub(now),
         });
         self.begin_child_barrier(root, ChildWaiter::Discovery(op_id), actions);
         if !self
@@ -393,34 +399,48 @@ impl Machine {
             return;
         };
         let now = self.clock.mono_ms;
-        let Some(op) = self
-            .relations
-            .discoveries
-            .get(&op_id)
-            .filter(|o| !o.completed && o.generation == generation)
-        else {
+        let Some(op) = self.relations.discoveries.get(&op_id).filter(|o| {
+            !o.completed && o.generation == generation && o.conn_epoch == self.relations.conn_epoch
+        }) else {
             return;
         };
-        let (Some(idle), DiscoveryCaller::Converge { token, .. }) =
-            (op.idle_timeout_ms, &op.caller)
-        else {
+        let Some(idle) = op.idle_timeout_ms else {
             return;
         };
-        if !self.convergence_token_current(token) {
-            return;
+        if let DiscoveryCaller::Converge { token, .. } = &op.caller {
+            if !self.convergence_token_current(token) {
+                return;
+            }
         }
-        let limit = self
-            .convergences
-            .runs
-            .get(&token.run_id)
-            .map_or(op.deadline_ms, |r| r.deadline_mono_ms);
-        let next = now.saturating_add(idle).min(limit);
+        let next = now.saturating_add(idle).min(op.hard_deadline_ms);
         let op = self
             .relations
             .discoveries
             .get_mut(&op_id)
             .expect("发现操作存在");
         op.deadline_ms = op.deadline_ms.max(next);
+    }
+
+    /// 屏障放行与屏障超时也算进展：把期限续到「现在加空闲期」，不超过硬上限。
+    pub(crate) fn discovery_extend_deadline(&mut self, op_id: u64) {
+        let Some(idle) = self
+            .relations
+            .discoveries
+            .get(&op_id)
+            .filter(|o| !o.completed)
+            .and_then(|o| o.idle_timeout_ms)
+        else {
+            return;
+        };
+        let now = self.clock.mono_ms;
+        let op = self
+            .relations
+            .discoveries
+            .get_mut(&op_id)
+            .expect("发现操作存在");
+        op.deadline_ms = op
+            .deadline_ms
+            .max(now.saturating_add(idle).min(op.hard_deadline_ms));
     }
 
     /// 分页推进：失败、重复游标、页数超限都判不完整并结束该来源。
