@@ -91,6 +91,80 @@ pub fn error_object(code: i64, message: impl Into<String>, data: Option<Value>) 
     Value::Object(obj)
 }
 
+/// 「上游发来的单条消息超过 broker 的消息上限」错误（详细设计 3.2.4 节已定事项 1—3）：
+/// 生成与识别的唯一实现。`code` 一律用本地码 `GENERAL_ERROR`，具体原因在 `data.reason`。
+/// 上游回包是结果还是错误；错误回包时 `data.upstreamCode` 记上游原码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamReply {
+    Result,
+    Error,
+}
+
+/// 超大回包丢弃后给请求方的错误对象。
+/// `method` 是原请求方法（`thread/fork` 带 `effect:"threadCreated"` 并按 `attach_to_source`
+/// 选「找到新线程」的话术，已定事项 9）；错误回包加 `upstreamCode`。
+pub fn oversize_reply_error(
+    reply: UpstreamReply,
+    upstream_code: Option<i64>,
+    bytes: u64,
+    limit: u64,
+    method: &str,
+    attach_to_source: bool,
+) -> Value {
+    let mut data = Map::new();
+    data.insert("reason".into(), json!("upstreamMessageTooLarge"));
+    data.insert(
+        "upstreamReply".into(),
+        json!(match reply {
+            UpstreamReply::Result => "result",
+            UpstreamReply::Error => "error",
+        }),
+    );
+    data.insert("bytes".into(), json!(bytes));
+    data.insert("limit".into(), json!(limit));
+    let message = match reply {
+        UpstreamReply::Result => {
+            let base = "上游已返回结果，但正文超过 10 MiB 已丢弃；业务结果未知，不要盲目重试，请改用分页或只读元数据的接口确认";
+            if method == "thread/fork" {
+                data.insert("effect".into(), json!("threadCreated"));
+                let find = if attach_to_source {
+                    "用 `thread/list` 加 `attachedToThreadId`（填源线程号）找到它"
+                } else {
+                    "用 `thread/list` 找到它"
+                };
+                format!("{base}；新线程已创建，重试会再建一个；{find}，再分页读")
+            } else {
+                base.to_owned()
+            }
+        }
+        UpstreamReply::Error => {
+            if let Some(code) = upstream_code {
+                data.insert("upstreamCode".into(), json!(code));
+            }
+            "上游返回了错误，详情超过上限已丢弃；不代表上游没有产生副作用".to_owned()
+        }
+    };
+    error_object(code::GENERAL_ERROR, message, Some(Value::Object(data)))
+}
+
+/// 识别一个错误对象是不是超大回包丢弃生成的；是则返回上游回包是结果还是错误。
+/// 其他块（观察缺口归因、看门狗统计）用这一个函数判定，不各自猜字段。
+pub fn oversize_reply_kind(error: &Value) -> Option<UpstreamReply> {
+    let object = error.as_object()?;
+    if object.get("code")?.as_i64()? != code::GENERAL_ERROR {
+        return None;
+    }
+    let data = object.get("data")?.as_object()?;
+    if data.get("reason")?.as_str()? != "upstreamMessageTooLarge" {
+        return None;
+    }
+    match data.get("upstreamReply")?.as_str()? {
+        "result" => Some(UpstreamReply::Result),
+        "error" => Some(UpstreamReply::Error),
+        _ => None,
+    }
+}
+
 pub fn response_ok(id: Value, result: Value) -> Value {
     json!({ "id": id, "result": result })
 }

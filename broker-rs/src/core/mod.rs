@@ -570,7 +570,10 @@ impl Core {
 
     fn on_app_reply(&mut self, tag: u64, result: Result<Value, AppError>) {
         self.machine.purge_inflight.remove(&tag);
-        if matches!(&result, Ok(_) | Err(AppError::Rpc { .. })) {
+        if matches!(
+            &result,
+            Ok(_) | Err(AppError::Rpc { .. } | AppError::OversizeResult { .. })
+        ) {
             self.dispatch(Event::AppResponsive);
         }
         let Some(context) = self.pending_app.remove(&tag) else {
@@ -637,12 +640,13 @@ impl Core {
     }
 
     fn on_late_reply(&mut self, tag: u64, result: Result<Value, AppError>) {
-        if !matches!(&result, Ok(_) | Err(AppError::Rpc { .. })) {
+        if !matches!(
+            &result,
+            Ok(_) | Err(AppError::Rpc { .. } | AppError::OversizeResult { .. })
+        ) {
             return;
         }
-        if matches!(&result, Ok(_) | Err(AppError::Rpc { .. })) {
-            self.dispatch(Event::AppResponsive);
-        }
+        self.dispatch(Event::AppResponsive);
         if let Some(index) = self.late_app.iter().position(|(got, _, _)| *got == tag) {
             self.machine.purge_inflight.remove(&tag);
             let (_, context, _) = self.late_app.remove(index).unwrap();
@@ -667,8 +671,8 @@ impl Core {
 
     fn on_app_event(&mut self, ev: AppEvent) {
         match ev {
-            AppEvent::ObservationGap { .. } => {
-                self.dispatch(Event::ObservationGap { thread: None });
+            AppEvent::ObservationGap { thread, .. } => {
+                self.dispatch(Event::ObservationGap { thread });
             }
             AppEvent::Responsive => {
                 self.touch();
@@ -977,6 +981,20 @@ fn app_result(result: Result<Value, AppError>) -> Result<Value, Value> {
             message,
             data,
         }) => Err(proto::error_object(code, message, data)),
+        // 超大结果回包丢弃：唯一生成端在 proto，这里只把携带的字段传过去（D3-2）。
+        Err(AppError::OversizeResult {
+            bytes,
+            limit,
+            method,
+            attach_to_source,
+        }) => Err(proto::oversize_reply_error(
+            proto::UpstreamReply::Result,
+            None,
+            bytes,
+            limit,
+            &method,
+            attach_to_source,
+        )),
         Err(other) => Err(proto::error_object(
             code::GENERAL_ERROR,
             other.to_string(),
