@@ -3226,11 +3226,12 @@ impl Machine {
         if self.closing {
             return;
         }
-        let sent_epoch = if context.method == "thread/resume" {
-            thread_id(&context.params).and_then(|t| self.resume_conn_epoch.remove(t))
-        } else {
-            None
-        };
+        let sent_epoch =
+            if context.operation == Operation::Forward && context.method == "thread/resume" {
+                thread_id(&context.params).and_then(|t| self.resume_conn_epoch.remove(t))
+            } else {
+                None
+            };
         let value = match result {
             Ok(value) => value,
             Err(error) => {
@@ -3365,13 +3366,8 @@ impl Machine {
                             Some(_) => false,
                         }
                 });
-                // 请求上下文与连接仍有效：不在关闭中、回包来自发出请求时的那条连接、认领未换代。
-                let live = !self.quiescing
-                    && sent_epoch.is_some_and(|epoch| epoch == self.relations.conn_epoch)
-                    && context
-                        .token
-                        .as_ref()
-                        .is_none_or(|token| self.current(token));
+                // 与成功路径一致：只看回包是否来自发出请求时的那条连接（关闭中已在入口返回）。
+                let live = sent_epoch.is_some_and(|epoch| epoch == self.relations.conn_epoch);
                 if bare && live {
                     // 订阅事实照记，索引字段不学，记该线程一次观察缺口。
                     self.record(thread_id).subscribed = true;
