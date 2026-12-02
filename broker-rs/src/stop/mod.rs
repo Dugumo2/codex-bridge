@@ -2433,7 +2433,15 @@ impl Machine {
             attempt,
         } = &context.operation
         {
-            self.lifecycle_reply(thread, operation, *attempt, Err(error), false, actions);
+            self.lifecycle_reply(
+                thread,
+                operation,
+                *attempt,
+                Err(error),
+                None,
+                false,
+                actions,
+            );
             return;
         }
         if self.closing {

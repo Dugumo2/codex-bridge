@@ -2882,6 +2882,48 @@ async fn 超大服务端请求回小错误且按线程记缺口() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn 迟到的生命周期超限结果按上游完成且不二次答复() {
+    fn drive_lifecycle(h: &mut Harness) {
+        let mut actions = Vec::new();
+        h.core.machine.lifecycle_drive(&mut actions);
+        h.core.execute(actions);
+    }
+
+    let mut h = Harness::new(false);
+    // 发现接缝不是本用例对象：按发现完成后的状态放行这一次生命周期请求。
+    h.core.machine.trees.aux.lifecycle_cleared = Some((1, proto::request_id_key(&json!(1))));
+    h.client(1, "thread/archive", json!({"threadId": "P"}));
+    h.core.machine.lifecycle_test_finish_scan("P");
+    drive_lifecycle(&mut h);
+    h.core.machine.lifecycle_test_finish_write();
+    drive_lifecycle(&mut h);
+    let sent = h.outgoing().await;
+    assert_eq!(sent["method"], "thread/archive");
+    tokio::time::advance(Duration::from_secs(6)).await;
+    h.pump_until(|m| matches!(m, CoreMsg::App(AppEvent::TimedOut { .. })))
+        .await;
+    let first = h.incoming_client().await;
+    assert!(first.get("error").is_some());
+    h.app_input
+        .send(超大标记(
+            crate::appserver::envelope::EnvelopeKind::Result,
+            Some(sent["id"].clone()),
+            None,
+            Some("P"),
+        ))
+        .unwrap();
+    h.pump_until(|m| matches!(m, CoreMsg::App(AppEvent::LateReply { .. })))
+        .await;
+    assert_eq!(
+        h.core.machine.lifecycle_projection("P").unwrap()["phase"],
+        "upstreamDone"
+    );
+    assert!(!h.core.machine.lifecycle_test_has_error("P"));
+    assert!(h.client_output.try_recv().is_err());
+    h.core.app.close().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn 迟到的超大回包报存活且不二次答复() {
     // 用例 25：本地超时答复之后到达的超限结果包——AppResponsive 放行新变体，
     // 客户端没有第二次答复。turn/start 超时把条目登记进 late_app，
