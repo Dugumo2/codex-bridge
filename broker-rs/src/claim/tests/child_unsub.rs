@@ -1,6 +1,7 @@
 //! 子线程订阅释放：app-server 把子代理线程自动挂到本连接，根线程释放退订时要一并退订已无活动的子线程。
 //! 绑定由真实 v1 派生建立；未启用子代理汇总，父轮完成即释放认领。
 use super::*;
+use crate::relations::rollout_pairing::{ReadTicket, ReadTicketState};
 use crate::relations::{AgentVersion, BindingStatus, DiscoveredBy, RelationEdge, RelationKind};
 use crate::test_support::subagent::SubagentMock;
 
@@ -385,6 +386,23 @@ fn resume_ok(m: &mut Machine, context: &RequestContext) -> Vec<Action> {
     )
 }
 
+fn read_ticket(machine: &mut Machine, id: u64, thread: &str) {
+    machine.relations.aux.rollout.rollout_reads.insert(
+        id,
+        ReadTicket {
+            id,
+            thread: thread.into(),
+            conn_epoch: machine.relations.conn_epoch,
+            deadline: u64::MAX,
+            state: ReadTicketState::Active,
+        },
+    );
+}
+
+fn read_ticket_state(machine: &Machine, id: u64) -> ReadTicketState {
+    machine.relations.aux.rollout.rollout_reads[&id].state
+}
+
 #[test]
 fn 根再开运行先确认子线程挂回_两道屏障两种完成顺序() {
     for parent_first in [false, true] {
@@ -415,6 +433,47 @@ fn 根再开运行先确认子线程挂回_两道屏障两种完成顺序() {
         assert!(m.relations.aux.child_barriers.is_empty());
         assert!(!m.records.get(C).is_some_and(|r| r.subscribed));
     }
+}
+
+#[test]
+fn 超限的挂回结果按挂回处理并记子线程观察缺口() {
+    let (mut m, _) = released();
+    let a = start_again(&mut m, "第二运行", 2);
+    let parent = rpc(&a, "thread/resume", P);
+    let a = loaded(&mut m, &a);
+    let child = rpc(&a, "thread/resume", C);
+    read_ticket(&mut m, 91, C);
+    read_ticket(&mut m, 92, "别的线程");
+    let a = reply(&mut m, &parent, Ok(json!({"thread":{"id":P}})));
+    assert!(!has_rpc(&a, "turn/start", P));
+    let a = reply_typed(
+        &mut m,
+        &child,
+        Err(proto::oversize_reply_error(
+            proto::UpstreamReply::Result,
+            None,
+            11 << 20,
+            10 << 20,
+            "thread/resume",
+            false,
+        )),
+        Some(proto::UpstreamReply::Result),
+    );
+    assert!(!m.relations.aux.ignored_subscription_reply);
+    assert!(a.iter().any(|a| matches!(
+        a,
+        Action::Unschedule {
+            key: TimerKey::ChildSubscription(thread)
+        } if thread == C
+    )));
+    assert_eq!(
+        format!("{:?}", m.relations.aux.released[C].result),
+        "Attached"
+    );
+    assert!(m.relations.attachments[C].valid);
+    assert!(has_rpc(&a, "turn/start", P));
+    assert_eq!(read_ticket_state(&m, 91), ReadTicketState::Retired);
+    assert_eq!(read_ticket_state(&m, 92), ReadTicketState::Active);
 }
 
 #[test]
