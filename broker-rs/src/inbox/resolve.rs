@@ -186,6 +186,7 @@ impl Machine {
             resume_retried: false,
             stream_id: None,
             review_id: None,
+            oversize: None,
             client: None,
             token: Some(entry.token()),
             operation: Operation::Inbox(rpc),

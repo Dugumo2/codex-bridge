@@ -1403,6 +1403,7 @@ impl Machine {
         &mut self,
         read: ResultRead,
         result: Result<Value, Value>,
+        oversize: Option<crate::proto::UpstreamReply>,
         actions: &mut Vec<Action>,
     ) {
         self.runs.trace("run_result_reply");
@@ -1424,7 +1425,7 @@ impl Machine {
             })
             .collect();
         self.runs
-            .read_reply(read, result, &sources, self.clock.now_ms, actions);
+            .read_reply(read, result, oversize, &sources, self.clock.now_ms, actions);
     }
 
     pub(crate) fn run_timer(&mut self, timer: RunTimer, actions: &mut Vec<Action>) {

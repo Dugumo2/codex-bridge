@@ -315,6 +315,7 @@ impl Machine {
             resume_retried: false,
             stream_id: None,
             review_id: None,
+            oversize: None,
             client: None,
             // 不带认领：读取不属于任何认领的启动或停止登记，迟到丢弃时不应触及它们。
             token: None,
