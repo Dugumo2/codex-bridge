@@ -118,7 +118,10 @@ impl Machine {
         };
         let resume = context.method == "thread/resume";
         let old = self.relations.aux.released.get(thread).cloned();
-        if old.as_ref().is_some_and(|r| r.context == *context) {
+        if old
+            .as_ref()
+            .is_some_and(|r| r.context.same_request(context))
+        {
             return;
         }
         let op = self.relations.aux.next();
@@ -473,7 +476,7 @@ impl Machine {
             }
             return;
         }
-        if released.context != *context {
+        if !released.context.same_request(context) {
             self.relations.aux.ignored_subscription_reply = true;
             return;
         }
@@ -494,6 +497,15 @@ impl Machine {
             }
             Some(Ok(value)) if value["status"] == "notSubscribed" => {
                 SubscriptionResult::NotSubscribed
+            }
+            Some(Err(_))
+                if released.resume
+                    && context.oversize == Some(crate::proto::UpstreamReply::Result)
+                    && self.oversize_result_target_known(context) =>
+            {
+                // 挂回判定不读正文；超限的结果回包已经足够证明挂回，只记该线程观察缺口。
+                self.invalidate_rollout_reads(Some(thread));
+                SubscriptionResult::Attached
             }
             _ => SubscriptionResult::Unknown,
         };

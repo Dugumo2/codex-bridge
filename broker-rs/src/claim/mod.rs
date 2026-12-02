@@ -398,6 +398,33 @@ pub struct RequestContext {
     pub params: Option<Value>,
 }
 
+impl RequestContext {
+    /// 是否为同一个已发出请求的回包；`oversize` 是回包入口补上的传输身份，不属于请求身份。
+    pub(crate) fn same_request(&self, other: &Self) -> bool {
+        let Self {
+            resume_retried,
+            stream_id,
+            review_id,
+            oversize: _,
+            sent_conn_epoch,
+            client,
+            token,
+            operation,
+            method,
+            params,
+        } = self;
+        resume_retried == &other.resume_retried
+            && stream_id == &other.stream_id
+            && review_id == &other.review_id
+            && sent_conn_epoch == &other.sent_conn_epoch
+            && client == &other.client
+            && token == &other.token
+            && operation == &other.operation
+            && method == &other.method
+            && params == &other.params
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TimerKind {
     ChildBarrier {
@@ -3249,17 +3276,11 @@ impl Machine {
         if self.closing {
             return;
         }
-        let sent_epoch =
-            if context.operation == Operation::Forward && context.method == "thread/resume" {
-                context.sent_conn_epoch
-            } else {
-                None
-            };
         let value = match result {
             Ok(value) => value,
             Err(_) => {
                 if let Some(kind) = context.oversize {
-                    self.oversize_reply_state(context, kind, sent_epoch, actions);
+                    self.oversize_reply_state(context, kind, actions);
                 }
                 return;
             }
@@ -3361,13 +3382,27 @@ impl Machine {
         }
     }
 
+    /// 超限结果回包是否确知作用于这个裸线程；转发请求还要求仍处在发出时的连接代次。
+    pub(crate) fn oversize_result_target_known(&self, context: &RequestContext) -> bool {
+        // 裸线程号：无 history，path 缺省或空串。
+        let bare = context.params.as_ref().is_some_and(|params| {
+            params.get("history").is_none()
+                && match params.get("path") {
+                    None | Some(Value::Null) => true,
+                    Some(Value::String(path)) => path.is_empty(),
+                    Some(_) => false,
+                }
+        });
+        bare && (!matches!(context.operation, Operation::Forward)
+            || context.sent_conn_epoch == Some(self.relations.conn_epoch))
+    }
+
     /// 上游回包超过消息上限被丢弃时，broker 记什么、不记什么。
     /// 只处理转发请求；broker 自己发的请求由 `apply_reply` 各自的失败分支处理。
     fn oversize_reply_state(
         &mut self,
         context: &RequestContext,
         kind: proto::UpstreamReply,
-        sent_epoch: Option<u64>,
         actions: &mut Vec<Action>,
     ) {
         if context.operation != Operation::Forward {
@@ -3380,18 +3415,7 @@ impl Machine {
                     self.invalidate_rollout_reads(None);
                     return;
                 };
-                // 裸线程号：无 history，path 缺省或空串。
-                let bare = context.params.as_ref().is_some_and(|params| {
-                    params.get("history").is_none()
-                        && match params.get("path") {
-                            None | Some(Value::Null) => true,
-                            Some(Value::String(path)) => path.is_empty(),
-                            Some(_) => false,
-                        }
-                });
-                // 与成功路径一致：只看回包是否来自发出请求时的那条连接（关闭中已在入口返回）。
-                let live = sent_epoch.is_some_and(|epoch| epoch == self.relations.conn_epoch);
-                if bare && live {
+                if self.oversize_result_target_known(context) {
                     // 订阅事实照记，索引字段不学，记该线程一次观察缺口。
                     self.record(thread_id).subscribed = true;
                     self.invalidate_rollout_reads(Some(thread_id));
