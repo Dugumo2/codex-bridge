@@ -2,6 +2,21 @@
 use super::*;
 use crate::subagent_join::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
+
+/// 一条提示最多记住 8 个来源；槽满后整条记录只再给一次溢出序号。
+pub(crate) const SNAPSHOT_HINT_SOURCE_SLOTS: usize = 8;
+
+/// 父快照要求回读核实的提示。序号只表示核实先后顺序，不代表这一轮已结束。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotHint {
+    pub conn_epoch: u64,
+    pub verify_seq: u64,
+    pub terminal_seq: u64,
+    pub answer_seq: u64,
+    pub sources: Vec<u64>,
+    pub overflow_used: bool,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConvergenceLedger {
@@ -21,6 +36,9 @@ pub struct ConvergenceLedger {
     /// 以及预读缓存丢下调用、等到期判未证明的跟进；其他来源的 Unproven
     /// （证据到期、定案不是自己的）不进这张表。
     pub unproven_deadlines: BTreeMap<EvidenceKey, u64>,
+    /// (子线程, 轮号) → 待回读核实的父快照提示；每个成员线程至多一条。
+    pub snapshot_hints: BTreeMap<(String, String), SnapshotHint>,
+    pub snapshot_hint_seq: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +128,7 @@ impl Machine {
         parent: &str,
         parent_turn: &str,
         item: &serde_json::Value,
+        item_completed: bool,
         actions: &mut Vec<Action>,
     ) {
         if !self.convergence_enabled() {
@@ -137,33 +156,43 @@ impl Machine {
             let closed = status == "shutdown"
                 && item.get("tool").and_then(serde_json::Value::as_str) == Some("closeAgent")
                 && item.get("status").and_then(serde_json::Value::as_str) == Some("completed");
-            let turn = self.unique_active_bound_turn(thread).or_else(|| {
-                closed
-                    .then(|| {
-                        self.relations
-                            .aux
-                            .observed
-                            .get(thread)?
-                            .back()
-                            .map(|o| o.turn.clone())
-                    })
-                    .flatten()
-                    .filter(|turn| {
-                        self.relations
-                            .bindings
-                            .get(&(thread.clone(), turn.clone()))
-                            .is_some_and(|b| b.run_id == run && b.status == BindingStatus::Bound)
-                    })
-            });
-            if let Some(turn) = turn {
-                self.convergence_observe_activity(thread, &turn, status, closed);
-                if matches!(status, "completed" | "failed" | "errored" | "interrupted") || closed {
+            let active_turn = self.unique_active_bound_turn(thread);
+            let closed_turn = closed
+                .then(|| {
+                    self.relations
+                        .aux
+                        .observed
+                        .get(thread)?
+                        .back()
+                        .map(|o| o.turn.clone())
+                })
+                .flatten()
+                .filter(|turn| {
+                    self.relations
+                        .bindings
+                        .get(&(thread.clone(), turn.clone()))
+                        .is_some_and(|b| b.run_id == run && b.status == BindingStatus::Bound)
+                });
+            if closed {
+                if let Some(turn) = active_turn.or(closed_turn) {
+                    self.convergence_observe_activity(thread, &turn, status, true);
                     self.observe_turn(thread, &turn, true, true, actions);
-                }
-                if closed {
                     self.convergences.closed_threads.insert(thread.clone());
                     self.convergence_observe_goal(thread, false, actions);
+                } else if matches!(status, "notFound" | "notLoaded" | "shutdown") {
+                    self.convergence_observation_gap(thread, actions);
                 }
+            } else if let Some(turn) = active_turn {
+                self.register_snapshot_hint(
+                    &run,
+                    thread,
+                    &turn,
+                    status,
+                    parent,
+                    parent_turn,
+                    item,
+                    item_completed,
+                );
             } else if status == "pendingInit" {
                 self.convergence_observe_activity(thread, "", status, false);
             } else if matches!(status, "notFound" | "notLoaded" | "shutdown") {
@@ -174,6 +203,119 @@ impl Machine {
             }
             self.convergence_sync_facts(&run);
             self.touch_context(&run, MemberChange::Activity, actions);
+        }
+    }
+
+    /// 登记父快照的核实提示；只有新来源分配序号，重放与槽满后的噪声都不推进。
+    fn register_snapshot_hint(
+        &mut self,
+        run: &str,
+        thread: &str,
+        turn: &str,
+        status: &str,
+        parent: &str,
+        parent_turn: &str,
+        item: &serde_json::Value,
+        item_completed: bool,
+    ) -> bool {
+        let terminal = matches!(status, "completed" | "failed" | "errored" | "interrupted");
+        let needs_verify = terminal
+            || matches!(status, "pendingInit" | "shutdown" | "notFound" | "notLoaded");
+        if !needs_verify {
+            return false;
+        }
+        let item_id = item.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (parent, parent_turn, item_id, item_completed).hash(&mut hash);
+        let source = hash.finish();
+        let ledger = self.convergences.ledgers.entry(run.into()).or_default();
+        let stale_keys: Vec<_> = ledger
+            .snapshot_hints
+            .keys()
+            .filter(|(hint_thread, hint_turn)| hint_thread == thread && hint_turn != turn)
+            .cloned()
+            .collect();
+        for key in stale_keys {
+            ledger.snapshot_hints.remove(&key);
+        }
+        let key = (thread.into(), turn.into());
+        if !ledger.snapshot_hints.contains_key(&key) {
+            ledger.snapshot_hints.insert(
+                key.clone(),
+                SnapshotHint {
+                    conn_epoch: self.relations.conn_epoch,
+                    verify_seq: 0,
+                    terminal_seq: 0,
+                    answer_seq: 0,
+                    sources: vec![],
+                    overflow_used: false,
+                },
+            );
+        }
+        let epoch = self.relations.conn_epoch;
+        let record = ledger.snapshot_hints.get_mut(&key).expect("提示记录存在");
+        if record.conn_epoch != epoch {
+            *record = SnapshotHint {
+                conn_epoch: epoch,
+                verify_seq: 0,
+                terminal_seq: 0,
+                answer_seq: 0,
+                sources: vec![],
+                overflow_used: false,
+            };
+        }
+        if record.sources.contains(&source) {
+            return false;
+        }
+        if record.sources.len() < SNAPSHOT_HINT_SOURCE_SLOTS {
+            record.sources.push(source);
+        } else if !record.overflow_used {
+            // 槽满后来源身份不可分辨；整条记录存续期间只补记一次，之后不再推进。
+            record.overflow_used = true;
+        } else {
+            return false;
+        }
+        ledger.snapshot_hint_seq = ledger
+            .snapshot_hint_seq
+            .checked_add(1)
+            .expect("快照提示序号耗尽");
+        let seq = ledger.snapshot_hint_seq;
+        let record = ledger.snapshot_hints.get_mut(&key).expect("提示记录存在");
+        record.verify_seq = seq;
+        if terminal {
+            record.terminal_seq = seq;
+        }
+        true
+    }
+
+    /// 提示只在它指向的唯一活动绑定轮存续期间有效。
+    fn prune_snapshot_hints(&mut self) {
+        let conn_epoch = self.relations.conn_epoch;
+        let stale: Vec<(String, String, String)> = self
+            .convergences
+            .ledgers
+            .iter()
+            .flat_map(|(run, ledger)| {
+                ledger
+                    .snapshot_hints
+                    .iter()
+                    .map(move |((thread, turn), hint)| (run.clone(), thread.clone(), turn.clone(), hint.conn_epoch))
+            })
+            .filter(|(run, thread, turn, hint_epoch)| {
+                *hint_epoch != conn_epoch
+                    || self.unique_active_bound_turn(thread).as_deref() != Some(turn.as_str())
+                    || !self
+                        .relations
+                        .bindings
+                        .get(&(thread.clone(), turn.clone()))
+                        .is_some_and(|b| b.run_id == *run && b.status == BindingStatus::Bound)
+            })
+            .map(|(run, thread, turn, _)| (run, thread, turn))
+            .collect();
+        for (run, thread, turn) in stale {
+            if let Some(ledger) = self.convergences.ledgers.get_mut(&run) {
+                ledger.snapshot_hints.remove(&(thread, turn));
+            }
         }
     }
 
@@ -229,6 +371,7 @@ impl Machine {
     }
 
     pub(crate) fn convergence_sync_facts(&mut self, run: &str) {
+        self.prune_snapshot_hints();
         let Some(context) = self.relations.contexts.get(run).cloned() else {
             return;
         };
