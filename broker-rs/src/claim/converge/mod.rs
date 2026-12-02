@@ -35,6 +35,8 @@ pub struct ConvergenceReadiness {
 pub struct Progress {
     pub discovery: Option<(u64, u64)>,
     pub discovery_generation: u64,
+    /// 在途快照核实批次发起时已分配的最大提示序号；批后提示不能被它答复。
+    pub discovery_hint_upper: Option<u64>,
     pub retry_at: Option<u64>,
     pub reading: Option<(BatchReadId, u64)>,
     pub driving: bool,

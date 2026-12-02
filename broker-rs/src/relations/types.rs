@@ -355,6 +355,8 @@ pub struct DiscoveryResult {
     pub members: BTreeMap<String, RelationEdge>,
     pub state: DiscoveryState,
     pub attachments: BTreeMap<String, AttachmentEvidence>,
+    /// 本批轮次回读核实通过的成员线程及其轮号状态；仅供快照提示按批次答复。
+    pub verified_threads: BTreeMap<String, BTreeMap<String, String>>,
     pub cancelled: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
