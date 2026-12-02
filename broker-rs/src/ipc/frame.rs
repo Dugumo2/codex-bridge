@@ -11,6 +11,8 @@
 
 use thiserror::Error;
 
+use crate::appserver::envelope::{EnvelopeScanner, OversizeEnvelope};
+
 /// 单连接未换行数据的上限：10 MiB（上游 rpc.ts:22）。
 pub const MAX_PENDING_BYTES: usize = 10 * 1024 * 1024;
 
@@ -74,9 +76,107 @@ impl LineFramer {
     }
 }
 
+/// app-server 方向一帧的产出：一条完整行，或一条超大行的信封标记。
+#[derive(Debug, Clone, PartialEq)]
+pub enum FramedInbound {
+    /// 完整行（已 trim，不含换行）。
+    Line(String),
+    /// 一条超过上限的行；正文已丢弃，只保留扫描出的信封。
+    Oversize(OversizeEnvelope),
+}
+
+/// app-server 方向的行帧器：超过上限的行不再断开连接，而是边丢正文边扫出
+/// 信封，按原顺序产出 [`FramedInbound::Oversize`] 标记（设计 3.2 节）。
+///
+/// 与 [`LineFramer`] 的差异：
+/// - 逐行按线上字节计数（从上一个 `\n` 之后到这个 `\n` 之前），正好到上限
+///   的行照常交付，多一字节才算超大（[`LineFramer`] 只对未换行尾巴报错）；
+/// - 超大行进入丢弃模式：已缓冲的部分喂给 [`EnvelopeScanner`] 后释放，之后
+///   的字节边扫边丢直到 `\n`，在换行处产出标记；标记前后的正常行仍按序产出；
+/// - 内存保持在上限加一小块信封以内。
+pub struct AppFramer {
+    pending: Vec<u8>,
+    /// `pending` 中已确认没有 `\n` 的前缀长度。
+    scanned: usize,
+    limit: usize,
+    /// 处于丢弃模式时的信封扫描器。
+    scanner: Option<EnvelopeScanner>,
+    /// 当前这条线已喂给扫描器的线上字节数。
+    line_bytes: usize,
+}
+
+impl Default for AppFramer {
+    fn default() -> Self {
+        Self::with_limit(MAX_PENDING_BYTES)
+    }
+}
+
+impl AppFramer {
+    pub fn with_limit(limit: usize) -> Self {
+        Self {
+            pending: Vec::new(),
+            scanned: 0,
+            limit,
+            scanner: None,
+            line_bytes: 0,
+        }
+    }
+
+    /// 追加一块读到的字节，按原顺序返回完整的非空行与超大行标记。
+    pub fn push(&mut self, chunk: &[u8]) -> Vec<FramedInbound> {
+        self.pending.extend_from_slice(chunk);
+        let mut out = Vec::new();
+        let mut consumed = 0;
+        let mut search_from = self.scanned;
+        while let Some(offset) = self.pending[search_from..].iter().position(|&b| b == b'\n') {
+            let end = search_from + offset;
+            // 本条线的线上字节数：已喂扫描器的部分 + 本块内的部分（含 `\r`）。
+            let line_len = self.line_bytes + (end - consumed);
+            if self.scanner.is_some() || line_len > self.limit {
+                let scanner = self.scanner.get_or_insert_with(EnvelopeScanner::new);
+                scanner.push(&self.pending[consumed..end]);
+                let bytes = self.line_bytes + (end - consumed);
+                let scan = std::mem::take(scanner).finish();
+                let envelope = OversizeEnvelope {
+                    kind: scan.kind,
+                    id: scan.id,
+                    method: scan.method,
+                    thread_id: scan.thread_id,
+                    bytes: bytes as u64,
+                    limit: self.limit as u64,
+                };
+                out.push(FramedInbound::Oversize(envelope));
+                self.scanner = None;
+                self.line_bytes = 0;
+            } else {
+                let text = String::from_utf8_lossy(&self.pending[consumed..end]);
+                let line = text.trim();
+                if !line.is_empty() {
+                    out.push(FramedInbound::Line(line.to_owned()));
+                }
+            }
+            consumed = end + 1;
+            search_from = consumed;
+        }
+        // 未换行的尾巴：还在上限内则留到下一块；越线即进入丢弃模式，
+        // 已缓冲的部分喂给扫描器后释放，之后边扫边丢直到 `\n`。
+        let rest = self.pending.len() - consumed;
+        if rest > self.limit {
+            let scanner = self.scanner.get_or_insert_with(EnvelopeScanner::new);
+            scanner.push(&self.pending[consumed..]);
+            self.line_bytes += rest;
+            consumed = self.pending.len();
+        }
+        self.pending.drain(..consumed);
+        self.scanned = self.pending.len();
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::appserver::envelope::EnvelopeKind;
 
     #[test]
     fn 按换行切分并忽略空行和首尾空白() {
@@ -138,5 +238,85 @@ mod tests {
             }
         }
         assert!(overflowed, "超过 10 MiB 时应报溢出");
+    }
+
+    #[test]
+    fn app_framer_正常行照常交付() {
+        let mut f = AppFramer::with_limit(64);
+        let out = f.push(b"  {\"a\":1}  \n\n{\"b\":2}\r\n{\"c\":3}");
+        assert_eq!(
+            out,
+            vec![
+                FramedInbound::Line("{\"a\":1}".into()),
+                FramedInbound::Line("{\"b\":2}".into()),
+            ]
+        );
+        assert_eq!(f.push(b"\n"), vec![FramedInbound::Line("{\"c\":3}".into())]);
+    }
+
+    #[test]
+    fn app_framer_正好到上限照常交付_超一字节出标记() {
+        // 用例 5：线上字节数 == limit 交付，+1 即超大。
+        let mut f = AppFramer::with_limit(4);
+        assert_eq!(f.push(b"abcd\n"), vec![FramedInbound::Line("abcd".into())]);
+        let out = f.push(b"abcde\n");
+        assert_eq!(out.len(), 1);
+        match &out[0] {
+            FramedInbound::Oversize(env) => {
+                assert_eq!(env.bytes, 5);
+                assert_eq!(env.limit, 4);
+                assert_eq!(env.kind, EnvelopeKind::Unrecognized);
+            }
+            _ => panic!("应为超大标记"),
+        }
+        // `\r` 计入线上字节：`abcd\r` 是 5 字节。
+        assert!(matches!(f.push(b"abcd\r\n")[0], FramedInbound::Oversize(_)));
+    }
+
+    #[test]
+    fn app_framer_超大行前后顺序保持() {
+        // 用例 4：标记占原位置；前后正常行仍按序产出，跨块同理。
+        let mut f = AppFramer::with_limit(8);
+        let out = f.push(b"{\"a\":1}\n{\"id\":1,\"result\":{\"pad\":\"xxxxxxxxx\"}}\n{\"b\":2}\n");
+        assert_eq!(out.len(), 3);
+        assert!(matches!(&out[0], FramedInbound::Line(l) if l == "{\"a\":1}"));
+        match &out[1] {
+            FramedInbound::Oversize(env) => {
+                assert_eq!(env.kind, EnvelopeKind::Result);
+                assert_eq!(env.id, Some(serde_json::json!(1)));
+            }
+            _ => panic!("应为超大标记"),
+        }
+        assert!(matches!(&out[2], FramedInbound::Line(l) if l == "{\"b\":2}"));
+    }
+
+    #[test]
+    fn app_framer_丢弃模式跨块到换行才出标记() {
+        // 超过上限后不产任何东西，直到换行。
+        let mut f = AppFramer::with_limit(8);
+        assert!(f.push(b"{\"id\":1").is_empty());
+        assert!(f.push(b",\"result\":\"").is_empty());
+        assert!(f.push(&[b'x'; 100]).is_empty());
+        let out = f.push(b"\"}\n");
+        assert_eq!(out.len(), 1);
+        match &out[0] {
+            FramedInbound::Oversize(env) => assert_eq!(env.kind, EnvelopeKind::Result),
+            _ => panic!("应为超大标记"),
+        }
+        // 换行后恢复正常模式。
+        assert_eq!(
+            f.push(b"{\"a\":1}\n"),
+            vec![FramedInbound::Line("{\"a\":1}".into())]
+        );
+    }
+
+    #[test]
+    fn app_framer_超大行非法_json_出_unrecognized() {
+        let mut f = AppFramer::with_limit(8);
+        let out = f.push(b"not json at all here\n{\"a\":1}\n");
+        assert!(
+            matches!(&out[0], FramedInbound::Oversize(env) if env.kind == EnvelopeKind::Unrecognized)
+        );
+        assert!(matches!(&out[1], FramedInbound::Line(_)));
     }
 }

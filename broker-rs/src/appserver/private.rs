@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 
 use super::rpc::{self, ClientHandle, FailureReporter, MessageWriter};
 use super::{AppConnection, AppError, AppHandle, ServerInfo};
-use crate::ipc::frame::LineFramer;
+use crate::ipc::frame::{AppFramer, FramedInbound};
 
 const PROCESS_EXIT: &str = "App server process exited unexpectedly";
 const STARTUP_RETRY_DELAY: Duration = Duration::from_millis(750);
@@ -262,11 +262,11 @@ async fn connect_once(options: &PrivateOptions) -> Result<AppConnection, Startup
     let tail = Arc::new(Mutex::new(String::new()));
     let stderr_tail = tail.clone();
     let stderr_task = tokio::spawn(collect_stderr(stderr, stderr_tail));
-    let (input, inbound) = mpsc::unbounded_channel();
+    let (input, inbound) = mpsc::unbounded_channel::<super::rpc::Inbound>();
     let (stop, stop_rx) = oneshot::channel();
     let (done, mut done_rx) = watch::channel(false);
     let (exited, mut exited_rx) = watch::channel(false);
-    let (client, events) = rpc::new_client(
+    let (client, events) = rpc::new_client_inbound(
         inbound,
         StdinWriter {
             stdin,
@@ -285,7 +285,7 @@ async fn connect_once(options: &PrivateOptions) -> Result<AppConnection, Startup
     let stdout_reporter = client.failure_reporter();
     let stdout_input = input.clone();
     let stdout_task = tokio::spawn(async move {
-        let mut framer = LineFramer::default();
+        let mut framer = AppFramer::default();
         let mut buffer = [0; 8192];
         loop {
             match stdout.read(&mut buffer).await {
@@ -299,20 +299,20 @@ async fn connect_once(options: &PrivateOptions) -> Result<AppConnection, Startup
                     }
                     break;
                 }
-                Ok(n) => match framer.push(&buffer[..n]) {
-                    Ok(lines) => {
-                        for line in lines {
-                            if stdout_input.send(line).is_err() {
-                                return;
+                // 超大行不再断开连接：正文边丢边扫，信封标记按原位置入站。
+                Ok(n) => {
+                    for item in framer.push(&buffer[..n]) {
+                        let inbound = match item {
+                            FramedInbound::Line(line) => super::rpc::Inbound::Text(line),
+                            FramedInbound::Oversize(envelope) => {
+                                super::rpc::Inbound::Oversize(envelope)
                             }
+                        };
+                        if stdout_input.send(inbound).is_err() {
+                            return;
                         }
                     }
-                    Err(error) => {
-                        stdout_reporter
-                            .fail(format!("app-server stdout 超出 10 MiB 上限：{error}"));
-                        break;
-                    }
-                },
+                }
                 Err(error) => {
                     stdout_reporter.fail(format!("读取 app-server stdout 失败：{error}"));
                     break;
