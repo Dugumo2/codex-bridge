@@ -543,6 +543,7 @@ impl Machine {
             stream_id: None,
             review_id: None,
             oversize: None,
+            sent_conn_epoch: None,
             client: None,
             token: Some(token.claim.clone()),
             method: method.into(),

@@ -1207,6 +1207,7 @@ async fn 核心旧认领中断回包不会释放新认领() {
         stream_id: None,
         review_id: None,
         oversize: None,
+        sent_conn_epoch: None,
         client: None,
         token: Some(token),
         operation: Operation::Forward,
@@ -2255,6 +2256,7 @@ fn result_context() -> RequestContext {
         stream_id: None,
         review_id: None,
         oversize: None,
+        sent_conn_epoch: None,
         client: None,
         token: Some(ClaimToken {
             thread_id: "线程".into(),

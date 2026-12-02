@@ -68,6 +68,7 @@ fn released_child(m: &mut Machine, child: &str) {
                 stream_id: None,
                 review_id: None,
                 oversize: None,
+                sent_conn_epoch: None,
                 client: None,
                 token: None,
                 operation: Operation::ChildSubscription {
@@ -953,6 +954,65 @@ fn 屏障超时也算进展且保留attachment_missing() {
         .get(C)
         .is_some_and(|r| r.contains(&"attachmentMissing".to_owned())));
     let _ = actions;
+}
+
+/// 换连接后旧发现的屏障放行不能续期。
+#[test]
+fn 换连接后旧发现的屏障放行不续期() {
+    let (mut m, mut mock) = setup(false);
+    let t0 = m.clock.mono_ms;
+    released_child(&mut m, C);
+    let (op, actions) = begin_tree(&mut m);
+    let initial = m.relations.discoveries[&op].deadline_ms;
+    let first_probe = request(&actions, "thread/read", None);
+    // 旧连接上的探针回报作废后，会在新连接代次重新探针。
+    m.relations.conn_epoch += 1;
+    m.clock.mono_ms = t0 + 10_000;
+    let reprobe = answer(
+        &mut m,
+        &mut mock,
+        first_probe,
+        Ok(json!({"thread": {"id": C, "status": {"type": "notLoaded"}}})),
+    );
+    assert_eq!(m.relations.discoveries[&op].deadline_ms, initial);
+    let second_probe = request(&reprobe, "thread/read", None);
+    m.clock.mono_ms = t0 + 15_000;
+    answer(
+        &mut m,
+        &mut mock,
+        second_probe,
+        Ok(json!({"thread": {"id": C, "status": {"type": "notLoaded"}}})),
+    );
+    assert_eq!(
+        m.relations.discoveries[&op].deadline_ms, initial,
+        "新连接确认的屏障放行也不能给旧连接的发现续期"
+    );
+}
+
+/// 收敛令牌失效后，屏障超时不能续期。
+#[test]
+fn 收敛令牌失效后屏障超时不续期() {
+    let (mut m, mut mock) = machine();
+    let t0 = m.clock.mono_ms;
+    released_child(&mut m, C);
+    let (op, actions) = begin_converge(&mut m);
+    assert!(
+        m.relations
+            .aux
+            .child_barriers
+            .contains_key(&crate::relations::ChildWaiter::Discovery(op)),
+        "发现先过屏障"
+    );
+    let initial = m.relations.discoveries[&op].deadline_ms;
+    // 同连接、同发现代际，只有收敛管理代际推进，令牌失效。
+    m.relations.contexts.get_mut(R).unwrap().gen += 1;
+    m.clock.mono_ms = t0 + 15_000;
+    let out = barrier_timer(&mut m, &mut mock, op);
+    assert_eq!(
+        m.relations.discoveries[&op].deadline_ms, initial,
+        "令牌失效后的屏障超时不能续期"
+    );
+    let _ = (actions, out);
 }
 
 // 版本变化重跑不续期，硬上限不变。
