@@ -11,6 +11,7 @@ const T: &str = "父轮";
 const R: &str = "run-convergence";
 
 mod causal_pairing;
+mod d1_snapshot;
 mod goal_blocked;
 mod lineage;
 mod pe_agent_path;
@@ -1238,13 +1239,9 @@ fn 旧父轮迟到started不把收敛状态恢复为running() {
 #[test]
 fn 代理工具状态errored和shutdown接入活动结果而非永久线程终态() {
     for (status, tool, expected) in [
-        ("errored", "wait", ActivityResultStatus::Failed),
-        ("shutdown", "closeAgent", ActivityResultStatus::Shutdown),
-        (
-            "interrupted",
-            "interruptAgent",
-            ActivityResultStatus::Interrupted,
-        ),
+        ("errored", "wait", None),
+        ("shutdown", "closeAgent", Some(ActivityResultStatus::Shutdown)),
+        ("interrupted", "interruptAgent", None),
     ] {
         let (mut m, mut mock) = setup();
         spawn(&mut m, &mut mock, P, T, "子", "派生", "子轮");
@@ -1255,15 +1252,33 @@ fn 代理工具状态errored和shutdown接入活动结果而非永久线程终�
         );
         complete(&mut m, &mut mock, P, T, "completed");
         let facts = m.convergence_facts(R).unwrap();
-        assert_eq!(facts.activities[0].result_status, Some(expected));
-        assert_eq!(facts.activities[0].activity, MemberActivity::Settled);
+        assert_eq!(facts.activities[0].result_status, expected);
+        if expected == Some(ActivityResultStatus::Shutdown) {
+            assert_eq!(facts.activities[0].activity, MemberActivity::Settled);
+            assert!(m.relations.aux.observed["子"]
+                .iter()
+                .any(|t| t.turn == "子轮" && t.completed));
+        } else {
+            assert_ne!(facts.activities[0].activity, MemberActivity::Settled);
+            assert!(!m.relations.aux.observed["子"]
+                .iter()
+                .any(|t| t.turn == "子轮" && t.completed));
+        }
         apply(&mut m, mock.turn_started("子", "复用新轮"));
-        assert!(m.convergence_facts(R).unwrap().activities.iter().any(|a| a
-            .key
-            .turn_id
-            .as_deref()
-            == Some("复用新轮")
-            && a.activity == MemberActivity::Running));
+        if expected == Some(ActivityResultStatus::Shutdown) {
+            assert!(m.convergence_facts(R).unwrap().activities.iter().any(|a| a
+                .key
+                .turn_id
+                .as_deref()
+                == Some("复用新轮")
+                && a.activity == MemberActivity::Running));
+        } else {
+            assert_eq!(
+                m.convergences.observations[&(String::from("子"), String::from("复用新轮"))]
+                    .activity,
+                MemberActivity::Running
+            );
+        }
     }
 }
 

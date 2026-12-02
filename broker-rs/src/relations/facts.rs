@@ -179,7 +179,13 @@ impl Machine {
                         event.method == "item/completed",
                         actions,
                     );
-                    self.convergence_agent_states(&thread, turn, item, actions);
+                    self.convergence_agent_states(
+                        &thread,
+                        turn,
+                        item,
+                        event.method == "item/completed",
+                        actions,
+                    );
                 }
                 relevant
             }
