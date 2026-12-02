@@ -187,6 +187,7 @@ fn 用例24_恢复目标对照() {
     ] {
         let mut m = Machine::new(false);
         ticket(&mut m, 1, "线程");
+        ticket(&mut m, 2, "别的线程");
         let actions = apply(
             &mut m,
             client(request(1, 7, "thread/resume", params.clone())),
@@ -203,6 +204,12 @@ fn 用例24_恢复目标对照() {
         );
         assert!(!m.runs.index.threads.contains_key("线程"));
         assert_eq!(ticket_state(&m, 1), ReadTicketState::Retired);
+        // 全局缺口：无关线程的在途读取同样作废。
+        assert_eq!(
+            ticket_state(&m, 2),
+            ReadTicketState::Retired,
+            "params={params}"
+        );
         assert!(actions
             .iter()
             .any(|a| matches!(a, Action::Warn(w) if w.contains("线程"))));
@@ -210,6 +217,7 @@ fn 用例24_恢复目标对照() {
     // 回包到达时连接已换代：不记订阅，记全局缺口。
     let mut m = Machine::new(false);
     ticket(&mut m, 1, "线程");
+    ticket(&mut m, 2, "别的线程");
     let actions = apply(
         &mut m,
         client(request(1, 7, "thread/resume", json!({"threadId": "线程"}))),
@@ -223,6 +231,7 @@ fn 用例24_恢复目标对照() {
     );
     assert!(!m.records.get("线程").is_some_and(|r| r.subscribed));
     assert_eq!(ticket_state(&m, 1), ReadTicketState::Retired);
+    assert_eq!(ticket_state(&m, 2), ReadTicketState::Retired);
     // broker 在关闭中：不记订阅。
     let mut m = Machine::new(false);
     let actions = apply(
@@ -244,6 +253,7 @@ fn 用例24_恢复目标对照() {
 fn 用例23_fork错误回包超限记全局缺口() {
     let mut m = Machine::new(false);
     ticket(&mut m, 1, "线程");
+    ticket(&mut m, 2, "别的线程");
     let actions = apply(
         &mut m,
         client(request(1, 8, "thread/fork", json!({"threadId": "线程"}))),
@@ -253,6 +263,7 @@ fn 用例23_fork错误回包超限记全局缺口() {
     assert!(!m.records.get("线程").is_some_and(|r| r.subscribed));
     assert!(!m.runs.index.threads.contains_key("线程"));
     assert_eq!(ticket_state(&m, 1), ReadTicketState::Retired);
+    assert_eq!(ticket_state(&m, 2), ReadTicketState::Retired);
     // 客户端收到 upstreamReply=error 的错误。
     assert!(sends(&actions).iter().any(|(_, message)| {
         message["error"]["data"]["upstreamReply"] == "error"
@@ -355,6 +366,7 @@ fn 用例25_迟到超限回包不续期且按24学习() {
 fn 用例27_fork挂源参数按15处理() {
     let mut m = Machine::new(false);
     ticket(&mut m, 1, "线程");
+    ticket(&mut m, 2, "别的线程");
     let actions = apply(
         &mut m,
         client(request(
@@ -369,6 +381,7 @@ fn 用例27_fork挂源参数按15处理() {
     assert!(!m.records.get("线程").is_some_and(|r| r.subscribed));
     assert!(!m.runs.index.threads.contains_key("线程"));
     assert_eq!(ticket_state(&m, 1), ReadTicketState::Retired);
+    assert_eq!(ticket_state(&m, 2), ReadTicketState::Retired);
     // 不发起发现：没有 Discovery 操作请求。
     assert!(!actions.iter().any(|a| matches!(
         a,
@@ -405,4 +418,79 @@ fn 用例28_未知线程号的缺口按全局处理() {
     );
     assert_eq!(ticket_state(&m, 2), ReadTicketState::Retired);
     assert_eq!(ticket_state(&m, 3), ReadTicketState::Active);
+}
+
+/// 用例 24 补充：与成功路径一致，静默期或认领已换代时裸恢复的超限回包仍记订阅
+/// （上游已订阅，broker 要记下才会在之后退订）。
+#[test]
+fn 用例24_静默期与认领换代仍记订阅() {
+    let mut m = Machine::new(false);
+    let actions = apply(
+        &mut m,
+        client(request(1, 7, "thread/resume", json!({"threadId": "线程"}))),
+    );
+    let context = first_request(&actions);
+    m.quiescing = true;
+    reply(
+        &mut m,
+        &context,
+        Err(oversize_result("thread/resume", false)),
+    );
+    assert!(m.records["线程"].subscribed);
+
+    let mut m = Machine::new(false);
+    let actions = apply(
+        &mut m,
+        client(request(1, 7, "thread/resume", json!({"threadId": "线程"}))),
+    );
+    let mut context = first_request(&actions);
+    context.token = Some(ClaimToken {
+        thread_id: "线程".into(),
+        claim_id: 999,
+    });
+    assert!(!m.current(context.token.as_ref().unwrap()));
+    reply(
+        &mut m,
+        &context,
+        Err(oversize_result("thread/resume", false)),
+    );
+    assert!(m.records["线程"].subscribed);
+}
+
+/// 用例 24 补充：broker 自己发的同线程 thread/resume 回包先到，不取走转发请求登记的连接代次。
+#[test]
+fn 用例24_自有恢复回包不取走转发登记() {
+    let mut m = Machine::new(false);
+    ticket(&mut m, 2, "别的线程");
+    let actions = apply(
+        &mut m,
+        client(request(1, 7, "thread/resume", json!({"threadId": "线程"}))),
+    );
+    let context = first_request(&actions);
+    let barrier = RequestContext {
+        resume_retried: false,
+        stream_id: None,
+        review_id: None,
+        client: None,
+        token: None,
+        operation: Operation::ResumeBarrier,
+        method: "thread/resume".into(),
+        params: Some(json!({"threadId": "线程"})),
+    };
+    reply(
+        &mut m,
+        &barrier,
+        Err(oversize_result("thread/resume", false)),
+    );
+    let actions = reply(
+        &mut m,
+        &context,
+        Err(oversize_result("thread/resume", false)),
+    );
+    assert!(m.records["线程"].subscribed);
+    // 只记本线程缺口，没有退化成全局缺口加告警。
+    assert_eq!(ticket_state(&m, 2), ReadTicketState::Active);
+    assert!(!actions
+        .iter()
+        .any(|a| matches!(a, Action::Warn(w) if w.contains("全局观察缺口"))));
 }
