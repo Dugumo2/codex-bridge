@@ -184,15 +184,23 @@ fn sent(m: &mut Machine) {
         .any(|a| matches!(a,Action::Request(r) if r.method=="thread/archive")));
 }
 fn upstream(m: &mut Machine, attempt: u64, result: Result<Value, Value>) -> Vec<Action> {
+    upstream_typed(m, attempt, result, None)
+}
+fn upstream_typed(
+    m: &mut Machine,
+    attempt: u64,
+    result: Result<Value, Value>,
+    oversize: Option<crate::proto::UpstreamReply>,
+) -> Vec<Action> {
     let id = m.lifecycle.operations["P"].record.operation_id.clone();
     let mut a = vec![];
-    m.lifecycle_reply("P", &id, attempt, result, true, &mut a);
+    m.lifecycle_reply("P", &id, attempt, result, oversize, true, &mut a);
     m.lifecycle_drive(&mut a);
     a
 }
 fn timeout(m: &mut Machine, attempt: u64) {
     let id = m.lifecycle.operations["P"].record.operation_id.clone();
-    m.lifecycle_reply("P", &id, attempt, Err(json!({})), false, &mut vec![]);
+    m.lifecycle_reply("P", &id, attempt, Err(json!({})), None, false, &mut vec![]);
 }
 fn retry(m: &mut Machine) {
     m.lifecycle_request(
@@ -218,6 +226,78 @@ fn header(id: &str, parent: &str, child: Option<&str>, state: RunState) -> RunHe
 fn reason(a: &[Action], reason: &str) -> bool {
     a.iter()
         .any(|a| matches!(a,Action::Send{message,..} if message["error"]["data"]["reason"]==reason))
+}
+
+fn oversize_lifecycle(reply: crate::proto::UpstreamReply) -> Value {
+    crate::proto::oversize_reply_error(reply, None, 9000, 8000, "thread/archive", false)
+}
+
+#[test]
+fn 按时超限结果按上游完成且答复结构化错误() {
+    let mut m = Machine::default();
+    let mut a = vec![];
+    m.lifecycle_request(request("thread/archive", 1), Kind::Archive, false, &mut a);
+    m.lifecycle_drive(&mut a);
+    scan(&mut m, vec![]);
+    write(&mut m);
+    let a = upstream_typed(
+        &mut m,
+        1,
+        Err(oversize_lifecycle(crate::proto::UpstreamReply::Result)),
+        Some(crate::proto::UpstreamReply::Result),
+    );
+    assert_eq!(
+        m.lifecycle_projection("P").unwrap()["phase"],
+        "upstreamDone"
+    );
+    assert!(!m.lifecycle.operations["P"].already_done);
+    assert!(!reason(&a, "upstreamRejected"));
+    write(&mut m);
+    m.threads_written(m.runs.index.version, None);
+    let a = tick(&mut m);
+    assert!(a.iter().any(|a| matches!(
+        a,
+        Action::Send { message, .. }
+            if message["error"]["data"]["reason"] == "upstreamMessageTooLarge"
+                && message["error"]["data"]["upstreamReply"] == "result"
+    )));
+}
+
+#[test]
+fn 迟到超限结果仍按上游完成且不二次答复() {
+    let mut m = Machine::default();
+    sent(&mut m);
+    timeout(&mut m, 1);
+    let a = upstream_typed(
+        &mut m,
+        1,
+        Err(oversize_lifecycle(crate::proto::UpstreamReply::Result)),
+        Some(crate::proto::UpstreamReply::Result),
+    );
+    assert_eq!(
+        m.lifecycle_projection("P").unwrap()["phase"],
+        "upstreamDone"
+    );
+    assert!(!reason(&a, "upstreamRejected"));
+    assert!(
+        !a.iter().any(|a| matches!(a, Action::Send { .. })),
+        "本地超时已经答复过客户端，迟到回包不能二次答复"
+    );
+}
+
+#[test]
+fn 超限错误回包按结果未知而非上游拒绝() {
+    let mut m = Machine::default();
+    sent(&mut m);
+    let a = upstream_typed(
+        &mut m,
+        1,
+        Err(oversize_lifecycle(crate::proto::UpstreamReply::Error)),
+        Some(crate::proto::UpstreamReply::Error),
+    );
+    assert!(reason(&a, "outcomeUnknown"));
+    assert!(!reason(&a, "upstreamRejected"));
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::OutcomeUnknown);
 }
 
 #[test]
@@ -302,6 +382,7 @@ fn 传输失败先到后实例退出事件推进排空并解除门禁() {
         &id,
         1,
         Err(json!({"code":-32000,"message":"断开"})),
+        None,
         false,
         &mut vec![],
     );
@@ -352,6 +433,7 @@ fn 重复实例退出事件不重复回包() {
         &id,
         1,
         Err(json!({"code":-32000,"message":"断开"})),
+        None,
         false,
         &mut vec![],
     );
@@ -1469,7 +1551,7 @@ fn 复合删除本地失败不发服务器而成功后各结局并入报告() {
         let a = if outcome == "unknown" {
             let id = m.lifecycle.operations["P"].record.operation_id.clone();
             let mut a = vec![];
-            m.lifecycle_reply("P", &id, 1, Err(json!({})), false, &mut a);
+            m.lifecycle_reply("P", &id, 1, Err(json!({})), None, false, &mut a);
             a
         } else {
             let result = match outcome {

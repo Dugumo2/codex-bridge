@@ -920,7 +920,15 @@ pub fn step(mut state: Machine, event: Event) -> (Machine, Vec<Action>) {
                 attempt,
             } = &context.operation
             {
-                state.lifecycle_reply(thread, operation, *attempt, Err(error), false, &mut actions);
+                state.lifecycle_reply(
+                    thread,
+                    operation,
+                    *attempt,
+                    Err(error),
+                    None,
+                    false,
+                    &mut actions,
+                );
             } else {
                 state.apply_reply(context, Err(error), &mut actions)
             }
@@ -1750,7 +1758,15 @@ impl Machine {
             attempt,
         } = &context.operation
         {
-            self.lifecycle_reply(thread, operation, *attempt, result, true, actions);
+            self.lifecycle_reply(
+                thread,
+                operation,
+                *attempt,
+                result,
+                context.oversize,
+                true,
+                actions,
+            );
             return;
         }
         self.release_stream_slot(context.stream_id);
