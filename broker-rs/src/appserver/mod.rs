@@ -118,6 +118,16 @@ pub enum AppError {
         method: String,
         attach_to_source: bool,
     },
+    /// 上游已返回错误但正文超过传输上限被丢弃；`code` 是上游原错误码。
+    /// 传输层类型身份保留在这个变体里，业务层不靠 JSON 字段反推。
+    #[error("upstream error reply exceeded the message limit ({bytes} bytes > {limit})")]
+    OversizeError {
+        code: i64,
+        bytes: u64,
+        limit: u64,
+        method: String,
+        attach_to_source: bool,
+    },
 }
 
 /// 当前接入的是哪种 app-server，用于 `initialize` 回包的 `server` 字段和 `broker/health`。

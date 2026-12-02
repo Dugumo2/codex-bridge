@@ -1206,6 +1206,7 @@ async fn 核心旧认领中断回包不会释放新认领() {
         resume_retried: false,
         stream_id: None,
         review_id: None,
+        oversize: None,
         client: None,
         token: Some(token),
         operation: Operation::Forward,
@@ -2253,6 +2254,7 @@ fn result_context() -> RequestContext {
         resume_retried: false,
         stream_id: None,
         review_id: None,
+        oversize: None,
         client: None,
         token: Some(ClaimToken {
             thread_id: "线程".into(),
@@ -2817,8 +2819,9 @@ async fn 超大结果回包答复结构化错误并计入有回话入口() {
 
 #[tokio::test(start_paused = true)]
 async fn 超大错误回包带上游原码且无effect() {
-    // 用例 7、23：thread/fork 的错误回包超限不带 effect。
+    // 用例 7、23：thread/fork 的错误回包超限不带 effect；类型身份进入状态机并记全局缺口。
     let mut h = Harness::new(false);
+    登记在途读取(&mut h);
     h.client(
         1,
         "thread/fork",
@@ -2840,6 +2843,11 @@ async fn 超大错误回包带上游原码且无effect() {
     assert_eq!(data["upstreamReply"].as_str(), Some("error"));
     assert_eq!(data["upstreamCode"].as_i64(), Some(-32002));
     assert!(data.get("effect").is_none());
+    assert_eq!(
+        h.core.machine.relations.aux.rollout.rollout_reads[&1].state,
+        ReadTicketState::Retired,
+        "超大错误回包的类型身份应进入状态机"
+    );
 }
 
 #[tokio::test(start_paused = true)]

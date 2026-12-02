@@ -476,9 +476,8 @@ fn numeric_id(id: &Value) -> Option<u64> {
     })
 }
 
-/// 超大回包的结算值（详细设计 3.2.4 节）：结果包带 `OversizeResult` 变体（生成端
-/// 唯一在 `proto::oversize_reply_error`），错误包沿用 `Rpc` 变体、`data` 里带
-/// `upstreamCode` 等字段。错误对象形状只由 `proto` 产生，这里只做拆装。
+/// 超大回包的结算值（详细设计 3.2.4 节）：结果包与错误包分别带传输层的
+/// `OversizeResult`/`OversizeError` 类型身份；core 到边界才生成客户端可见的错误对象。
 fn oversize_reply(
     envelope: &crate::appserver::envelope::OversizeEnvelope,
     method: &str,
@@ -492,23 +491,13 @@ fn oversize_reply(
             method: method.to_owned(),
             attach_to_source,
         }),
-        EnvelopeKind::Error { code } => {
-            let object = proto::oversize_reply_error(
-                proto::UpstreamReply::Error,
-                Some(code),
-                envelope.bytes,
-                envelope.limit,
-                method,
-                attach_to_source,
-            );
-            Err(AppError::Rpc {
-                code: object["code"]
-                    .as_i64()
-                    .unwrap_or(proto::code::GENERAL_ERROR),
-                message: object["message"].as_str().unwrap_or_default().to_owned(),
-                data: object.get("data").cloned(),
-            })
-        }
+        EnvelopeKind::Error { code } => Err(AppError::OversizeError {
+            code,
+            bytes: envelope.bytes,
+            limit: envelope.limit,
+            method: method.to_owned(),
+            attach_to_source,
+        }),
         _ => unreachable!("dispatch_oversize 只对结果与错误回包调用"),
     }
 }
@@ -2350,23 +2339,6 @@ mod tests {
 
     // ── D3-2：超大消息标记的分发与错误回报（设计 3.2.3/3.2.4 节）──
 
-    fn oversize_data(result: &Result<Value, AppError>) -> &serde_json::Map<String, Value> {
-        match result {
-            Err(AppError::OversizeResult { .. }) => {
-                panic!("OversizeResult 在 rpc 层不直接带错误对象字段");
-            }
-            Err(AppError::Rpc {
-                code,
-                data: Some(data),
-                ..
-            }) => {
-                assert_eq!(*code, proto::code::GENERAL_ERROR);
-                data.as_object().unwrap()
-            }
-            other => panic!("超大回包应结算为结构化错误：{other:?}"),
-        }
-    }
-
     #[tokio::test]
     async fn 超大结果回包结算在途请求为带结构化原因的错误() {
         let mut m = Memory::new(None);
@@ -2415,15 +2387,19 @@ mod tests {
         match m.events.recv().await.unwrap() {
             AppEvent::Reply { tag, result } => {
                 assert_eq!(tag, 8);
-                let message = match &result {
-                    Err(AppError::Rpc { message, .. }) => message.clone(),
+                match &result {
+                    Err(AppError::OversizeError {
+                        code,
+                        method,
+                        attach_to_source,
+                        ..
+                    }) => {
+                        assert_eq!(*code, -32001);
+                        assert_eq!(method, "turn/start");
+                        assert!(!attach_to_source);
+                    }
                     other => panic!("{other:?}"),
-                };
-                assert!(message.contains("上游返回了错误"));
-                let data = oversize_data(&result);
-                assert_eq!(data["upstreamReply"].as_str(), Some("error"));
-                assert_eq!(data["upstreamCode"].as_i64(), Some(-32001));
-                assert!(data.get("effect").is_none());
+                }
             }
             other => panic!("{other:?}"),
         }
@@ -2694,9 +2670,13 @@ mod tests {
         match m.events.recv().await.unwrap() {
             AppEvent::LateReply { tag, result } => {
                 assert_eq!(tag, 7);
-                let data = oversize_data(&result);
-                assert_eq!(data["upstreamReply"].as_str(), Some("error"));
-                assert_eq!(data["upstreamCode"].as_i64(), Some(-32002));
+                match &result {
+                    Err(AppError::OversizeError { code, method, .. }) => {
+                        assert_eq!(*code, -32002);
+                        assert_eq!(method, "slow");
+                    }
+                    other => panic!("{other:?}"),
+                }
             }
             other => panic!("{other:?}"),
         }

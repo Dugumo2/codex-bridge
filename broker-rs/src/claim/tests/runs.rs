@@ -639,6 +639,7 @@ fn mi_仅客户端线程回包学习模型而开轮成功失败均不学习() {
         resume_retried: false,
         stream_id: None,
         review_id: None,
+        oversize: None,
         client: None,
         token: None,
         operation,

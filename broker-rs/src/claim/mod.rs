@@ -385,6 +385,9 @@ pub struct RequestContext {
     pub stream_id: Option<u64>,
     /// 每个实际发出的审查请求有独立标识，普通回包与迟到收尾共用一次计数结算。
     pub review_id: Option<u64>,
+    /// 传输层在回包入口带来的超限类型身份；发出请求时一律为 `None`。
+    /// 业务判断只信这个字段，不从客户端可见的 JSON 错误对象反推。
+    pub oversize: Option<proto::UpstreamReply>,
     pub client: Option<ClientRequest>,
     pub token: Option<ClaimToken>,
     pub operation: Operation,
@@ -1476,6 +1479,7 @@ impl Machine {
                     resume_retried: false,
                     stream_id: None,
                     review_id: None,
+                    oversize: None,
                     client: None,
                     token: self.token(&thread_id),
                     operation: Operation::ResumeBarrier,
@@ -1513,6 +1517,7 @@ impl Machine {
             resume_retried: false,
             stream_id,
             review_id: None,
+            oversize: None,
             token: thread_id.as_deref().and_then(|t| self.token(t)),
             method: request.method.clone(),
             params: request.params.clone(),
@@ -1700,6 +1705,7 @@ impl Machine {
             resume_retried: false,
             stream_id,
             review_id: None,
+            oversize: None,
             client: Some(request.clone()),
             token: Some(ClaimToken {
                 thread_id: thread_id.into(),
@@ -1751,7 +1757,7 @@ impl Machine {
         if self.closing {
             if let Operation::ResultRead(read) = &context.operation {
                 if !self.runs_finalized {
-                    self.run_result_reply(read.clone(), result, actions);
+                    self.run_result_reply(read.clone(), result, context.oversize, actions);
                 }
             } else {
                 self.deliver(&context, result, actions);
@@ -1894,7 +1900,9 @@ impl Machine {
                 self.breaker_probe_reply(*generation, actions)
             }
             Operation::Lifecycle { .. } => unreachable!("生命周期回包已分派"),
-            Operation::ResultRead(read) => self.run_result_reply(read.clone(), result, actions),
+            Operation::ResultRead(read) => {
+                self.run_result_reply(read.clone(), result, context.oversize, actions)
+            }
             Operation::ContinueResume => self.continue_reply(&context, result, actions),
             Operation::ContinueRead(_) | Operation::GoalRestore(_) => {
                 unreachable!("乙路的读回包已在学习事实之前分派")
@@ -3234,8 +3242,8 @@ impl Machine {
             };
         let value = match result {
             Ok(value) => value,
-            Err(error) => {
-                if let Some(kind) = proto::oversize_reply_kind(error) {
+            Err(_) => {
+                if let Some(kind) = context.oversize {
                     self.oversize_reply_state(context, kind, sent_epoch, actions);
                 }
                 return;
@@ -3702,6 +3710,7 @@ impl Machine {
                         resume_retried: false,
                         stream_id: None,
                         review_id: None,
+                        oversize: None,
                         client: None,
                         params: Some(json!({"threadId": token.thread_id})),
                         token: Some(token),
@@ -3911,6 +3920,7 @@ impl Machine {
             resume_retried: false,
             stream_id: None,
             review_id: None,
+            oversize: None,
             client: context.client.clone(),
             token: self.token(thread_id),
             operation: Operation::InterruptRetry {

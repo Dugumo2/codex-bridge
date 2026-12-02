@@ -248,6 +248,7 @@ impl Runs {
             resume_retried: false,
             stream_id: None,
             review_id: None,
+            oversize: None,
             client: None,
             token: Some(ClaimToken {
                 thread_id: read.thread_id.clone(),
@@ -285,6 +286,7 @@ impl Runs {
         &mut self,
         read: ResultRead,
         result: Result<Value, Value>,
+        oversize: Option<crate::proto::UpstreamReply>,
         sources: &[crate::sa1b::InputSource],
         now: u64,
         actions: &mut Vec<Action>,
@@ -333,12 +335,7 @@ impl Runs {
             return;
         }
         // 成功回包超限（错误回包超限、本地超时仍走普通失败）：同一游标、新代际、条数减半重发。
-        if result
-            .as_ref()
-            .err()
-            .and_then(crate::proto::oversize_reply_kind)
-            == Some(crate::proto::UpstreamReply::Result)
-        {
+        if oversize == Some(crate::proto::UpstreamReply::Result) {
             if self.phase == Phase::Open && pending.pages.shrink() {
                 actions.push(Action::Debug(format!(
                     "结果补读单页回包超过消息上限，同一游标改为每页 {} 条重发",
@@ -554,11 +551,20 @@ mod tests {
             .clone()
     }
     fn answer(m: &mut Machine, c: &RequestContext, value: Result<Value, Value>) -> Vec<Action> {
+        answer_typed(m, c, value, None)
+    }
+
+    fn answer_typed(
+        m: &mut Machine,
+        c: &RequestContext,
+        value: Result<Value, Value>,
+        oversize: Option<crate::proto::UpstreamReply>,
+    ) -> Vec<Action> {
         let Operation::ResultRead(read) = &c.operation else {
             panic!("应为补读")
         };
         let mut actions = Vec::new();
-        m.run_result_reply(read.clone(), value, &mut actions);
+        m.run_result_reply(read.clone(), value, oversize, &mut actions);
         actions
     }
     fn begin() -> (Machine, RequestContext) {
@@ -1031,7 +1037,12 @@ mod tests {
         sent.push(shape(&third));
         let mut current = third;
         for limit in [32, 16] {
-            let actions = answer(&mut m, &current, oversize());
+            let actions = answer_typed(
+                &mut m,
+                &current,
+                oversize(),
+                Some(crate::proto::UpstreamReply::Result),
+            );
             assert!(!actions
                 .iter()
                 .any(|a| matches!(a, Action::Schedule { .. } | Action::Warn(_))));
@@ -1071,10 +1082,18 @@ mod tests {
     fn 用例17缩页途中上一代际的迟到回包被忽略() {
         let (mut m, first) = begin();
         let third = two_pages(&mut m, &first);
-        let resent = request(&answer(&mut m, &third, oversize()));
+        let resent = request(&answer_typed(
+            &mut m,
+            &third,
+            oversize(),
+            Some(crate::proto::UpstreamReply::Result),
+        ));
         assert_ne!(shape(&resent).2, shape(&third).2);
-        for late in [page(vec![msg("旧代际")], None), oversize()] {
-            let actions = answer(&mut m, &third, late);
+        for (late, kind) in [
+            (page(vec![msg("旧代际")], None), None),
+            (oversize(), Some(crate::proto::UpstreamReply::Result)),
+        ] {
+            let actions = answer_typed(&mut m, &third, late, kind);
             assert!(no_retry(&actions));
             assert_eq!(warns(&actions), 0);
             assert_eq!(m.runs.runs["运行"].turns[0].ready, Ready::Pending);
@@ -1094,7 +1113,12 @@ mod tests {
         let mut current = two_pages(&mut m, &first);
         let mut limits = Vec::new();
         let actions = loop {
-            let actions = answer(&mut m, &current, oversize());
+            let actions = answer_typed(
+                &mut m,
+                &current,
+                oversize(),
+                Some(crate::proto::UpstreamReply::Result),
+            );
             if requests(&actions) == 0 {
                 break actions;
             }
@@ -1119,7 +1143,12 @@ mod tests {
         assert!(m.runs.reads.is_empty());
         assert!(!m.result_reads_pending());
         // 降级只发生一次：迟到的同一回包不再改动结果或告警。
-        let late = answer(&mut m, &current, oversize());
+        let late = answer_typed(
+            &mut m,
+            &current,
+            oversize(),
+            Some(crate::proto::UpstreamReply::Result),
+        );
         assert!(no_retry(&late));
         assert_eq!(warns(&late), 0);
     }
@@ -1132,7 +1161,12 @@ mod tests {
         pages_of(&mut m).limit = 1 << 20;
         let mut resent = 0;
         let actions = loop {
-            let actions = answer(&mut m, &current, oversize());
+            let actions = answer_typed(
+                &mut m,
+                &current,
+                oversize(),
+                Some(crate::proto::UpstreamReply::Result),
+            );
             if requests(&actions) == 0 {
                 break actions;
             }
@@ -1151,7 +1185,12 @@ mod tests {
         // 成功页数预算：缩页后页数到顶，直接降级一次，不从首页重读。
         let (mut m, first) = begin();
         let third = two_pages(&mut m, &first);
-        let resent = request(&answer(&mut m, &third, oversize()));
+        let resent = request(&answer_typed(
+            &mut m,
+            &third,
+            oversize(),
+            Some(crate::proto::UpstreamReply::Result),
+        ));
         pages_of(&mut m).count = MAX_PAGES - 1;
         let actions = answer(&mut m, &resent, page(vec![msg("第三页")], Some("还有")));
         assert!(no_retry(&actions));
@@ -1172,12 +1211,24 @@ mod tests {
     fn 错误回包超限仍走普通失败退避从首页重读() {
         let (mut m, first) = begin();
         let third = two_pages(&mut m, &first);
-        let actions = answer(
+        let actions = answer_typed(
             &mut m,
             &third,
             too_large(crate::proto::UpstreamReply::Error),
+            Some(crate::proto::UpstreamReply::Error),
         );
         assert_eq!(requests(&actions), 0);
+        let again = retry(&mut m, &actions, 1000);
+        assert_eq!((shape(&again).0, shape(&again).1), (Value::Null, json!(64)));
+    }
+
+    #[test]
+    fn 伪造超限字段的普通错误不触发缩页() {
+        let (mut m, first) = begin();
+        let third = two_pages(&mut m, &first);
+        // 传输层没有给出超限身份时，即使错误对象字段形状完全相同，也按普通失败处理。
+        let actions = answer(&mut m, &third, oversize());
+        assert_eq!(requests(&actions), 0, "不能同游标减半重发");
         let again = retry(&mut m, &actions, 1000);
         assert_eq!((shape(&again).0, shape(&again).1), (Value::Null, json!(64)));
     }
@@ -1186,7 +1237,12 @@ mod tests {
     fn 缩页后普通失败从首页重读但条数不回升() {
         let (mut m, first) = begin();
         let third = two_pages(&mut m, &first);
-        let resent = request(&answer(&mut m, &third, oversize()));
+        let resent = request(&answer_typed(
+            &mut m,
+            &third,
+            oversize(),
+            Some(crate::proto::UpstreamReply::Result),
+        ));
         let actions = answer(
             &mut m,
             &resent,
