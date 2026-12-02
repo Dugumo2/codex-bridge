@@ -172,6 +172,7 @@ fn discover(m: &mut Machine, complete: bool) -> Vec<Action> {
             },
         },
         attachments: Default::default(),
+        verified_threads: Default::default(),
         cancelled: false,
     };
     let mut out = vec![];
@@ -1115,6 +1116,7 @@ fn 所有身份字段与发现代号都拒绝旧回调() {
             incomplete_reasons: vec![],
         },
         attachments: Default::default(),
+        verified_threads: Default::default(),
         cancelled: false,
     };
     let before = m.clone();
@@ -1240,7 +1242,11 @@ fn 旧父轮迟到started不把收敛状态恢复为running() {
 fn 代理工具状态errored和shutdown接入活动结果而非永久线程终态() {
     for (status, tool, expected) in [
         ("errored", "wait", None),
-        ("shutdown", "closeAgent", Some(ActivityResultStatus::Shutdown)),
+        (
+            "shutdown",
+            "closeAgent",
+            Some(ActivityResultStatus::Shutdown),
+        ),
         ("interrupted", "interruptAgent", None),
     ] {
         let (mut m, mut mock) = setup();

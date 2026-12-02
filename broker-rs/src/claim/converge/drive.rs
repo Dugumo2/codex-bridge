@@ -516,7 +516,10 @@ impl Machine {
         {
             return;
         }
-        if facts.discovery_covered_epoch != Some(facts.work_epoch) || !facts.discovery.complete {
+        if facts.discovery_covered_epoch != Some(facts.work_epoch)
+            || !facts.discovery.complete
+            || self.snapshot_hint_needs_verify(run)
+        {
             self.convergence_discover(run, actions);
             return;
         }
@@ -614,9 +617,11 @@ impl Machine {
             actions,
         );
         let generation = self.relations.discoveries[&op].generation;
+        let hint_upper = self.convergences.ledgers[run].snapshot_hint_seq;
         let progress = self.convergences.progress.get_mut(run).expect("进度存在");
         progress.discovery = Some((op, epoch));
         progress.discovery_generation = generation;
+        progress.discovery_hint_upper = Some(hint_upper);
     }
 
     pub fn convergence_discovery_done(
@@ -661,10 +666,21 @@ impl Machine {
             actions,
         );
         self.convergence_sync_facts(run);
-        self.convergences.progress.get_mut(run).unwrap().discovery = None;
+        let batch_upper = self.convergences.progress[run]
+            .discovery_hint_upper
+            .unwrap_or(0);
+        let progress = self.convergences.progress.get_mut(run).unwrap();
+        progress.discovery = None;
+        progress.discovery_hint_upper = None;
         let Some(facts) = self.convergence_facts(run) else {
             return;
         };
+        let mut newer_hint = false;
+        if !result.cancelled && result.state.complete && facts.work_epoch == work_epoch {
+            (newer_hint, _) =
+                self.convergence_answer_snapshot_hints(run, &result.verified_threads, batch_upper);
+        }
+        let hint_pending = self.snapshot_hint_needs_verify(run);
         if !result.cancelled
             && result.state.complete
             && facts.work_epoch == work_epoch
@@ -672,6 +688,7 @@ impl Machine {
             && facts.unresolved_lookups == 0
             && facts.unresolved_candidates == 0
             && facts.conflicts.is_empty()
+            && !hint_pending
         {
             self.convergences
                 .ledgers
@@ -692,6 +709,9 @@ impl Machine {
                 .all(|reason| reason == "candidateChanged")
         {
             // 本次新事实已到达，旧快照作废后立即核实；不把正常工作变化当作传输失败退避。
+            self.convergence_drive(run, actions);
+        } else if newer_hint {
+            // 批后登记的提示不能被旧批次答复；立即再读一次，不算失败退避。
             self.convergence_drive(run, actions);
         } else {
             self.convergence_retry(run, actions);

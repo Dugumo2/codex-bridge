@@ -183,7 +183,7 @@ impl Machine {
                     self.convergence_observation_gap(thread, actions);
                 }
             } else if let Some(turn) = active_turn {
-                self.register_snapshot_hint(
+                let registered = self.register_snapshot_hint(
                     &run,
                     thread,
                     &turn,
@@ -193,6 +193,18 @@ impl Machine {
                     item,
                     item_completed,
                 );
+                if registered {
+                    if let Some(progress) = self.convergences.progress.get_mut(&run) {
+                        progress.retry_at = None;
+                    }
+                    self.convergence_drive(&run, actions);
+                }
+                if !registered {
+                    if status == "notLoaded" {
+                        self.invalidate_rollout_reads(Some(thread));
+                    }
+                    continue;
+                }
             } else if status == "pendingInit" {
                 self.convergence_observe_activity(thread, "", status, false);
             } else if matches!(status, "notFound" | "notLoaded" | "shutdown") {
@@ -207,6 +219,7 @@ impl Machine {
     }
 
     /// 登记父快照的核实提示；只有新来源分配序号，重放与槽满后的噪声都不推进。
+    #[allow(clippy::too_many_arguments)]
     fn register_snapshot_hint(
         &mut self,
         run: &str,
@@ -220,11 +233,17 @@ impl Machine {
     ) -> bool {
         let terminal = matches!(status, "completed" | "failed" | "errored" | "interrupted");
         let needs_verify = terminal
-            || matches!(status, "pendingInit" | "shutdown" | "notFound" | "notLoaded");
+            || matches!(
+                status,
+                "pendingInit" | "shutdown" | "notFound" | "notLoaded"
+            );
         if !needs_verify {
             return false;
         }
-        let item_id = item.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
+        let item_id = item
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (parent, parent_turn, item_id, item_completed).hash(&mut hash);
         let source = hash.finish();
@@ -299,7 +318,9 @@ impl Machine {
                 ledger
                     .snapshot_hints
                     .iter()
-                    .map(move |((thread, turn), hint)| (run.clone(), thread.clone(), turn.clone(), hint.conn_epoch))
+                    .map(move |((thread, turn), hint)| {
+                        (run.clone(), thread.clone(), turn.clone(), hint.conn_epoch)
+                    })
             })
             .filter(|(run, thread, turn, hint_epoch)| {
                 *hint_epoch != conn_epoch
@@ -317,6 +338,77 @@ impl Machine {
                 ledger.snapshot_hints.remove(&(thread, turn));
             }
         }
+    }
+
+    /// 「要不要再读一次」与门槛查询共用序号比较；终态提示只看 terminal。
+    pub(crate) fn snapshot_hint_needs_verify(&self, run: &str) -> bool {
+        self.convergences.ledgers.get(run).is_some_and(|ledger| {
+            ledger
+                .snapshot_hints
+                .values()
+                .any(|hint| hint.verify_seq > hint.answer_seq)
+        })
+    }
+
+    #[allow(dead_code)] // 供 sendInput 门槛使用，这里先固定查询语义。
+    pub(crate) fn snapshot_terminal_hint_open(&self, run: &str, thread: &str, turn: &str) -> bool {
+        self.convergences
+            .ledgers
+            .get(run)
+            .and_then(|ledger| ledger.snapshot_hints.get(&(thread.into(), turn.into())))
+            .is_some_and(|hint| {
+                hint.conn_epoch == self.relations.conn_epoch && hint.terminal_seq > hint.answer_seq
+            })
+    }
+
+    /// 用完整发现批次答复提示。返回（有批后新提示，有批内提示未核实）。
+    pub(crate) fn convergence_answer_snapshot_hints(
+        &mut self,
+        run: &str,
+        verified_threads: &BTreeMap<String, BTreeMap<String, String>>,
+        batch_upper: u64,
+    ) -> (bool, bool) {
+        self.prune_snapshot_hints();
+        let Some(ledger) = self.convergences.ledgers.get_mut(run) else {
+            return (false, false);
+        };
+        let keys: Vec<_> = ledger.snapshot_hints.keys().cloned().collect();
+        for key in keys {
+            let (thread, turn) = key.clone();
+            let Some(status) = verified_threads
+                .get(&thread)
+                .and_then(|turns| turns.get(&turn))
+            else {
+                continue;
+            };
+            if matches!(
+                status.as_str(),
+                "completed" | "failed" | "interrupted" | "errored"
+            ) {
+                ledger.snapshot_hints.remove(&key);
+                continue;
+            }
+            if status != "inProgress" {
+                continue;
+            }
+            if let Some(hint) = ledger.snapshot_hints.get_mut(&key) {
+                if hint.verify_seq <= batch_upper {
+                    hint.answer_seq = hint.answer_seq.max(batch_upper);
+                }
+            }
+        }
+        let mut newer = false;
+        let mut unverified = false;
+        for hint in ledger.snapshot_hints.values() {
+            if hint.verify_seq > hint.answer_seq {
+                if hint.verify_seq > batch_upper {
+                    newer = true;
+                } else {
+                    unverified = true;
+                }
+            }
+        }
+        (newer, unverified)
     }
 
     /// 仅保存观察；归属仍由 binding 与管理上下文独立证明。

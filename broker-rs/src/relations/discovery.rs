@@ -46,6 +46,8 @@ pub struct DiscoveryWork {
     pub reads_total: usize,
     pub read_edges: BTreeMap<String, RelationEdge>,
     pub turn_reads: BTreeMap<String, ChildTurnRead>,
+    /// 本批已完成元数据、goal 与全部轮次页且判定有效的成员线程及其轮号状态。
+    pub verified_threads: BTreeMap<String, BTreeMap<String, String>>,
     pub sources: BTreeMap<&'static str, SourceState>,
     pub reasons: BTreeSet<String>,
 }
@@ -735,6 +737,7 @@ impl Machine {
                 incomplete_reasons: reasons,
             },
             attachments,
+            verified_threads: work.verified_threads,
             cancelled: false,
         };
         self.discovery_done(op_id, caller, result, actions);
@@ -1050,6 +1053,15 @@ impl Machine {
                 }
                 TurnsPage::Done(read) => {
                     valid = self.convergence_apply_child_turns(&run, thread, &read, actions);
+                    if valid && thread != self.relations.discoveries[&op_id].root {
+                        let work = self.relations.aux.work.get_mut(&op_id).unwrap();
+                        let turns = work.verified_threads.entry(thread.into()).or_default();
+                        for (turn, status) in &read.turns {
+                            if !turn.is_empty() && !status.is_empty() {
+                                turns.insert(turn.clone(), status.clone());
+                            }
+                        }
+                    }
                 }
                 TurnsPage::Invalid => {}
             }
