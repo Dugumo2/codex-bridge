@@ -771,7 +771,7 @@ impl Machine {
                 self.lifecycle.operations.insert(thread.into(), op);
                 return;
             }
-            a.settled = known;
+            a.settled = known && !oversize_error;
         }
         if !known {
             if op.record.phase != DiskPhase::UpstreamDone {
