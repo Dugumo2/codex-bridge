@@ -301,6 +301,27 @@ fn 超限错误回包按结果未知而非上游拒绝() {
 }
 
 #[test]
+fn 超限错误尝试未落定后续普通拒绝不判上游拒绝() {
+    let mut m = Machine::default();
+    sent(&mut m);
+    let a = upstream_typed(
+        &mut m,
+        1,
+        Err(oversize_lifecycle(crate::proto::UpstreamReply::Error)),
+        Some(crate::proto::UpstreamReply::Error),
+    );
+    assert!(reason(&a, "outcomeUnknown"));
+    retry(&mut m);
+    let a = upstream(&mut m, 2, Err(json!({"code":-32601,"message":"拒绝"})));
+    assert_ne!(m.lifecycle.operations["P"].phase, Phase::Revoking);
+    assert!(!reason(&a, "upstreamRejected"));
+    assert!(!matches!(
+        m.lifecycle.operations["P"].write,
+        Some(WritePurpose::Revoke)
+    ));
+}
+
+#[test]
 #[allow(non_snake_case)]
 fn 上游成功但票据未完成时对外阶段为_upstreamDone() {
     let mut m = Machine::default();
