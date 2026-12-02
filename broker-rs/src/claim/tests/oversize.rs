@@ -64,10 +64,11 @@ fn 裸恢复回包超限仍记订阅且记本线程缺口() {
     let context = first_request(&actions);
     assert_eq!(context.method, "thread/resume");
     assert_eq!(context.operation, Operation::Forward);
-    let actions = reply(
+    let actions = reply_typed(
         &mut m,
         &context,
         Err(oversize_result("thread/resume", false)),
+        Some(proto::UpstreamReply::Result),
     );
     assert!(m.records["线程"].subscribed);
     // 索引字段不学：线程索引里没有新条目。
@@ -77,6 +78,23 @@ fn 裸恢复回包超限仍记订阅且记本线程缺口() {
     assert_eq!(ticket_state(&m, 2), ReadTicketState::Active);
     // 客户端收到的是 6 的超限错误，不是可重试的本地超时。
     assert!(oversized_send(&actions));
+}
+
+#[test]
+fn 伪造超限字段的普通恢复错误不记订阅() {
+    let mut m = Machine::new(false);
+    let actions = apply(
+        &mut m,
+        client(request(1, 7, "thread/resume", json!({"threadId": "线程"}))),
+    );
+    let context = first_request(&actions);
+    // 传输层没有给出超限身份时，即使错误对象字段形状完全相同，也不能按超限结果学习。
+    reply(
+        &mut m,
+        &context,
+        Err(oversize_result("thread/resume", false)),
+    );
+    assert!(!m.records.get("线程").is_some_and(|r| r.subscribed));
 }
 
 /// 转发的 thread/fork 结果回包超限——什么都不学、记全局缺口；随后的
@@ -91,7 +109,12 @@ fn fork结果回包超限不学且记全局缺口() {
         client(request(1, 8, "thread/fork", json!({"threadId": "线程"}))),
     );
     let context = first_request(&actions);
-    let actions = reply(&mut m, &context, Err(oversize_result("thread/fork", false)));
+    let actions = reply_typed(
+        &mut m,
+        &context,
+        Err(oversize_result("thread/fork", false)),
+        Some(proto::UpstreamReply::Result),
+    );
     // broker 没学到新线程、也没把源线程记成已订阅。
     assert!(!m.records.get("线程").is_some_and(|r| r.subscribed));
     assert!(!m.runs.index.threads.contains_key("线程"));
@@ -146,13 +169,19 @@ fn 自有读取回包超限走既有失败分支() {
             resume_retried: false,
             stream_id: None,
             review_id: None,
+            oversize: None,
             client: None,
             token: None,
             operation,
             method: "thread/read".into(),
             params: Some(json!({"threadId": "线程"})),
         };
-        reply(&mut m, &context, Err(oversize_result("thread/read", false)));
+        reply_typed(
+            &mut m,
+            &context,
+            Err(oversize_result("thread/read", false)),
+            Some(proto::UpstreamReply::Result),
+        );
         assert!(!m.closing);
         assert!(!m.records.get("线程").is_some_and(|r| r.subscribed));
     }
@@ -174,10 +203,11 @@ fn 恢复目标对照() {
             client(request(1, 7, "thread/resume", params.clone())),
         );
         let context = first_request(&actions);
-        reply(
+        reply_typed(
             &mut m,
             &context,
             Err(oversize_result("thread/resume", false)),
+            Some(proto::UpstreamReply::Result),
         );
         assert!(m.records["线程"].subscribed, "裸线程号 params={params}");
     }
@@ -193,10 +223,11 @@ fn 恢复目标对照() {
             client(request(1, 7, "thread/resume", params.clone())),
         );
         let context = first_request(&actions);
-        let actions = reply(
+        let actions = reply_typed(
             &mut m,
             &context,
             Err(oversize_result("thread/resume", false)),
+            Some(proto::UpstreamReply::Result),
         );
         assert!(
             !m.records.get("线程").is_some_and(|r| r.subscribed),
@@ -224,10 +255,11 @@ fn 恢复目标对照() {
     );
     let context = first_request(&actions);
     m.relations.conn_epoch += 1;
-    reply(
+    reply_typed(
         &mut m,
         &context,
         Err(oversize_result("thread/resume", false)),
+        Some(proto::UpstreamReply::Result),
     );
     assert!(!m.records.get("线程").is_some_and(|r| r.subscribed));
     assert_eq!(ticket_state(&m, 1), ReadTicketState::Retired);
@@ -240,10 +272,11 @@ fn 恢复目标对照() {
     );
     let context = first_request(&actions);
     m.closing = true;
-    reply(
+    reply_typed(
         &mut m,
         &context,
         Err(oversize_result("thread/resume", false)),
+        Some(proto::UpstreamReply::Result),
     );
     assert!(!m.records.get("线程").is_some_and(|r| r.subscribed));
 }
@@ -259,7 +292,12 @@ fn fork错误回包超限记全局缺口() {
         client(request(1, 8, "thread/fork", json!({"threadId": "线程"}))),
     );
     let context = first_request(&actions);
-    let actions = reply(&mut m, &context, Err(oversize_error("thread/fork")));
+    let actions = reply_typed(
+        &mut m,
+        &context,
+        Err(oversize_error("thread/fork")),
+        Some(proto::UpstreamReply::Error),
+    );
     assert!(!m.records.get("线程").is_some_and(|r| r.subscribed));
     assert!(!m.runs.index.threads.contains_key("线程"));
     assert_eq!(ticket_state(&m, 1), ReadTicketState::Retired);
@@ -292,13 +330,19 @@ fn 超限回包计入发现进展() {
         resume_retried: false,
         stream_id: None,
         review_id: None,
+        oversize: None,
         client: None,
         token: None,
         operation: Operation::Discovery { op_id, generation },
         method: "thread/list".into(),
         params: None,
     };
-    reply(&mut m, &context, Err(oversize_result("thread/list", false)));
+    reply_typed(
+        &mut m,
+        &context,
+        Err(oversize_result("thread/list", false)),
+        Some(proto::UpstreamReply::Result),
+    );
     assert!(m.relations.discoveries[&op_id].deadline_ms > before);
 }
 
@@ -311,7 +355,8 @@ fn 迟到超限回包不续期且按恢复目标对照学习() {
         &mut m,
         client(request(1, 7, "thread/resume", json!({"threadId": "线程"}))),
     );
-    let context = first_request(&actions);
+    let mut context = first_request(&actions);
+    context.oversize = Some(proto::UpstreamReply::Result);
     let mut sink = Vec::new();
     let op_id = m.begin_discovery(
         "线程",
@@ -344,6 +389,7 @@ fn 迟到超限回包不续期且按恢复目标对照学习() {
         resume_retried: false,
         stream_id: None,
         review_id: None,
+        oversize: Some(proto::UpstreamReply::Result),
         client: None,
         token: None,
         operation: Operation::Discovery { op_id, generation },
@@ -377,7 +423,12 @@ fn fork挂源参数按fork结果超限处理() {
         )),
     );
     let context = first_request(&actions);
-    let actions = reply(&mut m, &context, Err(oversize_result("thread/fork", true)));
+    let actions = reply_typed(
+        &mut m,
+        &context,
+        Err(oversize_result("thread/fork", true)),
+        Some(proto::UpstreamReply::Result),
+    );
     assert!(!m.records.get("线程").is_some_and(|r| r.subscribed));
     assert!(!m.runs.index.threads.contains_key("线程"));
     assert_eq!(ticket_state(&m, 1), ReadTicketState::Retired);
@@ -431,10 +482,11 @@ fn 静默期与认领换代仍记订阅() {
     );
     let context = first_request(&actions);
     m.quiescing = true;
-    reply(
+    reply_typed(
         &mut m,
         &context,
         Err(oversize_result("thread/resume", false)),
+        Some(proto::UpstreamReply::Result),
     );
     assert!(m.records["线程"].subscribed);
 
@@ -449,10 +501,11 @@ fn 静默期与认领换代仍记订阅() {
         claim_id: 999,
     });
     assert!(!m.current(context.token.as_ref().unwrap()));
-    reply(
+    reply_typed(
         &mut m,
         &context,
         Err(oversize_result("thread/resume", false)),
+        Some(proto::UpstreamReply::Result),
     );
     assert!(m.records["线程"].subscribed);
 }
@@ -471,21 +524,24 @@ fn 自有恢复回包不取走转发登记() {
         resume_retried: false,
         stream_id: None,
         review_id: None,
+        oversize: None,
         client: None,
         token: None,
         operation: Operation::ResumeBarrier,
         method: "thread/resume".into(),
         params: Some(json!({"threadId": "线程"})),
     };
-    reply(
+    reply_typed(
         &mut m,
         &barrier,
         Err(oversize_result("thread/resume", false)),
+        Some(proto::UpstreamReply::Result),
     );
-    let actions = reply(
+    let actions = reply_typed(
         &mut m,
         &context,
         Err(oversize_result("thread/resume", false)),
+        Some(proto::UpstreamReply::Result),
     );
     assert!(m.records["线程"].subscribed);
     // 只记本线程缺口，没有退化成全局缺口加告警。

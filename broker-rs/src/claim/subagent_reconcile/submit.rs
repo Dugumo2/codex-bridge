@@ -542,6 +542,7 @@ impl Machine {
             resume_retried: false,
             stream_id: None,
             review_id: None,
+            oversize: None,
             client: None,
             token: Some(token.claim.clone()),
             method: method.into(),

@@ -242,7 +242,9 @@ pub fn event_bytes(event: &crate::appserver::AppEvent) -> usize {
             }
             Err(AppError::Timeout { method, .. }) => error_len += method.len(),
             Err(AppError::Closed(reason)) => error_len += reason.len(),
-            Err(AppError::OversizeResult { method, .. }) => error_len += method.len(),
+            Err(
+                AppError::OversizeResult { method, .. } | AppError::OversizeError { method, .. },
+            ) => error_len += method.len(),
         },
         AppEvent::TimedOut { error, .. } => error_len += error.to_string().len(),
         AppEvent::Closed { reason } | AppEvent::ObservationGap { reason, .. } => {

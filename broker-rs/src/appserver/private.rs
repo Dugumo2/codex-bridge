@@ -118,7 +118,9 @@ impl fmt::Display for StartupError {
             }
             AppError::Rpc { code, message, .. } => write!(f, "JSON-RPC 错误 {code}：{message}。")?,
             AppError::Closed(reason) => write!(f, "{reason}。")?,
-            AppError::OversizeResult { .. } => write!(f, "上游回包超过消息上限。")?,
+            AppError::OversizeResult { .. } | AppError::OversizeError { .. } => {
+                write!(f, "上游回包超过消息上限。")?
+            }
         }
         if self.retried {
             write!(f, "已重试一次，第二次仍然失败。")?;

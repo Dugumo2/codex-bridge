@@ -147,24 +147,6 @@ pub fn oversize_reply_error(
     error_object(code::GENERAL_ERROR, message, Some(Value::Object(data)))
 }
 
-/// 识别一个错误对象是不是超大回包丢弃生成的；是则返回上游回包是结果还是错误。
-/// 其他块（观察缺口归因、看门狗统计）用这一个函数判定，不各自猜字段。
-pub fn oversize_reply_kind(error: &Value) -> Option<UpstreamReply> {
-    let object = error.as_object()?;
-    if object.get("code")?.as_i64()? != code::GENERAL_ERROR {
-        return None;
-    }
-    let data = object.get("data")?.as_object()?;
-    if data.get("reason")?.as_str()? != "upstreamMessageTooLarge" {
-        return None;
-    }
-    match data.get("upstreamReply")?.as_str()? {
-        "result" => Some(UpstreamReply::Result),
-        "error" => Some(UpstreamReply::Error),
-        _ => None,
-    }
-}
-
 pub fn response_ok(id: Value, result: Value) -> Value {
     json!({ "id": id, "result": result })
 }

@@ -167,6 +167,7 @@ pub(crate) fn expect(phase: StatusPhase) -> StatusRequest {
             resume_retried: false,
             stream_id: None,
             review_id: None,
+            oversize: None,
             client: None,
             token: None,
             operation: Operation::Forward,

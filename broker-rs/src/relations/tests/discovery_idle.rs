@@ -67,6 +67,7 @@ fn released_child(m: &mut Machine, child: &str) {
                 resume_retried: false,
                 stream_id: None,
                 review_id: None,
+                oversize: None,
                 client: None,
                 token: None,
                 operation: Operation::ChildSubscription {
