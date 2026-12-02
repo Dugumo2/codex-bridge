@@ -21,6 +21,7 @@ use serde_json::Value;
 use thiserror::Error;
 use tokio::sync::oneshot;
 
+pub mod envelope;
 pub mod init_lock;
 pub mod private;
 pub mod proxy;

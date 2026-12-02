@@ -24,11 +24,29 @@ use tokio_tungstenite::{
     WebSocketStream,
 };
 
+use super::envelope::{EnvelopeScanner, OversizeEnvelope};
 use super::rpc::{self, ClientHandle, MessageWriter};
 use super::AppEvent;
 
-/// 单条 WebSocket 消息的上限（字节）。
+/// 超大消息的信封标记：扫完即丢弃正文，只保留扫描出的字段。
+fn oversize_envelope(bytes: &[u8], limit: u64) -> OversizeEnvelope {
+    let scan = EnvelopeScanner::scan(bytes);
+    OversizeEnvelope {
+        kind: scan.kind,
+        id: scan.id,
+        method: scan.method,
+        thread_id: scan.thread_id,
+        bytes: bytes.len() as u64,
+        limit,
+    }
+}
+
+/// 单条 WebSocket 消息的业务上限（字节）：超过它消息正文被丢弃，只入站信封标记。
 pub const MAX_MESSAGE_BYTES: usize = 10 * 1024 * 1024;
+
+/// 单条 WebSocket 消息的硬上限（字节）：超过它仍按出错关闭连接
+/// （tungstenite 0.30 在 `Capacity(MessageTooLong)` 后结束流，无法跳过继续）。
+pub const MAX_MESSAGE_BYTES_HARD: usize = 64 * 1024 * 1024;
 
 /// 在 `stream` 上完成 WebSocket 客户端握手，返回 rpc 客户端句柄和事件通道。
 /// 握手失败（非 101、Accept 不符、流提前结束）返回 Err(原因)，此时 `cleanup` 已执行。
@@ -44,9 +62,10 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     let cleanup = CleanupGuard(Some(cleanup));
+    // 库层放行到硬上限，业务上限在本层按长度判断后再决定是否复制解码。
     let config = WebSocketConfig::default()
-        .max_message_size(Some(MAX_MESSAGE_BYTES))
-        .max_frame_size(Some(MAX_MESSAGE_BYTES));
+        .max_message_size(Some(MAX_MESSAGE_BYTES_HARD))
+        .max_frame_size(Some(MAX_MESSAGE_BYTES_HARD));
     let socket = match tokio_tungstenite::client_async_with_config(
         "ws://localhost/rpc",
         stream,
@@ -65,14 +84,32 @@ where
     let mut reader = tokio::spawn(async move {
         while let Some(message) = source.next().await {
             let incoming = match message {
-                Ok(Message::Text(text)) => rpc::Inbound::Text(text.to_string()),
-                Ok(Message::Binary(bytes)) => match String::from_utf8(bytes.to_vec()) {
-                    Ok(text) => rpc::Inbound::Text(text),
-                    Err(error) => {
-                        tracing::warn!(%error, "不是 UTF-8 的 WebSocket 二进制消息，报告观察缺口");
-                        rpc::Inbound::ObservationGap("WebSocket 二进制消息不是 UTF-8".into())
+                // 按长度先判：不超限才复制解码；超限的正文扫出信封后即释放。
+                Ok(Message::Text(text)) => {
+                    if text.len() > MAX_MESSAGE_BYTES {
+                        rpc::Inbound::Oversize(oversize_envelope(
+                            text.as_bytes(),
+                            MAX_MESSAGE_BYTES as u64,
+                        ))
+                    } else {
+                        rpc::Inbound::Text(text.to_string())
                     }
-                },
+                }
+                Ok(Message::Binary(bytes)) => {
+                    if bytes.len() > MAX_MESSAGE_BYTES {
+                        rpc::Inbound::Oversize(oversize_envelope(&bytes, MAX_MESSAGE_BYTES as u64))
+                    } else {
+                        match String::from_utf8(bytes.to_vec()) {
+                            Ok(text) => rpc::Inbound::Text(text),
+                            Err(error) => {
+                                tracing::warn!(%error, "不是 UTF-8 的 WebSocket 二进制消息，报告观察缺口");
+                                rpc::Inbound::ObservationGap(
+                                    "WebSocket 二进制消息不是 UTF-8".into(),
+                                )
+                            }
+                        }
+                    }
+                }
                 Ok(Message::Close(_)) => break,
                 // 持续轮询读半，让库刷新自动排队的 Pong；无需手工编解码控制帧。
                 Ok(_) => continue,
@@ -179,5 +216,39 @@ impl Drop for StartupGuard {
         if let Some(client) = self.0.take() {
             client.fail("共享 app-server 初始化已取消");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appserver::envelope::EnvelopeKind;
+
+    #[test]
+    fn 超大消息扫出信封标记() {
+        // 超过业务上限的消息：正文丢弃，信封保留字节数与上限。
+        let body = format!(
+            r#"{{"id":7,"result":{{"pad":"{}"}}}}"#,
+            "x".repeat(MAX_MESSAGE_BYTES)
+        );
+        assert!(body.len() > MAX_MESSAGE_BYTES);
+        assert!(body.len() < MAX_MESSAGE_BYTES_HARD);
+        let env = oversize_envelope(body.as_bytes(), MAX_MESSAGE_BYTES as u64);
+        assert_eq!(env.kind, EnvelopeKind::Result);
+        assert_eq!(env.id, Some(serde_json::json!(7)));
+        assert_eq!(env.bytes as usize, body.len());
+        assert_eq!(env.limit as usize, MAX_MESSAGE_BYTES);
+    }
+
+    #[test]
+    fn 超大非法消息出_unrecognized() {
+        let body = vec![b'x'; MAX_MESSAGE_BYTES + 1];
+        let env = oversize_envelope(&body, MAX_MESSAGE_BYTES as u64);
+        assert_eq!(env.kind, EnvelopeKind::Unrecognized);
+    }
+
+    #[test]
+    fn 硬上限高于业务上限() {
+        const { assert!(MAX_MESSAGE_BYTES_HARD > MAX_MESSAGE_BYTES) };
     }
 }
