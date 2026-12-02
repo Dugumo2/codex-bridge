@@ -379,7 +379,7 @@ impl Shared {
     fn dispatch_oversize(
         &self,
         envelope: crate::appserver::envelope::OversizeEnvelope,
-        outbound: &mpsc::UnboundedSender<Outbound>,
+        outbound: &mpsc::WeakUnboundedSender<Outbound>,
     ) {
         use crate::appserver::envelope::EnvelopeKind;
         let mut state = self.state.lock().unwrap();
@@ -434,9 +434,14 @@ impl Shared {
                                 None,
                             ),
                         );
+                        // 升级失败说明业务句柄已归零，写任务正在按句柄释放回收；
+                        // 无需回复，也不抢占这个关闭原因。
                         let failed = outbound
-                            .send(Outbound::Message(message.to_string()))
-                            .is_err();
+                            .upgrade()
+                            .map(|sender| {
+                                sender.send(Outbound::Message(message.to_string())).is_err()
+                            })
+                            .unwrap_or(false);
                         // `fail` 会再锁同一把 state：先放锁再上报，与另外三处一致。
                         if failed {
                             drop(state);
@@ -953,7 +958,7 @@ where
         timeout_ms: request_timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS),
     });
     let reader_shared = shared.clone();
-    let reader_outbound = outbound.clone();
+    let reader_outbound = outbound.downgrade();
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -1115,6 +1120,98 @@ mod tests {
                     other => panic!("接收屏障前出现意外业务事件：{other:?}"),
                 }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn 释放最后句柄后共享连接关闭并执行回收() {
+        let (_input, inbound) = mpsc::unbounded_channel::<Inbound>();
+        let (writer, _output) = mpsc::unbounded_channel::<String>();
+        let (cleanup, cleaned) = oneshot::channel();
+        let (client, mut events) = new_client_inbound(
+            inbound,
+            writer,
+            move || async move {
+                let _ = cleanup.send(());
+            },
+            None,
+        );
+        drop(client.clone());
+        drop(client);
+        // 入站发送端仍持有，对端没有断开；连接只能因业务句柄归零而回收。
+        let closed = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .expect("释放最后句柄后连接没有在超时内关闭");
+        assert_eq!(
+            closed,
+            Some(AppEvent::Closed {
+                reason: "客户端句柄已全部释放".into()
+            })
+        );
+        tokio::time::timeout(Duration::from_secs(1), cleaned)
+            .await
+            .expect("释放最后句柄后回收没有执行")
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn 句柄释放后超大服务端请求不回包() {
+        let (input, inbound) = mpsc::unbounded_channel();
+        let (entered, mut writing) = mpsc::unbounded_channel();
+        let (results, outcomes) = mpsc::unbounded_channel();
+        let (client, mut events) = new_client_inbound(
+            inbound,
+            ControlledWriter {
+                entered,
+                results: outcomes,
+            },
+            || async {},
+            None,
+        );
+        let clone = client.clone();
+        client.notify("busy", None);
+        assert_eq!(
+            writing.recv().await.as_deref(),
+            Some(r#"{"method":"busy"}"#)
+        );
+
+        input
+            .send(Inbound::Oversize(
+                crate::appserver::envelope::OversizeEnvelope {
+                    kind: crate::appserver::envelope::EnvelopeKind::ServerRequest,
+                    id: Some(json!(42)),
+                    method: Some("item/tool/call".into()),
+                    thread_id: Some("t9".into()),
+                    bytes: 12_000_000,
+                    limit: 10 * 1024 * 1024,
+                },
+            ))
+            .unwrap();
+        input
+            .send(Inbound::Text(json!({"method":"after"}).to_string()))
+            .unwrap();
+        drop(clone);
+        drop(client);
+        // 写任务仍卡在第一条消息上，读任务先处理超大标记；此时业务句柄已经归零。
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::timeout(Duration::from_millis(300), async {
+            loop {
+                match events.recv().await {
+                    Some(AppEvent::Notification { method, .. }) if method == "after" => break,
+                    Some(_) => {}
+                    None => panic!("事件通道提前关闭"),
+                }
+            }
+        })
+        .await
+        .expect("超大服务端请求处理后读任务没有继续工作");
+        results.send(Ok(())).unwrap();
+        if let Ok(Some(text)) =
+            tokio::time::timeout(Duration::from_millis(300), writing.recv()).await
+        {
+            panic!("句柄释放后不应回复超大服务端请求：{text}");
         }
     }
 
