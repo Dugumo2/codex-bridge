@@ -385,6 +385,7 @@ fn 迁移表逐行断言状态与动作() {
                     stream_id: None,
                     review_id: None,
                     oversize: None,
+                    sent_conn_epoch: None,
                     client: None,
                     token: None,
                     operation: Operation::Forward,
@@ -477,6 +478,7 @@ fn 迁移表逐行断言状态与动作() {
                     stream_id: None,
                     review_id: None,
                     oversize: None,
+                    sent_conn_epoch: None,
                     client: Some(request(
                         1,
                         77,

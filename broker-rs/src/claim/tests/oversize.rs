@@ -170,6 +170,7 @@ fn 用例20_自有读取回包超限走既有失败分支() {
             stream_id: None,
             review_id: None,
             oversize: None,
+            sent_conn_epoch: None,
             client: None,
             token: None,
             operation,
@@ -331,6 +332,7 @@ fn 用例13_超限回包计入发现进展() {
         stream_id: None,
         review_id: None,
         oversize: None,
+        sent_conn_epoch: None,
         client: None,
         token: None,
         operation: Operation::Discovery { op_id, generation },
@@ -390,6 +392,7 @@ fn 用例25_迟到超限回包不续期且按24学习() {
         stream_id: None,
         review_id: None,
         oversize: Some(proto::UpstreamReply::Result),
+        sent_conn_epoch: None,
         client: None,
         token: None,
         operation: Operation::Discovery { op_id, generation },
@@ -525,6 +528,7 @@ fn 用例24_自有恢复回包不取走转发登记() {
         stream_id: None,
         review_id: None,
         oversize: None,
+        sent_conn_epoch: None,
         client: None,
         token: None,
         operation: Operation::ResumeBarrier,
@@ -549,4 +553,52 @@ fn 用例24_自有恢复回包不取走转发登记() {
     assert!(!actions
         .iter()
         .any(|a| matches!(a, Action::Warn(w) if w.contains("全局观察缺口"))));
+}
+
+/// 同一线程两个并发转发的裸恢复，连接代次必须按请求绑定；
+/// 第一个回包不能取走第二个请求的代次。
+#[test]
+fn 同线程并发裸恢复都按各自请求记订阅且只记本线程缺口() {
+    let mut m = Machine::new(false);
+    ticket(&mut m, 1, "线程");
+    ticket(&mut m, 2, "别的线程");
+    let actions = apply(
+        &mut m,
+        client(request(1, 7, "thread/resume", json!({"threadId": "线程"}))),
+    );
+    let first = first_request(&actions);
+    let actions = apply(
+        &mut m,
+        client(request(1, 8, "thread/resume", json!({"threadId": "线程"}))),
+    );
+    let second = first_request(&actions);
+
+    let first_actions = reply_typed(
+        &mut m,
+        &first,
+        Err(oversize_result("thread/resume", false)),
+        Some(proto::UpstreamReply::Result),
+    );
+    assert!(m.records["线程"].subscribed);
+    assert_eq!(ticket_state(&m, 1), ReadTicketState::Retired);
+    assert_eq!(ticket_state(&m, 2), ReadTicketState::Active);
+    // 撤掉订阅事实后再答第二个请求：它必须凭自己的上下文重新记上。
+    m.record("线程").subscribed = false;
+    let second_actions = reply_typed(
+        &mut m,
+        &second,
+        Err(oversize_result("thread/resume", false)),
+        Some(proto::UpstreamReply::Result),
+    );
+    assert!(m.records["线程"].subscribed, "第二个并发回包也要记订阅");
+    assert_eq!(
+        ticket_state(&m, 2),
+        ReadTicketState::Active,
+        "第二个并发回包不能退化成全局缺口"
+    );
+    for actions in [first_actions, second_actions] {
+        assert!(!actions
+            .iter()
+            .any(|a| matches!(a, Action::Warn(w) if w.contains("全局观察缺口"))));
+    }
 }

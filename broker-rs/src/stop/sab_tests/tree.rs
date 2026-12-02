@@ -758,6 +758,7 @@ fn 整树停止_慢上游一百二十秒硬上限() {
                 stream_id: None,
                 review_id: None,
                 oversize: None,
+                sent_conn_epoch: None,
                 client: None,
                 token: None,
                 operation: crate::claim::Operation::Discovery {
