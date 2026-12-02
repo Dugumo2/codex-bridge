@@ -388,6 +388,9 @@ pub struct RequestContext {
     /// 传输层在回包入口带来的超限类型身份；发出请求时一律为 `None`。
     /// 业务判断只信这个字段，不从客户端可见的 JSON 错误对象反推。
     pub oversize: Option<proto::UpstreamReply>,
+    /// 转发的 `thread/resume` 发出时的 app-server 连接代次；按请求随上下文携带，
+    /// 只有这个回包来自同一条连接时才凭超限结果记订阅事实。
+    pub sent_conn_epoch: Option<u64>,
     pub client: Option<ClientRequest>,
     pub token: Option<ClaimToken>,
     pub operation: Operation,
@@ -858,9 +861,6 @@ pub struct Machine {
     pub shared: bool,
     /// 仍连着的客户端；父认领过期时判断 review 子线程的 owner 是否在线。
     pub live_conns: HashSet<ConnId>,
-    /// 转发的 `thread/resume` 发出时的 app-server 连接代次：超大回包只在
-    /// 回包来自发出请求时的那条连接时才记订阅事实。
-    resume_conn_epoch: HashMap<String, u64>,
     next_claim_id: u64,
     record_order: VecDeque<String>,
     ended_order: VecDeque<String>,
@@ -1488,6 +1488,7 @@ impl Machine {
                     stream_id: None,
                     review_id: None,
                     oversize: None,
+                    sent_conn_epoch: None,
                     client: None,
                     token: self.token(&thread_id),
                     operation: Operation::ResumeBarrier,
@@ -1514,18 +1515,15 @@ impl Machine {
                 }
             }
         }
-        if request.method == "thread/resume" {
-            if let Some(thread_id) = &thread_id {
-                self.resume_conn_epoch
-                    .insert(thread_id.clone(), self.relations.conn_epoch);
-            }
-        }
         let stream_id = ReqKind::from_method(&request.method).map(|_| self.reserve_stream_slot());
+        let sent_conn_epoch =
+            (request.method == "thread/resume").then_some(self.relations.conn_epoch);
         actions.push(Action::Request(RequestContext {
             resume_retried: false,
             stream_id,
             review_id: None,
             oversize: None,
+            sent_conn_epoch,
             token: thread_id.as_deref().and_then(|t| self.token(t)),
             method: request.method.clone(),
             params: request.params.clone(),
@@ -1714,6 +1712,7 @@ impl Machine {
             stream_id,
             review_id: None,
             oversize: None,
+            sent_conn_epoch: None,
             client: Some(request.clone()),
             token: Some(ClaimToken {
                 thread_id: thread_id.into(),
@@ -3252,7 +3251,7 @@ impl Machine {
         }
         let sent_epoch =
             if context.operation == Operation::Forward && context.method == "thread/resume" {
-                thread_id(&context.params).and_then(|t| self.resume_conn_epoch.remove(t))
+                context.sent_conn_epoch
             } else {
                 None
             };
@@ -3727,6 +3726,7 @@ impl Machine {
                         stream_id: None,
                         review_id: None,
                         oversize: None,
+                        sent_conn_epoch: None,
                         client: None,
                         params: Some(json!({"threadId": token.thread_id})),
                         token: Some(token),
@@ -3937,6 +3937,7 @@ impl Machine {
             stream_id: None,
             review_id: None,
             oversize: None,
+            sent_conn_epoch: None,
             client: context.client.clone(),
             token: self.token(thread_id),
             operation: Operation::InterruptRetry {

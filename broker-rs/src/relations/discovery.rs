@@ -188,6 +188,7 @@ impl Machine {
             stream_id: None,
             review_id: None,
             oversize: None,
+            sent_conn_epoch: None,
             client: None,
             token: None,
             operation: Operation::Discovery { op_id, generation },
@@ -221,6 +222,7 @@ impl Machine {
                 stream_id: None,
                 review_id: None,
                 oversize: None,
+                sent_conn_epoch: None,
                 client: None,
                 token: None,
                 operation: Operation::Discovery { op_id, generation },
@@ -424,14 +426,22 @@ impl Machine {
     }
 
     /// 屏障放行与屏障超时也算进展：把期限续到「现在加空闲期」，不超过硬上限。
+    /// 与回包续期一样核对连接代次；收敛调用方再核对收敛令牌。屏障没有代际，不查 generation。
     pub(crate) fn discovery_extend_deadline(&mut self, op_id: u64) {
-        let Some(idle) = self
+        let Some(op) = self
             .relations
             .discoveries
             .get(&op_id)
-            .filter(|o| !o.completed)
-            .and_then(|o| o.idle_timeout_ms)
+            .filter(|o| !o.completed && o.conn_epoch == self.relations.conn_epoch)
         else {
+            return;
+        };
+        if let DiscoveryCaller::Converge { token, .. } = &op.caller {
+            if !self.convergence_token_current(token) {
+                return;
+            }
+        }
+        let Some(idle) = op.idle_timeout_ms else {
             return;
         };
         let now = self.clock.mono_ms;
@@ -974,6 +984,7 @@ impl Machine {
                 stream_id: None,
                 review_id: None,
                 oversize: None,
+                sent_conn_epoch: None,
                 client: None,
                 token: None,
                 operation: Operation::Discovery { op_id, generation },
@@ -1203,6 +1214,7 @@ impl Machine {
             stream_id: None,
             review_id: None,
             oversize: None,
+            sent_conn_epoch: None,
             client: None,
             token: None,
             operation: Operation::Discovery { op_id, generation },

@@ -249,6 +249,7 @@ impl Runs {
             stream_id: None,
             review_id: None,
             oversize: None,
+            sent_conn_epoch: None,
             client: None,
             token: Some(ClaimToken {
                 thread_id: read.thread_id.clone(),
