@@ -23,11 +23,22 @@ const MAX_ACKED_REPLIES: usize = crate::inbox::MAX_ITEMS;
 pub(super) enum Inbound {
     Text(String),
     ObservationGap(String),
+    /// 超大消息的信封标记；正文已被传输层丢弃。
+    Oversize(super::envelope::OversizeEnvelope),
 }
 
 impl From<String> for Inbound {
     fn from(text: String) -> Self {
         Self::Text(text)
+    }
+}
+
+impl From<crate::ipc::frame::FramedInbound> for Inbound {
+    fn from(frame: crate::ipc::frame::FramedInbound) -> Self {
+        match frame {
+            crate::ipc::frame::FramedInbound::Line(text) => Self::Text(text),
+            crate::ipc::frame::FramedInbound::Oversize(envelope) => Self::Oversize(envelope),
+        }
     }
 }
 
@@ -782,6 +793,15 @@ where
                     Some(message) => match message.into() {
                         Inbound::Text(text) => reader_shared.dispatch(&text),
                         Inbound::ObservationGap(reason) => reader_shared.state.lock().unwrap().observation_gap(reason),
+                        // 暂记全局观察缺口、丢弃；后续按信封类别分发。
+                        Inbound::Oversize(envelope) => reader_shared
+                            .state
+                            .lock()
+                            .unwrap()
+                            .observation_gap(format!(
+                                "超大入站消息（{} 字节超过 {} 字节上限），信封类别 {:?}，已丢弃",
+                                envelope.bytes, envelope.limit, envelope.kind
+                            )),
                     },
                     None => {
                         reader_shared.fail("入站传输已结束".into());

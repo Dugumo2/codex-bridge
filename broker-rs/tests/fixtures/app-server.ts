@@ -144,7 +144,12 @@ for await (const chunk of process.stdin) {
         process.exit(7);
         break;
       case "overflow":
+        // 超限且不换行：行永不终结，不出标记；进程退出时尾部也不产出标记。
         process.stdout.write("x".repeat(10 * 1024 * 1024 + 1));
+        break;
+      case "overflow-line":
+        // 完整的一行超大消息：末尾换行触发扫描与标记。
+        process.stdout.write("x".repeat(10 * 1024 * 1024 + 1) + "\n");
         break;
       default:
         if (message.id === "approval-1" && ("result" in message || "error" in message)) {
