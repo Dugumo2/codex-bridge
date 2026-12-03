@@ -30,9 +30,20 @@ pub struct Instance {
 #[serde(rename_all = "camelCase")]
 pub struct Attempt {
     pub attempt: u64,
-    pub settled: bool,
+    /// 线上已结束：不会再有回包或上游副作用；落盘沿用旧键 `settled`。
+    #[serde(rename = "settled")]
+    pub finished: bool,
+    /// 结果已确定；旧记录没有此键时由 `finished` 推导。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided: Option<bool>,
     pub server_kind: String,
     pub instance: Option<Instance>,
+}
+
+impl Attempt {
+    pub fn decided(&self) -> bool {
+        self.decided.unwrap_or(self.finished)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,7 +162,8 @@ pub(super) fn recover_instances(file: &mut File) {
             if attempt.server_kind == "private"
                 && attempt.instance.as_ref().is_some_and(instance_exited)
             {
-                attempt.settled = true;
+                attempt.finished = true;
+                attempt.decided = Some(true);
             }
         }
     }
@@ -259,7 +271,8 @@ mod tests {
             } else {
                 vec![Attempt {
                     attempt: 1,
-                    settled: false,
+                    finished: false,
+                    decided: Some(false),
                     server_kind: if private { "private" } else { "shared" }.into(),
                     instance: private.then_some(Instance {
                         pid: u32::MAX,
@@ -364,7 +377,8 @@ mod tests {
                 assert_eq!(restored.preview, record.preview);
                 assert!(loaded.index.threads.is_empty());
                 if phase != Phase::LocalPurging {
-                    assert_eq!(restored.attempts[0].settled, private && cfg!(windows));
+                    assert_eq!(restored.attempts[0].finished, private && cfg!(windows));
+                    assert_eq!(restored.attempts[0].decided(), private && cfg!(windows));
                 }
             }
         }
@@ -390,7 +404,7 @@ mod tests {
         };
         file.records.get_mut("P").unwrap().attempts[0].instance = None;
         recover_instances(&mut file);
-        assert!(!file.records["P"].attempts[0].settled);
+        assert!(!file.records["P"].attempts[0].finished);
     }
 
     #[test]
