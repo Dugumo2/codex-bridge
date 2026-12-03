@@ -13,6 +13,7 @@ const R: &str = "run-convergence";
 mod causal_pairing;
 mod file_table_edges;
 mod followup_submission_gate;
+mod followup_terminal_hint;
 mod goal_blocked;
 mod lineage;
 mod long_agent_path;
