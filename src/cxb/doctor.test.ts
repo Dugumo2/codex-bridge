@@ -285,6 +285,65 @@ test("连接迟到收到取消并关闭，不发健康请求", async () => {
   expect(checkOf(result, "doctorBudget").status).toBe("fail");
 });
 
+test("期限计时器早于时钟到点触发时仍记总期限用尽", async () => {
+  deps.probeWritable = () => {};
+  deps.now = () => 0;
+  deps.totalMs = 50;
+  deps.connectBroker = (opts) => new Promise((resolve) => opts.signal!.addEventListener("abort", () => resolve(conn), { once: true }));
+  const result = await invoke();
+  expect(result.code).toBe(1);
+  expect(checkOf(result, "doctorBudget").status).toBe("fail");
+  expect(checkOf(result, "broker").status).toBe("fail");
+  for (const name of ["appServer", "account", "models", "mcpApprovalRisk", "askUserInput"]) expect(checkOf(result, name)).toMatchObject({ status: "warn", detail: "未检查（总期限用尽）" });
+  expect(closes).toBe(1);
+  expect(rpc.calls).toHaveLength(0);
+});
+
+test("单项自身期限到时不记总期限用尽", async () => {
+  deps.probeWritable = () => {};
+  deps.now = () => 0;
+  deps.itemMs = 30;
+  const run = deps.runProcess!;
+  deps.runProcess = (bin, args, limit, broker) => bin === "模拟-codex" && args[0] === "--version"
+    ? new Promise((_, reject) => limit.signal.addEventListener("abort", () => reject(new Error("已取消")), { once: true }))
+    : run(bin, args, limit, broker);
+  const result = await invoke();
+  expect(checkOf(result, "codex").status).toBe("fail");
+  expect(checkOf(result, "doctorBudget")).toBeUndefined();
+  expect(checkOf(result, "broker").status).toBe("pass");
+});
+
+test("单项期限恰等于剩余总预算时到时记总期限用尽", async () => {
+  deps.probeWritable = () => {};
+  deps.now = () => 0;
+  deps.itemMs = 40;
+  deps.totalMs = 40;
+  const run = deps.runProcess!;
+  deps.runProcess = (bin, args, limit, broker) => bin === "模拟-codex" && args[0] === "--version"
+    ? new Promise((_, reject) => limit.signal.addEventListener("abort", () => reject(new Error("已取消")), { once: true }))
+    : run(bin, args, limit, broker);
+  const result = await invoke();
+  expect(checkOf(result, "cxb").status).toBe("pass");
+  expect(checkOf(result, "codex").status).toBe("fail");
+  expect(checkOf(result, "doctorBudget").status).toBe("fail");
+  expect(checkOf(result, "config")).toMatchObject({ status: "warn", detail: "未检查（总期限用尽）" });
+});
+
+test("检查同步耗尽总预算后记总期限用尽", async () => {
+  let clock = 0;
+  deps.now = () => clock;
+  deps.totalMs = 50;
+  const run = deps.runProcess!;
+  deps.runProcess = async (bin, args, limit, broker) => {
+    const output = await run(bin, args, limit, broker);
+    if (bin === "模拟-codex" && args[0] === "features") clock = 1000;
+    return output;
+  };
+  const result = await invoke();
+  expect(checkOf(result, "askUserInput").status).toBe("pass");
+  expect(checkOf(result, "doctorBudget").status).toBe("fail");
+});
+
 test("取消传递给正在等待的连接并收束句柄", async () => {
   let started!: () => void; const ready = new Promise<void>((resolve) => started = resolve);
   let aborted = false;
