@@ -1016,6 +1016,7 @@ impl Machine {
                             resolved: false,
                             merge_turn: false,
                             submission: None,
+                            submission_ms: None,
                         });
                     }
                 }
@@ -1266,7 +1267,8 @@ impl Machine {
             return;
         };
         gate.submission = Some(submission.clone());
-        // 回读必须在拿到 X 之后发起，才能用「读完了且没有 X」证明这次跟进并入了活动轮。
+        gate.submission_ms = Some(self.clock.mono_ms);
+        // 判「并入」要用拿到 X 之后发起的回读（见 resolve_send_input_gates_from_discovery）。
         gate.discovery_needed = true;
         let child = gate.receiver.clone();
         let seen = self
@@ -1308,7 +1310,8 @@ impl Machine {
     ) {
         // 只处理已拿到 submission_id、且这批回读是在拿到它之后发起的门槛（discovery_needed 已被
         // 这批发现清掉）。没有 X 的门槛不靠回读推断，只等 X 或硬上限。
-        let gated: Vec<(EvidenceKey, String, String)> = self
+        #[allow(clippy::type_complexity)]
+        let gated: Vec<(EvidenceKey, String, String, String, u64)> = self
             .relations
             .operations
             .values()
@@ -1316,12 +1319,19 @@ impl Machine {
             .filter_map(|op| {
                 op.send_input_gate.as_ref().and_then(|gate| {
                     let submission = gate.submission.clone()?;
-                    (!gate.resolved && !gate.discovery_needed)
-                        .then(|| (op.key.clone(), gate.receiver.clone(), submission))
+                    (!gate.resolved && !gate.discovery_needed).then(|| {
+                        (
+                            op.key.clone(),
+                            gate.receiver.clone(),
+                            gate.turn.clone(),
+                            submission,
+                            gate.submission_ms.unwrap_or(0),
+                        )
+                    })
                 })
             })
             .collect();
-        for (key, child, submission) in gated {
+        for (key, child, old_turn, submission, submission_ms) in gated {
             // 本批没有完整读完这个接收方：不能证明有没有 X，留到下一批。
             let Some(turns) = verified_threads.get(&child) else {
                 if let Some(op) = self.relations.operations.get_mut(&key) {
@@ -1334,10 +1344,23 @@ impl Machine {
             if turns.iter().any(|(turn, _)| turn == &submission) {
                 // X 是真实存在的轮：跟进开了新轮。
                 self.resolve_gate_exact(&key, &child, &submission, actions);
-            } else {
-                // 拿到 X 之后发起的完整回读里没有 X：上游开新轮时 X 就是新轮轮号，
-                // 读不到只能是并入了活动轮（返回的是不会成为轮号的随机值）。
+                continue;
+            }
+            let old_in_progress = turns
+                .iter()
+                .any(|(turn, status)| turn == &old_turn && status == "inProgress");
+            // 上游只在接收方有活动轮时把输入并入（Steered）。Tk 在拿到 X 之后发起的回读里仍在进行，
+            // 说明发送时它也在进行，这次跟进不可能开新轮：并入 Tk。
+            // Tk 已结束（或没读到）且没有 X 时不能马上判：新轮的 TurnStarted 由上游另起的任务发出，
+            // 刚拿到 X 时可能还没进列表。等新轮通知（send_input_gate_observe_turn 精确定案），
+            // 超过等待窗口仍没有 X 才判并入（先并入、后来 Tk 结束的情形）。
+            let waited = self.clock.mono_ms > submission_ms.saturating_add(EVIDENCE_TTL_MS);
+            if old_in_progress || waited {
                 self.resolve_gate_merge(&key, &child, actions);
+            } else if let Some(op) = self.relations.operations.get_mut(&key) {
+                if let Some(gate) = op.send_input_gate.as_mut() {
+                    gate.discovery_needed = true;
+                }
             }
         }
     }
