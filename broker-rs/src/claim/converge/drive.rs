@@ -618,12 +618,10 @@ impl Machine {
             actions,
         );
         let generation = self.relations.discoveries[&op].generation;
-        let started_ms = self.clock.mono_ms;
         for operation in self.relations.operations.values_mut() {
             if operation.run_id == run {
                 if let Some(gate) = operation.send_input_gate.as_mut() {
                     gate.discovery_needed = false;
-                    gate.read_started_ms = Some(started_ms);
                 }
             }
         }

@@ -180,19 +180,13 @@ pub struct FollowupGate {
     pub discovery_needed: bool,
     /// 发现在读期间第一次看到新轮的单调时刻；等本批轮次全部应用后再按完整候选集合配对。
     pub deferred_new_turn_ms: Option<u64>,
-    /// 已按三种证据之一定案；定案后不再受门槛约束，但状态保留到操作结束。
+    /// 已按 submission_id 精确定案，或按归属未确认收尾；收尾后不再受门槛约束。
     pub resolved: bool,
-    /// 定案为并入 Tk；保留它只为让 pair_first_turn 例外接受这条基线轮。
-    pub merge_turn: bool,
+    /// 已按 submission_id 精确定案；保留它只为让 pair_first_turn 只认定案轮。
+    pub exact_turn: bool,
     /// 父线程 raw 里 `send_input` 工具输出的 `submission_id`。上游开新轮时它等于新轮轮号，
     /// 并入活动轮时是不会成为任何轮号的随机值；门槛只按它精确定案，不再按「出现新轮」推断。
     pub submission: Option<String>,
-    /// 拿到 submission_id 的单调时刻。上游新轮的 TurnStarted 由另起的任务发出，拿到 X 后
-    /// 立刻回读可能还看不到新轮；Tk 已结束且没有 X 时，只有超过这之后的等待窗口才判并入。
-    pub submission_ms: Option<u64>,
-    /// 最近一批覆盖本门槛的发现发起的单调时刻。判「并入」要求这批回读在拿到 X 足够久之后才发起：
-    /// 上游回读的活动轮来自监听器快照，Tk 的结束与新轮的开始都可能稍晚才投影进去。
-    pub read_started_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,7 +230,7 @@ pub struct EvidenceOperation {
 }
 
 impl EvidenceOperation {
-    /// 门槛还没按三种证据定案；merge_turn 是定案后的配对例外，不再算受约束。
+    /// 门槛还没按 submission_id 精确定案或未确认收尾；exact_turn 是精确定案后的配对例外。
     pub(crate) fn send_input_gate_open(&self) -> bool {
         self.send_input_gate
             .as_ref()
