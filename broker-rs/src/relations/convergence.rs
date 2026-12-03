@@ -627,15 +627,24 @@ impl Machine {
                     .get(thread)
                     .is_some_and(|observed| {
                         observed.iter().any(|observation| {
-                            !member.bindings.contains(&observation.turn)
-                                || !self
-                                    .convergences
-                                    .observations
-                                    .get(&(thread.clone(), observation.turn.clone()))
-                                    .is_some_and(|fact| {
-                                        fact.conn_epoch == self.relations.conn_epoch
-                                            && fact.activity != MemberActivity::Unknown
-                                    })
+                            if !member.bindings.contains(&observation.turn) {
+                                // 未归属轮只在没结束时阻塞（与下面 ended_unbound 的口径一致）；
+                                // 已结束的未归属轮不能让无轮号占位一直清不掉。
+                                return !observation.completed
+                                    && !self
+                                        .convergences
+                                        .observations
+                                        .get(&(thread.clone(), observation.turn.clone()))
+                                        .is_some_and(|ended| ended.result.is_some());
+                            }
+                            !self
+                                .convergences
+                                .observations
+                                .get(&(thread.clone(), observation.turn.clone()))
+                                .is_some_and(|fact| {
+                                    fact.conn_epoch == self.relations.conn_epoch
+                                        && fact.activity != MemberActivity::Unknown
+                                })
                         })
                     });
             let mut keys: Vec<Option<String>> = if turns.is_empty() && clear_placeholder {

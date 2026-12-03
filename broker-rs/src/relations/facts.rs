@@ -624,6 +624,20 @@ impl Machine {
         let first = !self.relations.operations.contains_key(&key);
         // 没有可用的实时开始记录时，允许读文件或使用已经识别的文件调用。
         let mut consider_file_call = false;
+        if first
+            && self
+                .relations
+                .aux
+                .evicted_operations
+                .get(&key)
+                .is_some_and(|(epoch, _)| *epoch == self.relations.conn_epoch)
+        {
+            // 同一操作已因容量被淘汰：迟到的通知不能重新开户，否则会在条件已变时按现行规则误配。
+            actions.push(Action::Warn(format!(
+                "证据操作 {item_id} 已因容量淘汰，忽略它迟到的通知"
+            )));
+            return;
+        }
         if first {
             if !self.reserve_operation(actions) {
                 actions.push(Action::Warn(format!(
@@ -1017,6 +1031,7 @@ impl Machine {
                             merge_turn: false,
                             submission: None,
                             submission_ms: None,
+                            read_started_ms: None,
                         });
                     }
                 }
@@ -1027,8 +1042,8 @@ impl Machine {
                 .spawn_waits
                 .insert(child.clone(), key.clone());
             if let Some(previous) = previous.filter(|previous| previous != key) {
-                // 一个接收方只有一个等待位；被后一次跟进接手时，前一次受门槛约束的操作并入旧轮收尾。
-                self.resolve_gate_merge(&previous, &child, actions);
+                // 一个接收方只有一个等待位；被后一次跟进接手时，前一次受门槛约束的操作按已有证据收尾。
+                self.resolve_gate_superseded(&previous, &child, actions);
             }
             self.pair_first_turn(key, &child, actions);
             self.materialize(key, actions);
@@ -1039,7 +1054,7 @@ impl Machine {
                     .is_some_and(|gate| gate.receiver == child && !gate.resolved)
             });
             if gate_waiting {
-                if let Some((submission, epoch)) =
+                if let Some((submission, epoch, _)) =
                     self.relations.aux.send_input_submissions.remove(key)
                 {
                     if epoch == self.relations.conn_epoch {
@@ -1188,6 +1203,37 @@ impl Machine {
         }
     }
 
+    /// 等待位被同一接收方的后一次跟进接手：前一次门槛已拿到 X 且已观察到 X 就精确定案；
+    /// 否则不能推断它并入了 Tk（它的新轮可能被后一次按现行规则配走），按未证明收尾。
+    fn resolve_gate_superseded(
+        &mut self,
+        key: &EvidenceKey,
+        child: &str,
+        actions: &mut Vec<Action>,
+    ) {
+        let Some(gate) = self
+            .relations
+            .operations
+            .get(key)
+            .and_then(|op| op.send_input_gate.clone())
+            .filter(|gate| gate.receiver == child && !gate.resolved)
+        else {
+            return;
+        };
+        let seen = gate.submission.as_ref().filter(|x| {
+            self.relations
+                .aux
+                .observed
+                .get(child)
+                .is_some_and(|turns| turns.iter().any(|t| &t.turn == *x))
+        });
+        if let Some(x) = seen.cloned() {
+            self.resolve_gate_exact(key, child, &x, actions);
+        } else {
+            self.expire_send_input_gate(key, child, actions);
+        }
+    }
+
     /// 门槛按 submission_id 精确定案：跟进开出的新轮就是 X，只配 X。
     fn resolve_gate_exact(
         &mut self,
@@ -1238,14 +1284,20 @@ impl Machine {
             .and_then(|op| op.send_input_gate.as_ref())
             .is_some_and(|gate| !gate.resolved && gate.submission.is_none());
         if !open {
-            // 输出可能早于门槛登记：按操作键暂存，登记时取用；有上限，满了丢最旧的。
+            // 输出可能早于门槛登记：按操作键暂存，登记时取用；有上限，满了按暂存时刻丢最旧的，
+            // 超过门槛硬上限的条目由 facts_expire 清理。
+            let now = self.clock.mono_ms;
             let pending = &mut self.relations.aux.send_input_submissions;
             if pending.len() >= super::MAX_OPERATIONS && !pending.contains_key(&key) {
-                if let Some(oldest) = pending.keys().next().cloned() {
+                if let Some(oldest) = pending
+                    .iter()
+                    .min_by_key(|(_, (_, _, at))| *at)
+                    .map(|(k, _)| k.clone())
+                {
                     pending.remove(&oldest);
                 }
             }
-            pending.insert(key, (submission, self.relations.conn_epoch));
+            pending.insert(key, (submission, self.relations.conn_epoch, now));
             return false;
         }
         self.apply_gate_submission(&key, submission, actions);
@@ -1311,7 +1363,7 @@ impl Machine {
         // 只处理已拿到 submission_id、且这批回读是在拿到它之后发起的门槛（discovery_needed 已被
         // 这批发现清掉）。没有 X 的门槛不靠回读推断，只等 X 或硬上限。
         #[allow(clippy::type_complexity)]
-        let gated: Vec<(EvidenceKey, String, String, String, u64)> = self
+        let gated: Vec<(EvidenceKey, String, String, String, u64, u64)> = self
             .relations
             .operations
             .values()
@@ -1326,12 +1378,13 @@ impl Machine {
                             gate.turn.clone(),
                             submission,
                             gate.submission_ms.unwrap_or(0),
+                            gate.read_started_ms.unwrap_or(0),
                         )
                     })
                 })
             })
             .collect();
-        for (key, child, old_turn, submission, submission_ms) in gated {
+        for (key, child, old_turn, submission, submission_ms, read_started_ms) in gated {
             // 本批没有完整读完这个接收方：不能证明有没有 X，留到下一批。
             let Some(turns) = verified_threads.get(&child) else {
                 if let Some(op) = self.relations.operations.get_mut(&key) {
@@ -1354,8 +1407,11 @@ impl Machine {
             // Tk 已结束（或没读到）且没有 X 时不能马上判：新轮的 TurnStarted 由上游另起的任务发出，
             // 刚拿到 X 时可能还没进列表。等新轮通知（send_input_gate_observe_turn 精确定案），
             // 超过等待窗口仍没有 X 才判并入（先并入、后来 Tk 结束的情形）。
-            let waited = self.clock.mono_ms > submission_ms.saturating_add(EVIDENCE_TTL_MS);
-            if old_in_progress || waited {
+            // 两种并入都只认「拿到 X 足够久之后才发起」的回读：上游回读的活动轮来自监听器快照，
+            // Tk 的结束、新轮的开始投影进去都有延迟（GATE_SETTLE_MS）。
+            let settled_read = read_started_ms >= submission_ms.saturating_add(GATE_SETTLE_MS);
+            let waited = read_started_ms >= submission_ms.saturating_add(EVIDENCE_TTL_MS);
+            if (old_in_progress && settled_read) || waited {
                 self.resolve_gate_merge(&key, &child, actions);
             } else if let Some(op) = self.relations.operations.get_mut(&key) {
                 if let Some(gate) = op.send_input_gate.as_mut() {
@@ -2157,6 +2213,18 @@ impl Machine {
         for (key, child) in gate_expired {
             self.expire_send_input_gate(&key, &child, actions);
         }
+        // 暂存的 submission_id 与淘汰键记录都只在门槛硬上限内有意义，过期或换代即清。
+        let epoch = self.relations.conn_epoch;
+        self.relations
+            .aux
+            .send_input_submissions
+            .retain(|_, (_, at_epoch, at)| {
+                *at_epoch == epoch && now < at.saturating_add(GATE_MAX_MS)
+            });
+        self.relations
+            .aux
+            .evicted_operations
+            .retain(|_, (at_epoch, at)| *at_epoch == epoch && now < at.saturating_add(GATE_MAX_MS));
         let expired: Vec<EvidenceKey> = self
             .relations
             .operations
@@ -2234,6 +2302,7 @@ impl Machine {
                 self.expire_send_input_gate(&key, &child, actions);
                 self.relations.operations.remove(&key);
                 self.relations.aux.v2_receiver_paths.remove(&key);
+                self.note_evicted_operation(key);
                 continue;
             }
             let oldest = self
@@ -2251,8 +2320,25 @@ impl Machine {
             };
             self.relations.operations.remove(&oldest);
             self.relations.aux.v2_receiver_paths.remove(&oldest);
+            self.note_evicted_operation(oldest);
         }
         true
+    }
+
+    /// 记下被容量淘汰的操作键，挡住同一键迟到通知重新开户；有上限，满了丢最早的。
+    fn note_evicted_operation(&mut self, key: EvidenceKey) {
+        let (epoch, now) = (self.relations.conn_epoch, self.clock.mono_ms);
+        let evicted = &mut self.relations.aux.evicted_operations;
+        if evicted.len() >= MAX_OPERATIONS && !evicted.contains_key(&key) {
+            if let Some(oldest) = evicted
+                .iter()
+                .min_by_key(|(_, (_, at))| *at)
+                .map(|(k, _)| k.clone())
+            {
+                evicted.remove(&oldest);
+            }
+        }
+        evicted.insert(key, (epoch, now));
     }
 
     /// 运行已结束且请求、清理屏障均结算后，回收上下文及其附属记录。
