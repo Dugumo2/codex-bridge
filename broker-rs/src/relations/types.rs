@@ -178,8 +178,6 @@ pub struct FollowupGate {
     pub completed_ms: Option<u64>,
     /// 登记或 Tk 完成后还没有发起过一次发现；发现启动时清掉。
     pub discovery_needed: bool,
-    /// 发现在读期间第一次看到新轮的单调时刻；等本批轮次全部应用后再按完整候选集合配对。
-    pub deferred_new_turn_ms: Option<u64>,
     /// 已按 submission_id 精确定案，或按归属未确认收尾；收尾后不再受门槛约束。
     pub resolved: bool,
     /// 已按 submission_id 精确定案；保留它只为让 pair_first_turn 只认定案轮。

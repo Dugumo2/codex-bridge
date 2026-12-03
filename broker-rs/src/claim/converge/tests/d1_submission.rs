@@ -933,3 +933,56 @@ fn d1x_错误文本输出不定案到硬上限按未证明释放() {
         "到上限定案后必须释放运行账本 pending"
     );
 }
+
+#[test]
+fn d1x_发现在读时拿到提交号_本批完整读到x当批精确绑定() {
+    let (mut m, mut mock) = gate_setup();
+    complete(&mut m, &mut mock, C, "T1", "completed");
+    // X 的轮只在完整回读里出现且缺状态，不会进本地观察表。
+    mock.threads.get_mut(C).unwrap()["turns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"T2"}));
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    assert!(discovery_count(&actions) > 0, "前置：一批发现已发起");
+    send_input_output(&mut m, "跟进", "T2");
+    assert!(
+        gate(&m, "跟进").discovery_needed,
+        "前置：X 在本批读完前到达"
+    );
+    let (_, _rest) = replies_until_next_discovery(&mut m, &mock, actions);
+    assert!(proven(&m, "跟进", "T2"), "本批完整读到 X 必须当批精确绑定");
+}
+
+#[test]
+fn d1x_归属未确认行定位到这次调用本身() {
+    let (mut m, _mock) = gate_setup();
+    let actions = expire_gate_unconfirmed(&mut m, "跟进");
+    let mut rows = vec![];
+    for action in &actions {
+        let Action::Store(crate::store::StoreOp::AppendLog { lines, .. }) = action else {
+            continue;
+        };
+        for line in lines {
+            let Some((_, payload)) = line.split_once("\t@cxb2 ") else {
+                continue;
+            };
+            let row: serde_json::Value = serde_json::from_str(payload).unwrap();
+            if row["attribution"] == "unconfirmed" && row["itemId"] == "跟进" {
+                rows.push(row);
+            }
+        }
+    }
+    assert_eq!(rows.len(), 1, "这次调用只写一行：{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row["threadId"], P, "threadId 必须是这次调用所在的父线程");
+    assert_eq!(row["turnId"], T, "turnId 必须是这次调用所在的父轮");
+    assert_eq!(
+        row["sourceRole"], "run",
+        "父线程是根线程时 sourceRole 为 run"
+    );
+    assert!(
+        row["summary"].as_str().unwrap().contains(C),
+        "接收方线程必须写进正文：{row}"
+    );
+}
