@@ -439,6 +439,220 @@ fn 排空中迟到超限错误不补写事实而直接清除记录() {
     assert!(!m.runs.lifecycle_gates.contains_key("P"));
 }
 
+fn oversize_error(m: &mut Machine, attempt: u64) -> Vec<Action> {
+    upstream_typed(
+        m,
+        attempt,
+        Err(oversize_lifecycle(crate::proto::UpstreamReply::Error)),
+        Some(crate::proto::UpstreamReply::Error),
+    )
+}
+
+fn facts_write_with_late_oversize() -> Machine {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    timeout(&mut m, 1);
+    retry(&mut m);
+    oversize_error(&mut m, 2);
+    oversize_error(&mut m, 1);
+    let writing = m.lifecycle.writing.as_ref().unwrap();
+    assert_eq!(writing.purpose, WritePurpose::Facts);
+    assert!(!writing.file.records["P"].attempts[0].finished);
+    m
+}
+
+#[test]
+fn 事实写入期间迟到回包写完后补写且重启能排空() {
+    let mut m = facts_write_with_late_oversize();
+    write(&mut m);
+    let writing = m.lifecycle.writing.as_ref().unwrap();
+    assert_eq!(writing.purpose, WritePurpose::Facts);
+    let attempt = &writing.file.records["P"].attempts[0];
+    assert!(attempt.finished);
+    assert!(!attempt.decided());
+    write(&mut m);
+    assert!(m.lifecycle.writing.is_none());
+
+    let mut restored = Machine::new(true);
+    restored.lifecycle_restore(Ok(m.lifecycle.file.clone()));
+    let attempts = &restored.lifecycle.operations["P"].record.attempts;
+    assert!(attempts[0].finished);
+    assert!(attempts[1].finished);
+    retry(&mut restored);
+    upstream(&mut restored, 3, Ok(json!({})));
+    write(&mut restored);
+    restored.threads_written(restored.runs.index.version, None);
+    tick(&mut restored);
+    assert_eq!(restored.lifecycle.operations["P"].phase, Phase::Draining);
+    assert_eq!(
+        restored.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Drain)
+    );
+    write(&mut restored);
+    assert!(restored.lifecycle.operations.is_empty());
+    assert!(!restored.runs.lifecycle_gates.contains_key("P"));
+}
+
+#[test]
+fn 重试意图写盘期间旧私有实例退出发送后补写事实() {
+    let old = disk::Instance {
+        pid: 42,
+        created_at: 12,
+    };
+    let mut m = Machine::new(false);
+    m.lifecycle.instance = Some(old.clone());
+    sent(&mut m);
+    timeout(&mut m, 1);
+    m.lifecycle.instance = Some(disk::Instance {
+        pid: 43,
+        created_at: 13,
+    });
+    m.lifecycle_request(
+        request("broker/threads/archive", 2),
+        Kind::Archive,
+        false,
+        &mut vec![],
+    );
+    scan(&mut m, vec![]);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Intent)
+    );
+    m.lifecycle_instance_exited(&old);
+    let a = write(&mut m);
+    assert!(a
+        .iter()
+        .any(|a| matches!(a, Action::Request(r) if r.method == "thread/archive")));
+    let writing = m.lifecycle.writing.as_ref().unwrap();
+    assert_eq!(writing.purpose, WritePurpose::Facts);
+    assert!(writing.file.records["P"].attempts[0].finished);
+    assert!(!writing.file.records["P"].attempts[1].finished);
+    write(&mut m);
+    assert!(m.lifecycle.file.records["P"].attempts[0].finished);
+}
+
+#[test]
+fn 上游完成写入期间迟到回包补写后重启能排空() {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    timeout(&mut m, 1);
+    retry(&mut m);
+    upstream(&mut m, 2, Ok(json!({})));
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::UpstreamDone)
+    );
+    oversize_error(&mut m, 1);
+    write(&mut m);
+    let writing = m.lifecycle.writing.as_ref().unwrap();
+    assert_eq!(writing.purpose, WritePurpose::Facts);
+    assert!(writing.file.records["P"].attempts[0].finished);
+    write(&mut m);
+    assert!(m.lifecycle.writing.is_none());
+
+    let mut restored = Machine::new(true);
+    restored.lifecycle_restore(Ok(m.lifecycle.file.clone()));
+    tick(&mut restored);
+    write(&mut restored);
+    restored.threads_written(restored.runs.index.version, None);
+    tick(&mut restored);
+    assert_eq!(restored.lifecycle.operations["P"].phase, Phase::Draining);
+    assert_eq!(
+        restored.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Drain)
+    );
+    write(&mut restored);
+    assert!(restored.lifecycle.operations.is_empty());
+    assert!(!restored.runs.lifecycle_gates.contains_key("P"));
+}
+
+#[test]
+fn 补写完成后没有新事件不继续补写() {
+    let mut m = facts_write_with_late_oversize();
+    write(&mut m);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Facts)
+    );
+    write(&mut m);
+    assert!(m.lifecycle.writing.is_none());
+    assert!(m.lifecycle.operations["P"].write.is_none());
+}
+
+#[test]
+fn 补写不覆盖已经排好的意图写入() {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    oversize_error(&mut m, 1);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Facts)
+    );
+    m.lifecycle_request(
+        request("broker/threads/archive", 2),
+        Kind::Archive,
+        false,
+        &mut vec![],
+    );
+    scan(&mut m, vec![]);
+    assert_eq!(
+        m.lifecycle.operations["P"].write,
+        Some(WritePurpose::Intent)
+    );
+    write(&mut m);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Intent)
+    );
+    let a = write(&mut m);
+    assert!(a
+        .iter()
+        .any(|a| matches!(a, Action::Request(r) if r.method == "thread/archive")));
+}
+
+#[test]
+fn 事实写入期间迟到成功回包不被补写覆盖上游完成写入() {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    timeout(&mut m, 1);
+    retry(&mut m);
+    oversize_error(&mut m, 2);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Facts)
+    );
+    upstream(&mut m, 1, Ok(json!({})));
+    assert_eq!(
+        m.lifecycle.operations["P"].write,
+        Some(WritePurpose::UpstreamDone)
+    );
+    write(&mut m);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::UpstreamDone)
+    );
+    write(&mut m);
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::Committing);
+}
+
+#[test]
+fn 写入失败重写时已带迟到变化成功后不再补写() {
+    let mut m = facts_write_with_late_oversize();
+    m.lifecycle
+        .writing
+        .as_ref()
+        .unwrap()
+        .ticket
+        .finish(ResultValue::Failed("失败".into()));
+    tick(&mut m);
+    let writing = m.lifecycle.writing.as_ref().unwrap();
+    assert_eq!(writing.purpose, WritePurpose::Facts);
+    assert!(writing.file.records["P"].attempts[0].finished);
+    write(&mut m);
+    assert!(m.lifecycle.writing.is_none());
+    assert!(m.lifecycle.operations["P"].write.is_none());
+}
+
 fn legacy_record(operation_id: &str, settled: bool) -> Value {
     json!({
         "operationId": operation_id,
@@ -1946,4 +2160,108 @@ fn 删除提交恢复时重试仍返回删除报告且不重发上游() {
     let a = tick(&mut m);
     assert!(a.iter().any(|a|matches!(a,Action::Send{message,..} if message["result"]["deleted"].as_array().is_some_and(|items|items.contains(&json!("server-thread"))))));
     assert!(!a.iter().any(|a| matches!(a, Action::Request(_))));
+}
+
+#[test]
+fn 事实写入失败重写不覆盖期间排好的上游完成写入() {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    timeout(&mut m, 1);
+    retry(&mut m);
+    oversize_error(&mut m, 2);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Facts)
+    );
+    upstream(&mut m, 1, Ok(json!({})));
+    assert_eq!(
+        m.lifecycle.operations["P"].write,
+        Some(WritePurpose::UpstreamDone)
+    );
+    m.lifecycle
+        .writing
+        .as_ref()
+        .unwrap()
+        .ticket
+        .finish(ResultValue::Failed("失败".into()));
+    tick(&mut m);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::UpstreamDone)
+    );
+    write(&mut m);
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::Committing);
+}
+
+#[test]
+fn 排队中的事实写入不挡客户端重试() {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    let q = ClientRequest {
+        conn: 1,
+        id: json!(10),
+        method: "broker/threads/archive".into(),
+        params: Some(json!({"threadId":"Q"})),
+    };
+    let mut a = vec![];
+    m.lifecycle_request(q, Kind::Archive, false, &mut a);
+    m.lifecycle_drive(&mut a);
+    m.lifecycle.operations["Q"]
+        .scan
+        .as_ref()
+        .unwrap()
+        .finish(ResultValue::Scanned(vec![]));
+    tick(&mut m);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.thread.as_str()),
+        Some("Q")
+    );
+    oversize_error(&mut m, 1);
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::OutcomeUnknown);
+    assert_eq!(m.lifecycle.operations["P"].write, Some(WritePurpose::Facts));
+    let mut a = vec![];
+    m.lifecycle_request(
+        request("broker/threads/archive", 2),
+        Kind::Archive,
+        false,
+        &mut a,
+    );
+    m.lifecycle_drive(&mut a);
+    write(&mut m);
+    write(&mut m);
+    let op = &m.lifecycle.operations["P"];
+    assert_eq!(op.phase, Phase::Scanning, "客户端重试必须启动");
+    assert!(op.scan.is_some());
+}
+
+#[test]
+fn 事实写入失败重写不覆盖期间排好的撤销写入() {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    timeout(&mut m, 1);
+    retry(&mut m);
+    upstream(&mut m, 1, Err(json!({"code":-32000,"message":"拒绝"})));
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::OutcomeUnknown);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Facts)
+    );
+    upstream(&mut m, 2, Err(json!({"code":-32000,"message":"拒绝"})));
+    assert_eq!(
+        m.lifecycle.operations["P"].write,
+        Some(WritePurpose::Revoke)
+    );
+    m.lifecycle
+        .writing
+        .as_ref()
+        .unwrap()
+        .ticket
+        .finish(ResultValue::Failed("失败".into()));
+    tick(&mut m);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Revoke)
+    );
+    write(&mut m);
+    assert!(!m.lifecycle.operations.contains_key("P"));
 }

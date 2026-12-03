@@ -544,7 +544,7 @@ impl Machine {
                 op.waiters.push(request);
                 if matches!(op.phase, Phase::OutcomeUnknown | Phase::LocalPurging)
                     && !self.run_purge_busy(&thread)
-                    && op.write.is_none()
+                    && matches!(op.write, None | Some(WritePurpose::Facts))
                     && !self
                         .lifecycle
                         .writing
@@ -1020,6 +1020,7 @@ impl Machine {
         if let Some(writing) = self.lifecycle.writing.take() {
             if let Some(result) = writing.ticket.result() {
                 let success = matches!(result, ResultValue::Written(_));
+                let written = writing.file.records.get(&writing.thread).cloned();
                 if success {
                     self.lifecycle.file = writing.file;
                 }
@@ -1074,7 +1075,8 @@ impl Machine {
                                 failure("storageError", Some(&op), json!({"upstreamDone":false}));
                             remove = self.lifecycle_pre_send_failure(&mut op, error, actions);
                         } else {
-                            op.write = Some(
+                            // 失败时已排好的写入都至少与在途写入同样完整。
+                            op.write = Some(op.write.unwrap_or(
                                 if op.record.phase == DiskPhase::UpstreamDone
                                     && writing.purpose == WritePurpose::Intent
                                 {
@@ -1082,9 +1084,16 @@ impl Machine {
                                 } else {
                                     writing.purpose
                                 },
-                            );
+                            ));
                             op.deadline = self.clock.mono_ms + STORAGE_MS;
                         }
+                    }
+                    if success
+                        && !remove
+                        && op.write.is_none()
+                        && written.as_ref().is_some_and(|r| *r != op.record)
+                    {
+                        op.write = Some(WritePurpose::Facts);
                     }
                     if !remove {
                         self.lifecycle.operations.insert(writing.thread, op);
