@@ -2161,3 +2161,107 @@ fn 删除提交恢复时重试仍返回删除报告且不重发上游() {
     assert!(a.iter().any(|a|matches!(a,Action::Send{message,..} if message["result"]["deleted"].as_array().is_some_and(|items|items.contains(&json!("server-thread"))))));
     assert!(!a.iter().any(|a| matches!(a, Action::Request(_))));
 }
+
+#[test]
+fn 事实写入失败重写不覆盖期间排好的上游完成写入() {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    timeout(&mut m, 1);
+    retry(&mut m);
+    oversize_error(&mut m, 2);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Facts)
+    );
+    upstream(&mut m, 1, Ok(json!({})));
+    assert_eq!(
+        m.lifecycle.operations["P"].write,
+        Some(WritePurpose::UpstreamDone)
+    );
+    m.lifecycle
+        .writing
+        .as_ref()
+        .unwrap()
+        .ticket
+        .finish(ResultValue::Failed("失败".into()));
+    tick(&mut m);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::UpstreamDone)
+    );
+    write(&mut m);
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::Committing);
+}
+
+#[test]
+fn 排队中的事实写入不挡客户端重试() {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    let q = ClientRequest {
+        conn: 1,
+        id: json!(10),
+        method: "broker/threads/archive".into(),
+        params: Some(json!({"threadId":"Q"})),
+    };
+    let mut a = vec![];
+    m.lifecycle_request(q, Kind::Archive, false, &mut a);
+    m.lifecycle_drive(&mut a);
+    m.lifecycle.operations["Q"]
+        .scan
+        .as_ref()
+        .unwrap()
+        .finish(ResultValue::Scanned(vec![]));
+    tick(&mut m);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.thread.as_str()),
+        Some("Q")
+    );
+    oversize_error(&mut m, 1);
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::OutcomeUnknown);
+    assert_eq!(m.lifecycle.operations["P"].write, Some(WritePurpose::Facts));
+    let mut a = vec![];
+    m.lifecycle_request(
+        request("broker/threads/archive", 2),
+        Kind::Archive,
+        false,
+        &mut a,
+    );
+    m.lifecycle_drive(&mut a);
+    write(&mut m);
+    write(&mut m);
+    let op = &m.lifecycle.operations["P"];
+    assert_eq!(op.phase, Phase::Scanning, "客户端重试必须启动");
+    assert!(op.scan.is_some());
+}
+
+#[test]
+fn 事实写入失败重写不覆盖期间排好的撤销写入() {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    timeout(&mut m, 1);
+    retry(&mut m);
+    upstream(&mut m, 1, Err(json!({"code":-32000,"message":"拒绝"})));
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::OutcomeUnknown);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Facts)
+    );
+    upstream(&mut m, 2, Err(json!({"code":-32000,"message":"拒绝"})));
+    assert_eq!(
+        m.lifecycle.operations["P"].write,
+        Some(WritePurpose::Revoke)
+    );
+    m.lifecycle
+        .writing
+        .as_ref()
+        .unwrap()
+        .ticket
+        .finish(ResultValue::Failed("失败".into()));
+    tick(&mut m);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Revoke)
+    );
+    write(&mut m);
+    assert!(!m.lifecycle.operations.contains_key("P"));
+}
