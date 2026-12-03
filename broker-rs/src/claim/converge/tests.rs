@@ -11,6 +11,7 @@ const T: &str = "父轮";
 const R: &str = "run-convergence";
 
 mod causal_pairing;
+mod d1_gate;
 mod d1_snapshot;
 mod goal_blocked;
 mod lineage;

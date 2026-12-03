@@ -170,6 +170,23 @@ impl FollowupRejection {
 /// v1 completed 的代理状态不等于发送成功；v2 双通知只登记一次。
 /// 证据最迟于父轮结束、授权撤销、连接换代失效；已绑定轮次保留历史。
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowupGate {
+    pub receiver: String,
+    pub turn: String,
+    pub registered_ms: u64,
+    /// Tk 完成证据第一次出现的时刻；重复完成通知不重新起算。
+    pub completed_ms: Option<u64>,
+    /// 登记或 Tk 完成后还没有发起过一次发现；发现启动时清掉。
+    pub discovery_needed: bool,
+    /// 发现在读期间看到新轮；等本批轮次全部应用后再按完整候选集合配对。
+    pub deferred_new_turn: bool,
+    /// 已按三种证据之一定案；定案后不再受门槛约束，但状态保留到操作结束。
+    pub resolved: bool,
+    /// 定案为并入 Tk；保留它只为让 pair_first_turn 例外接受这条基线轮。
+    pub merge_turn: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceOperation {
     pub key: EvidenceKey,
     pub run_id: String,
@@ -205,6 +222,17 @@ pub struct EvidenceOperation {
     pub expires_at_ms: u64,
     pub parent_ended: bool,
     pub failure: Option<String>,
+    /// v1 sendInput 的独立小门槛；只在登记时有未答复终态提示才存在。
+    pub send_input_gate: Option<FollowupGate>,
+}
+
+impl EvidenceOperation {
+    /// 门槛还没按三种证据定案；merge_turn 是定案后的配对例外，不再算受约束。
+    pub(crate) fn send_input_gate_open(&self) -> bool {
+        self.send_input_gate
+            .as_ref()
+            .is_some_and(|gate| !gate.resolved)
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
