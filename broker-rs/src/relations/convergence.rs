@@ -365,7 +365,7 @@ impl Machine {
     pub(crate) fn convergence_answer_snapshot_hints(
         &mut self,
         run: &str,
-        verified_threads: &BTreeMap<String, BTreeMap<String, String>>,
+        verified_threads: &BTreeMap<String, Vec<(String, String)>>,
         batch_upper: u64,
     ) -> (bool, bool) {
         self.prune_snapshot_hints();
@@ -377,7 +377,8 @@ impl Machine {
             let (thread, turn) = key.clone();
             let Some(status) = verified_threads
                 .get(&thread)
-                .and_then(|turns| turns.get(&turn))
+                .and_then(|turns| turns.iter().find(|(id, _)| id == &turn))
+                .map(|(_, status)| status)
             else {
                 continue;
             };
@@ -526,11 +527,17 @@ impl Machine {
                                 && b.status == BindingStatus::Bound
                         })
                 });
-            if op.outcome == EvidenceOutcome::Failed || bound {
+            let gate_unproven = op.outcome == EvidenceOutcome::Unproven
+                && op
+                    .send_input_gate
+                    .as_ref()
+                    .is_some_and(|gate| gate.resolved);
+            if op.outcome == EvidenceOutcome::Failed || bound || gate_unproven {
                 ledger.pending.remove(&op.key);
             }
             for thread in &op.receivers {
                 let resolved = op.outcome == EvidenceOutcome::Failed
+                    || gate_unproven
                     || op.rejected_receivers.contains_key(thread)
                     || self.relations.bindings.values().any(|binding| {
                         binding.run_id == run

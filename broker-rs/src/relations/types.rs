@@ -178,8 +178,8 @@ pub struct FollowupGate {
     pub completed_ms: Option<u64>,
     /// 登记或 Tk 完成后还没有发起过一次发现；发现启动时清掉。
     pub discovery_needed: bool,
-    /// 发现在读期间看到新轮；等本批轮次全部应用后再按完整候选集合配对。
-    pub deferred_new_turn: bool,
+    /// 发现在读期间第一次看到新轮的单调时刻；等本批轮次全部应用后再按完整候选集合配对。
+    pub deferred_new_turn_ms: Option<u64>,
     /// 已按三种证据之一定案；定案后不再受门槛约束，但状态保留到操作结束。
     pub resolved: bool,
     /// 定案为并入 Tk；保留它只为让 pair_first_turn 例外接受这条基线轮。
@@ -384,7 +384,7 @@ pub struct DiscoveryResult {
     pub state: DiscoveryState,
     pub attachments: BTreeMap<String, AttachmentEvidence>,
     /// 本批轮次回读核实通过的成员线程及其轮号状态；仅供快照提示按批次答复。
-    pub verified_threads: BTreeMap<String, BTreeMap<String, String>>,
+    pub verified_threads: BTreeMap<String, Vec<(String, String)>>,
     pub cancelled: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]

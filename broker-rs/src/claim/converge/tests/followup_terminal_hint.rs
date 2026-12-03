@@ -556,6 +556,20 @@ fn 门槛换代和失权作废() {
 }
 
 #[test]
+fn 跟进登记本身不推进候选版本() {
+    let (mut m, mut mock) = setup();
+    spawn(&mut m, &mut mock, P, T, C, "派生", "T1");
+    wait_terminal_snapshot(&mut m, "等待");
+    let before = m.relations.aux.candidate_versions.get(C).copied();
+    send_input_started(&mut m, "跟进");
+    assert_eq!(
+        m.relations.aux.candidate_versions.get(C).copied(),
+        before,
+        "门槛登记时还没有新增证明，不能推进候选版本"
+    );
+}
+
+#[test]
 fn 长历史门槛开着时数据不变不能一直重读() {
     let (mut m, mut mock) = setup();
     spawn(&mut m, &mut mock, P, T, C, "派生", "T01");
@@ -591,7 +605,44 @@ fn 长历史门槛开着时数据不变不能一直重读() {
         batches <= 3,
         "数据不变时不能一批接一批重读：已读 {batches} 批"
     );
+    assert!(
+        !m.relations.aux.observed[C]
+            .iter()
+            .any(|turn| turn.turn == "T01"),
+        "比保留窗口还早的已结束轮不能重新进入本地轮表"
+    );
     assert!(proven(&m, "跟进", "T18"), "回读说 T18 仍在进行，应并入 T18");
+}
+
+#[test]
+fn 回读缺门槛旧轮时窗口外旧轮不触发配对() {
+    let (mut m, mut mock) = setup();
+    spawn(&mut m, &mut mock, P, T, C, "派生", "T01");
+    for i in 1..18 {
+        complete(&mut m, &mut mock, C, &format!("T{i:02}"), "completed");
+        let item = format!("前序{i}");
+        send_input_started(&mut m, &item);
+        send_input_completed(&mut m, &item);
+        apply(&mut m, mock.turn_started(C, &format!("T{:02}", i + 1)));
+    }
+    wait_terminal_snapshot(&mut m, "等待");
+    send_input_started(&mut m, "跟进");
+    // 回读暂时还没看到 Tk；此时保留窗口外的已结束轮也不能借着重放进配对。
+    mock.threads.get_mut(C).unwrap()["turns"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|turn| turn["id"] != json!("T18"));
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    replies(&mut m, &mock, actions);
+    assert_ne!(
+        op(&m, "跟进").failure.as_deref(),
+        Some("首轮身份不明"),
+        "保留窗口外的旧轮不能触发首轮身份不明"
+    );
+    assert!(
+        op(&m, "跟进").send_input_gate_open(),
+        "回读没有看到 Tk 时门槛应保持未决"
+    );
 }
 
 #[test]
@@ -655,6 +706,31 @@ fn 登记前未见的更早已结束轮不能当新轮() {
     assert!(
         !proven(&m, "跟进", "T0"),
         "更早结束的 T0 不是这次跟进的新轮"
+    );
+    assert!(proven(&m, "跟进", "T1"), "回读说 T1 仍在进行，应并入 T1");
+}
+
+#[test]
+fn 本地观察缺失时登记前的旧轮仍不能当新轮() {
+    let (mut m, mut mock) = setup();
+    mock.register(C, Some(P), "v1", false, true);
+    let (a, b) = SubagentMock::v1_spawn(P, T, "派生", C, false);
+    apply(&mut m, a);
+    apply(&mut m, b);
+    let _ = mock.turn_started(C, "T0");
+    let _ = mock.turn_completed(C, "T0", "completed");
+    apply(&mut m, mock.turn_started(C, "T1"));
+    notify(&mut m, "thread/goal/cleared", json!({"threadId":C}));
+    wait_terminal_snapshot(&mut m, "等待");
+    send_input_started(&mut m, "跟进");
+    // 模拟本地观察记录受容量压力清掉；此时保留窗口跳过帮不上忙，
+    // 仍必须由「排在 Tk 前面的回读轮并入基线」挡住 T0。
+    m.relations.aux.observed.remove(C);
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    replies(&mut m, &mock, actions);
+    assert!(
+        !proven(&m, "跟进", "T0"),
+        "没有本地观察记录时，更早结束的 T0 仍不是这次跟进的新轮"
     );
     assert!(proven(&m, "跟进", "T1"), "回读说 T1 仍在进行，应并入 T1");
 }
@@ -725,5 +801,55 @@ fn v2完成事件也登记终态提示() {
             .snapshot_hints
             .contains_key(&(C.to_string(), "T1".to_string()))),
         "v2 subAgentActivity(completed) 必须和 v1 agentsStates 一样登记提示"
+    );
+}
+
+#[test]
+fn 操作表满时先淘汰最早的门槛操作() {
+    let (mut m, _mock) = gate_setup();
+    send_input_completed(&mut m, "跟进");
+    let gate_key = op(&m, "跟进").key.clone();
+    m.convergence_sync_facts(R);
+    assert!(
+        m.convergences.ledgers[R].pending.contains(&gate_key),
+        "前置：门槛操作仍计入 pending"
+    );
+    let template = op(&m, "跟进").clone();
+    m.relations.operations.clear();
+    let mut gate_op = template.clone();
+    gate_op.key = gate_key.clone();
+    m.relations.operations.insert(gate_key.clone(), gate_op);
+    for i in 0..crate::relations::MAX_OPERATIONS - 1 {
+        let key = EvidenceKey {
+            parent_thread_id: P.into(),
+            parent_turn_id: T.into(),
+            item_id: format!("占位{i}"),
+        };
+        let mut filler = template.clone();
+        filler.key = key.clone();
+        filler.send_input_gate = None;
+        filler.outcome = EvidenceOutcome::Proven;
+        filler.first_seen_ms = 0;
+        m.relations.operations.insert(key, filler);
+    }
+    assert_eq!(
+        m.relations.operations.len(),
+        crate::relations::MAX_OPERATIONS
+    );
+    send_input_completed(&mut m, "后来的跟进");
+    assert!(
+        !m.relations.operations.contains_key(&gate_key),
+        "表满必须先淘汰开着门槛的操作"
+    );
+    assert!(
+        m.relations
+            .operations
+            .keys()
+            .any(|k| k.item_id == "后来的跟进"),
+        "淘汰门槛后必须接纳新证据"
+    );
+    assert!(
+        !m.convergences.ledgers[R].pending.contains(&gate_key),
+        "淘汰门槛后必须释放运行账本 pending"
     );
 }
