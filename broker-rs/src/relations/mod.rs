@@ -169,6 +169,9 @@ pub struct RelationsAux {
     pub v2_index: v2_pairing::V2Index,
     /// 送来过 raw 事件的线程及其连接代际；用于诊断宽松配对的原因，也决定是否改用会话文件。
     pub v2_raw_threads: BTreeMap<String, u64>,
+    /// 早于门槛登记到达的 v1 `send_input` 工具输出：操作键 → (submission_id, 连接代际)；
+    /// 登记门槛时只取同代际的，有上限。
+    pub send_input_submissions: BTreeMap<EvidenceKey, (String, u64)>,
     /// 某连接代际里登记表满过、有线程没登记上：该代际里没登记的线程是否有 raw 未知（不是「没有」）。
     pub v2_raw_overflow: Option<u64>,
     /// 没有 raw 时从会话文件补证据：等文件的操作、跟随中的文件、读到的调用。
@@ -563,6 +566,7 @@ impl Machine {
         aux.lookups.clear();
         aux.lookup_queue.clear();
         aux.guardians.clear();
+        aux.send_input_submissions.clear();
         if aux.sweep.take().is_some() {
             actions.push(Action::Unschedule {
                 key: crate::claim::TimerKey::LookupDeadline(SWEEP_OP),
