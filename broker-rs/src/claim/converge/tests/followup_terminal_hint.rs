@@ -1,0 +1,556 @@
+//! sendInput 遇未答复终态提示时先不并入旧轮。
+use super::causal_pairing::{assert_no_alarm, finish, op, C};
+use super::placeholder::replies;
+use super::*;
+
+fn wait_terminal_snapshot(m: &mut Machine, item: &str) {
+    let mut states = serde_json::Map::new();
+    states.insert(C.into(), json!({"status":"completed"}));
+    apply(
+        m,
+        Event::Notification {
+            method: "item/completed".into(),
+            params: Some(json!({
+                "threadId": P,
+                "turnId": T,
+                "item": {
+                    "id": item,
+                    "type": "collabAgentToolCall",
+                    "tool": "wait",
+                    "status": "completed",
+                    "senderThreadId": P,
+                    "receiverThreadIds": [C],
+                    "agentsStates": serde_json::Value::Object(states),
+                }
+            })),
+        },
+    );
+}
+
+fn send_input_started(m: &mut Machine, item: &str) -> Vec<Action> {
+    let (started, _) = SubagentMock::v1_message("sendInput", P, T, item, C, false);
+    apply(m, started)
+}
+
+fn send_input_completed(m: &mut Machine, item: &str) -> Vec<Action> {
+    let (_, completed) = SubagentMock::v1_message("sendInput", P, T, item, C, false);
+    apply(m, completed)
+}
+
+fn gate_setup() -> (Machine, SubagentMock) {
+    let (mut m, mut mock) = setup();
+    spawn(&mut m, &mut mock, P, T, C, "派生", "T1");
+    wait_terminal_snapshot(&mut m, "等待");
+    send_input_started(&mut m, "跟进");
+    (m, mock)
+}
+
+fn proven(m: &Machine, item: &str, turn: &str) -> bool {
+    op(m, item)
+        .proven_turns
+        .get(C)
+        .is_some_and(|turns| turns.contains(turn))
+}
+
+fn discovery_id(action: &Action) -> Option<u64> {
+    match action {
+        Action::Request(context) => match &context.operation {
+            crate::claim::Operation::Discovery { op_id, .. } => Some(*op_id),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn answer_request(
+    m: &mut Machine,
+    mock: &SubagentMock,
+    context: crate::claim::RequestContext,
+) -> Vec<Action> {
+    let value = if let crate::claim::Operation::ResultRead(read) = &context.operation {
+        json!({"data":[{"turnId":read.turn_id,"item":{"id":"结果","type":"agentMessage","text":"子任务完成","phase":"final_answer"}}],"nextCursor":null})
+    } else if matches!(context.operation, crate::claim::Operation::Discovery { .. }) {
+        match context.method.as_str() {
+            "thread/list" => {
+                let data: Vec<_> = mock
+                    .threads
+                    .keys()
+                    .filter(|thread| thread.as_str() != P)
+                    .filter_map(|thread| mock.thread_info(thread))
+                    .collect();
+                json!({"data":data,"nextCursor":null})
+            }
+            "thread/loaded/list" => json!({"data":[],"nextCursor":null}),
+            "thread/goal/get" => json!({"goal":null}),
+            "thread/read" => {
+                let thread = context.params.as_ref().unwrap()["threadId"]
+                    .as_str()
+                    .unwrap();
+                if thread == P {
+                    json!({"thread":{"id":P,"canAcceptDirectInput":true}})
+                } else {
+                    let mut info = mock.thread_info(thread).unwrap();
+                    info["status"] = json!({"type":"idle"});
+                    json!({"thread":info})
+                }
+            }
+            "thread/turns/list" => {
+                let thread = context.params.as_ref().unwrap()["threadId"]
+                    .as_str()
+                    .unwrap();
+                json!({"data":mock.threads[thread]["turns"].clone(),"nextCursor":null})
+            }
+            method => panic!("未预期发现请求 {method}"),
+        }
+    } else {
+        return vec![];
+    };
+    apply(
+        m,
+        Event::Reply {
+            context,
+            result: Ok(value),
+        },
+    )
+}
+
+/// 答复第一批发现；下一批发现的第一个请求出现时停下，供用例检查两批之间的状态。
+fn replies_until_next_discovery(
+    m: &mut Machine,
+    mock: &SubagentMock,
+    actions: Vec<Action>,
+) -> (Vec<Action>, Vec<Action>) {
+    let first_ids: std::collections::BTreeSet<_> =
+        actions.iter().filter_map(discovery_id).collect();
+    let mut all = actions.clone();
+    let mut queue: std::collections::VecDeque<_> = actions.into();
+    let mut count = 0;
+    while let Some(action) = queue.pop_front() {
+        count += 1;
+        assert!(count < 512, "发现与结果读取回包链必须有界");
+        if discovery_id(&action).is_some_and(|id| !first_ids.contains(&id)) {
+            let mut rest = vec![action];
+            rest.extend(queue);
+            return (all, rest);
+        }
+        let Action::Request(context) = action else {
+            continue;
+        };
+        let next = answer_request(m, mock, context);
+        all.extend(next.iter().cloned());
+        queue.extend(next);
+    }
+    (all, vec![])
+}
+
+#[test]
+fn 门槛主场景正常成功路径零告警() {
+    let (mut m, mut mock) = gate_setup();
+    assert!(
+        op(&m, "跟进").proven_turns.is_empty(),
+        "门槛未解开时不能证明任何轮"
+    );
+    assert!(
+        m.relations.aux.spawn_waits.contains_key(C),
+        "等待位必须保留"
+    );
+
+    let mut all = vec![];
+    all.extend(complete(&mut m, &mut mock, C, "T1", "completed"));
+    all.extend(apply(&mut m, mock.turn_started(C, "T2")));
+    all.extend(send_input_completed(&mut m, "跟进"));
+    assert!(proven(&m, "跟进", "T2"), "新轮必须配给这次 sendInput");
+    assert!(!proven(&m, "跟进", "T1"), "T1 只能算进基线，不能当成新工作");
+    assert!(m.binding(C, "T2").is_some(), "T2 必须绑定到本运行");
+
+    all.extend(complete(&mut m, &mut mock, C, "T2", "completed"));
+    all.extend(finish(&mut m, &mut mock));
+    assert_eq!(
+        m.runs.runs[R].children[0]
+            .turn_ids
+            .iter()
+            .filter(|turn| turn.as_str() == "T1")
+            .count(),
+        1
+    );
+    assert_eq!(
+        m.runs.runs[R].children[0]
+            .turn_ids
+            .iter()
+            .filter(|turn| turn.as_str() == "T2")
+            .count(),
+        1
+    );
+    assert!(op(&m, "跟进").failure.is_none(), "正常路径不能有失败原因");
+    assert!(
+        !m.relations
+            .bindings
+            .values()
+            .any(|b| b.status == BindingStatus::Unbound),
+        "正常路径不能留下未绑定记录"
+    );
+    assert_no_alarm(&all);
+}
+
+#[test]
+fn 门槛新轮先于旧轮完成证据() {
+    let (mut m, mut mock) = gate_setup();
+    apply(&mut m, mock.turn_started(C, "T2"));
+    assert!(proven(&m, "跟进", "T2"), "新轮出现即配给这次操作");
+    assert!(m.binding(C, "T2").is_some());
+    assert!(
+        !m.relations.aux.observed[C]
+            .iter()
+            .any(|t| t.turn == "T1" && t.completed),
+        "新轮不能把 T1 记成已完成"
+    );
+    // 回读后来补上 T1 的完成证据；完成仍只由带轮号证据写入。
+    for turn in mock.threads.get_mut(C).unwrap()["turns"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if turn["id"] == "T1" {
+            turn["status"] = json!("completed");
+        }
+    }
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    replies(&mut m, &mock, actions);
+    assert!(m.relations.aux.observed[C]
+        .iter()
+        .any(|t| t.turn == "T1" && t.completed));
+    let actions = complete(&mut m, &mut mock, C, "T2", "completed");
+    replies(&mut m, &mock, actions);
+    finish(&mut m, &mut mock);
+}
+
+#[test]
+fn 门槛陈旧提示回读仍在进行则并入旧轮零告警() {
+    let (mut m, mut mock) = gate_setup();
+    let mut all = complete(&mut m, &mut mock, P, T, "completed");
+    all.extend(replies(&mut m, &mock, all.clone()));
+    assert!(proven(&m, "跟进", "T1"), "回读仍在进行必须并入 T1");
+    assert_eq!(op(&m, "跟进").failure, None);
+    assert!(m.binding(C, "T2").is_none(), "没有新轮不能新建绑定");
+    let actions = complete(&mut m, &mut mock, C, "T1", "completed");
+    all.extend(replies(&mut m, &mock, actions));
+    all.extend(finish(&mut m, &mut mock));
+    assert_eq!(m.runs.runs[R].children[0].turn_ids, vec!["T1".to_owned()]);
+    assert_no_alarm(&all);
+}
+
+#[test]
+fn 门槛旧轮完成后无新轮由完成后回读并入() {
+    let (mut m, mut mock) = gate_setup();
+    let before = m.clock.mono_ms;
+    let mut all = complete(&mut m, &mut mock, C, "T1", "completed");
+    assert!(
+        op(&m, "跟进").proven_turns.is_empty(),
+        "完成证据本身不并入旧轮"
+    );
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    all.extend(replies(&mut m, &mock, actions));
+    assert!(
+        proven(&m, "跟进", "T1"),
+        "完成后的回读确认无更新轮后必须并入 T1"
+    );
+    assert_eq!(op(&m, "跟进").failure, None, "不能报证据过期");
+    assert!(
+        m.clock.mono_ms < before + EVIDENCE_TTL_MS,
+        "本路径不推进时钟"
+    );
+    all.extend(finish(&mut m, &mut mock));
+    assert!(
+        !m.relations
+            .bindings
+            .values()
+            .any(|b| b.status == BindingStatus::Unbound),
+        "正常路径不能留下未绑定记录"
+    );
+    assert_no_alarm(&all);
+}
+
+#[test]
+fn 门槛pending和非关闭终态替代值不触发() {
+    for status in ["pendingInit", "shutdown", "notFound"] {
+        let (mut m, mut mock) = setup();
+        spawn(&mut m, &mut mock, P, T, C, "派生", "T1");
+        let mut states = serde_json::Map::new();
+        states.insert(C.into(), json!({"status":status}));
+        apply(
+            &mut m,
+            Event::Notification {
+                method: "item/completed".into(),
+                params: Some(json!({
+                    "threadId": P,
+                    "turnId": T,
+                    "item": {"id":"等待","type":"collabAgentToolCall","tool":"wait","status":"completed","senderThreadId":P,"receiverThreadIds":[C],"agentsStates":serde_json::Value::Object(states)}
+                })),
+            },
+        );
+        send_input_started(&mut m, "跟进");
+        assert!(proven(&m, "跟进", "T1"), "{status} 不能让门槛生效");
+    }
+}
+
+#[test]
+fn 门槛无提示或提示已答复时当步并入() {
+    let (mut m, mut mock) = setup();
+    spawn(&mut m, &mut mock, P, T, C, "派生", "T1");
+    send_input_started(&mut m, "无提示");
+    assert!(proven(&m, "无提示", "T1"));
+
+    let (mut m, _mock) = gate_setup();
+    for ledger in m.convergences.ledgers.values_mut() {
+        for hint in ledger.snapshot_hints.values_mut() {
+            hint.answer_seq = hint.terminal_seq;
+        }
+    }
+    send_input_started(&mut m, "已答复");
+    assert!(proven(&m, "已答复", "T1"));
+
+    wait_terminal_snapshot(&mut m, "另一个条目");
+    send_input_started(&mut m, "新提示");
+    assert!(
+        op(&m, "新提示").proven_turns.is_empty(),
+        "另一个条目带来的新终态提示必须重新打开门槛"
+    );
+}
+
+#[test]
+fn 门槛父轮先结束不判未绑定() {
+    let (mut m, mut mock) = gate_setup();
+    send_input_completed(&mut m, "跟进");
+    let parent_actions = complete(&mut m, &mut mock, P, T, "completed");
+    assert!(discovery_count(&parent_actions) <= 1);
+    assert_eq!(op(&m, "跟进").outcome, EvidenceOutcome::Pending);
+    assert_eq!(op(&m, "跟进").failure, None, "父轮结束不能判未绑定");
+    let key = op(&m, "跟进").key.clone();
+    assert!(
+        m.convergences.ledgers[R].pending.contains(&key),
+        "受门槛约束的操作必须仍挡着落定"
+    );
+    assert_ne!(
+        m.runs.runs[R].state,
+        RunState::Ended,
+        "门槛未解开时运行不能落定"
+    );
+    assert!(
+        m.relations.aux.spawn_waits.contains_key(C),
+        "等待位必须保留"
+    );
+    complete(&mut m, &mut mock, C, "T1", "completed");
+    apply(&mut m, mock.turn_started(C, "T2"));
+    replies(&mut m, &mock, parent_actions);
+    assert!(proven(&m, "跟进", "T2"));
+    assert!(m.binding(C, "T2").is_some());
+    let actions = complete(&mut m, &mut mock, C, "T2", "completed");
+    replies(&mut m, &mock, actions);
+    finish(&mut m, &mut mock);
+
+    // 父轮结束后运行失权：之后出现的新轮不能配给已作废的操作。
+    let (mut m, mut mock) = gate_setup();
+    complete(&mut m, &mut mock, P, T, "completed");
+    for operation in m.relations.operations.values_mut() {
+        if operation.run_id == R {
+            operation.outcome = EvidenceOutcome::Revoked;
+            operation.proven_turns.clear();
+        }
+    }
+    if let Some(context) = m.relations.contexts.get_mut(R) {
+        context.authority = Authority::Revoked;
+    }
+    apply(&mut m, mock.turn_started(C, "T2"));
+    assert!(op(&m, "跟进").proven_turns.is_empty());
+    assert!(m.binding(C, "T2").is_none());
+}
+
+#[test]
+fn 门槛截止只从旧轮完成证据起算() {
+    let (mut m, mut mock) = gate_setup();
+    m.clock.mono_ms += EVIDENCE_TTL_MS + 1;
+    m.clock.now_ms += EVIDENCE_TTL_MS + 1;
+    let mut actions = vec![];
+    m.facts_expire(&mut actions);
+    m.convergence_sync_facts(R);
+    replies(&mut m, &mock, actions);
+    assert_eq!(
+        op(&m, "跟进").outcome,
+        EvidenceOutcome::Pending,
+        "登记起过时不能判证据过期"
+    );
+    assert_eq!(op(&m, "跟进").failure, None);
+    complete(&mut m, &mut mock, C, "T1", "completed");
+    m.clock.mono_ms += EVIDENCE_TTL_MS - 1;
+    m.clock.now_ms += EVIDENCE_TTL_MS - 1;
+    apply(&mut m, mock.turn_started(C, "T2"));
+    assert!(proven(&m, "跟进", "T2"), "完成证据后 29 秒的新轮必须配上");
+
+    let (mut m, mut mock) = gate_setup();
+    complete(&mut m, &mut mock, C, "T1", "completed");
+    m.clock.mono_ms += 20_000;
+    complete(&mut m, &mut mock, C, "T1", "completed");
+    m.clock.mono_ms += EVIDENCE_TTL_MS - 19_000;
+    apply(&mut m, mock.turn_started(C, "T2"));
+    assert!(
+        !proven(&m, "跟进", "T2"),
+        "重复完成通知不能重新起算；35 秒后的新轮不配"
+    );
+    assert_eq!(op(&m, "跟进").failure.as_deref(), Some("证据过期"));
+}
+
+#[test]
+fn 门槛登记前发起的回读不算答复() {
+    let (mut m, mut mock) = setup();
+    spawn(&mut m, &mut mock, P, T, C, "派生", "T1");
+    // 父轮先结束，让一次发现在登记 sendInput 前进入在途状态。
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    assert!(discovery_count(&actions) == 1, "前置：登记前已发起发现");
+    wait_terminal_snapshot(&mut m, "等待");
+    send_input_started(&mut m, "跟进");
+    assert!(op(&m, "跟进").proven_turns.is_empty());
+    let (_, rest) = replies_until_next_discovery(&mut m, &mock, actions);
+    assert!(!rest.is_empty(), "登记前回读答复后必须随即发起下一次发现");
+    assert!(
+        op(&m, "跟进").proven_turns.is_empty(),
+        "登记前发起的那次回读不能解开门槛"
+    );
+    let after = replies(&mut m, &mock, rest);
+    assert!(discovery_count(&after) >= 1, "第二次回读必须真实完成");
+    assert!(proven(&m, "跟进", "T1"), "第二次答复仍在进行后才并入 T1");
+}
+
+#[test]
+fn 门槛多个新轮按首轮身份不明() {
+    let (mut m, mut mock) = gate_setup();
+    complete(&mut m, &mut mock, C, "T1", "completed");
+    let turns = mock.threads.get_mut(C).unwrap()["turns"]
+        .as_array_mut()
+        .unwrap();
+    turns.push(json!({"id":"T2","status":"inProgress"}));
+    turns.push(json!({"id":"T3","status":"inProgress"}));
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    replies(&mut m, &mock, actions);
+    assert!(op(&m, "跟进").proven_turns.is_empty());
+    assert_eq!(op(&m, "跟进").failure.as_deref(), Some("首轮身份不明"));
+}
+
+#[test]
+fn 门槛等待位被接手先登记者并入旧轮() {
+    let (mut m, mut mock) = gate_setup();
+    send_input_started(&mut m, "跟进二");
+    assert!(
+        proven(&m, "跟进", "T1"),
+        "等待位被接手时第一次操作必须并入 T1"
+    );
+    assert!(
+        op(&m, "跟进二").proven_turns.is_empty(),
+        "第二次仍受自己的门槛约束"
+    );
+    complete(&mut m, &mut mock, C, "T1", "completed");
+    apply(&mut m, mock.turn_started(C, "T2"));
+    assert!(proven(&m, "跟进二", "T2"), "新轮配给接手等待位的第二次操作");
+    let actions = complete(&mut m, &mut mock, C, "T2", "completed");
+    replies(&mut m, &mock, actions);
+    let mut all = finish(&mut m, &mut mock);
+    assert!(m.runs.runs[R].children[0]
+        .turn_ids
+        .iter()
+        .any(|t| t == "T1"));
+    assert!(m.runs.runs[R].children[0]
+        .turn_ids
+        .iter()
+        .any(|t| t == "T2"));
+    all.extend(vec![]);
+    assert_no_alarm(&all);
+}
+
+fn discovery_count(actions: &[Action]) -> usize {
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::Request(context) => match context.operation {
+                crate::claim::Operation::Discovery { op_id, .. } => Some(op_id),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
+#[test]
+fn 门槛旧轮在完成覆盖后完成时立即再发现() {
+    let (mut m, mut mock) = gate_setup();
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    assert_eq!(discovery_count(&actions), 1, "登记后的第一次发现必须先发起");
+    discover(&mut m, false);
+    assert!(
+        m.convergences.progress[R].retry_at.is_some(),
+        "前置：不完整发现后处于退避"
+    );
+    let actions = complete(&mut m, &mut mock, C, "T1", "completed");
+    assert_eq!(
+        discovery_count(&actions),
+        1,
+        "Tk 完成证据到达必须立即引出确认回读，不等重试定时器"
+    );
+    assert!(m.convergences.progress[R].retry_at.is_none());
+}
+
+#[test]
+fn 门槛对照普通v1等待位父轮结束仍判未绑定() {
+    let (mut m, mut mock) = setup();
+    mock.register(C, Some(P), "v1", false, true);
+    let (spawn_started, spawn_completed) = SubagentMock::v1_spawn(P, T, "派生", C, false);
+    apply(&mut m, spawn_started);
+    apply(&mut m, spawn_completed);
+    // 没有活动轮，门槛不生效；这个 sendInput 只按现行规则等首轮。
+    send_input_started(&mut m, "跟进");
+    complete(&mut m, &mut mock, P, T, "completed");
+    assert_eq!(
+        op(&m, "跟进").failure.as_deref(),
+        Some("父轮结束前未见首轮")
+    );
+}
+
+#[test]
+fn 门槛对照resume_agent不生效() {
+    let (mut m, mut mock) = setup();
+    spawn(&mut m, &mut mock, P, T, C, "派生", "T1");
+    wait_terminal_snapshot(&mut m, "等待");
+    let (started, _) = SubagentMock::v1_message("resumeAgent", P, T, "恢复", C, false);
+    apply(&mut m, started);
+    assert_eq!(op(&m, "恢复").kind, EvidenceKind::V1ResumeAgent);
+    assert!(
+        op(&m, "恢复").send_input_gate.is_none(),
+        "resumeAgent 不进入 sendInput 门槛"
+    );
+    assert!(
+        proven(&m, "恢复", "T1"),
+        "resumeAgent 仍按现行规则并入活动轮"
+    );
+}
+
+#[test]
+fn 门槛换代和失权作废() {
+    for revoked in [false, true] {
+        let (mut m, mut mock) = gate_setup();
+        complete(&mut m, &mut mock, P, T, "completed");
+        if revoked {
+            for operation in m.relations.operations.values_mut() {
+                if operation.run_id == R {
+                    operation.outcome = EvidenceOutcome::Revoked;
+                    operation.proven_turns.clear();
+                }
+            }
+            if let Some(context) = m.relations.contexts.get_mut(R) {
+                context.authority = Authority::Revoked;
+            }
+        } else {
+            m.relations.conn_epoch += 1;
+        }
+        apply(&mut m, mock.turn_started(C, "T2"));
+        assert!(op(&m, "跟进").proven_turns.is_empty());
+        assert!(m.binding(C, "T2").is_none(), "作废后新轮不能建绑定");
+    }
+}

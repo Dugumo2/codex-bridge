@@ -786,6 +786,7 @@ impl Machine {
                         .saturating_add(EVIDENCE_TTL_MS),
                     parent_ended: false,
                     failure: None,
+                    send_input_gate: None,
                 },
             );
             if let Some(run) = unproven_run {
@@ -981,10 +982,46 @@ impl Machine {
                 .reuse_candidates
                 .entry((key.clone(), child.clone()))
                 .or_insert(baseline);
-            self.relations
+            let (kind, run_id) = {
+                let op = &self.relations.operations[key];
+                (op.kind, op.run_id.clone())
+            };
+            if kind == EvidenceKind::V1SendInput {
+                // 残留 3：证据 a/b 依赖上游「同一线程同时只有一个活动轮」；这不是本机证明。
+                if let Some(turn) = self.unique_active_bound_turn(&child).filter(|turn| {
+                    self.relations
+                        .bindings
+                        .get(&(child.clone(), turn.clone()))
+                        .is_some_and(|binding| {
+                            binding.run_id == run_id && binding.status == BindingStatus::Bound
+                        })
+                        && self.snapshot_terminal_hint_open(&run_id, &child, turn)
+                }) {
+                    // 门槛只补「修前快照会提前结束旧轮」的窗口；提示没登记或已答复时不生效，
+                    // 仍按现行规则并入活动轮。
+                    if let Some(op) = self.relations.operations.get_mut(key) {
+                        op.send_input_gate = Some(FollowupGate {
+                            receiver: child.clone(),
+                            turn,
+                            registered_ms: self.clock.mono_ms,
+                            completed_ms: None,
+                            discovery_needed: true,
+                            deferred_new_turn: false,
+                            resolved: false,
+                            merge_turn: false,
+                        });
+                    }
+                }
+            }
+            let previous = self
+                .relations
                 .aux
                 .spawn_waits
                 .insert(child.clone(), key.clone());
+            if let Some(previous) = previous.filter(|previous| previous != key) {
+                // 一个接收方只有一个等待位；被后一次跟进接手时，前一次受门槛约束的操作并入旧轮收尾。
+                self.resolve_gate_merge(&previous, &child, actions);
+            }
             self.pair_first_turn(key, &child, actions);
             self.materialize(key, actions);
         }
@@ -1058,6 +1095,224 @@ impl Machine {
         self.routing_reconsider(child, actions);
     }
 
+    /// 受门槛约束的操作定案为并入 Tk，再沿用唯一的首轮配对入口写已证明集合。
+    fn resolve_gate_merge(&mut self, key: &EvidenceKey, child: &str, actions: &mut Vec<Action>) {
+        let Some(op) = self.relations.operations.get_mut(key) else {
+            return;
+        };
+        let Some(gate) = op.send_input_gate.as_mut() else {
+            return;
+        };
+        if gate.receiver != child || gate.resolved {
+            return;
+        }
+        gate.resolved = true;
+        gate.merge_turn = true;
+        self.pair_first_turn(key, child, actions);
+        if self.op_confirmed(key) {
+            self.materialize(key, actions);
+        }
+    }
+
+    /// 子轮证据只在跟随轮完成、或轮号逐字等于 submission_id 时解开门槛；别的线程事件和提示失效都不参与定案。
+    fn send_input_gate_observe_turn(
+        &mut self,
+        thread: &str,
+        turn: &str,
+        completed: bool,
+        actions: &mut Vec<Action>,
+    ) {
+        let Some(key) = self.relations.aux.spawn_waits.get(thread).cloned() else {
+            return;
+        };
+        let Some(gate) = self
+            .relations
+            .operations
+            .get(&key)
+            .and_then(|op| op.send_input_gate.clone())
+            .filter(|gate| gate.receiver == thread && !gate.resolved)
+        else {
+            return;
+        };
+        let now = self.clock.mono_ms;
+        if turn == gate.turn {
+            if completed && gate.completed_ms.is_none() {
+                if let Some(op) = self.relations.operations.get_mut(&key) {
+                    if let Some(gate) = op.send_input_gate.as_mut() {
+                        gate.completed_ms = Some(now);
+                        gate.discovery_needed = true;
+                    }
+                }
+                // Tk 只进本操作的配对基线，不把完成写进任何额外状态；它仍靠带轮号证据结束。
+                self.convergences
+                    .reuse_candidates
+                    .entry((key.clone(), thread.into()))
+                    .or_default()
+                    .insert(gate.turn.clone());
+                let run = self.relations.operations[&key].run_id.clone();
+                if let Some(progress) = self.convergences.progress.get_mut(&run) {
+                    progress.retry_at = None;
+                }
+                // 截止从这次完成证据起算；确认「没有更新的轮」的回读不能等失败退避定时器。
+                self.convergence_drive(&run, actions);
+            }
+            return;
+        }
+        if self
+            .convergences
+            .reuse_candidates
+            .get(&(key.clone(), thread.into()))
+            .is_some_and(|baseline| baseline.contains(turn))
+        {
+            return;
+        }
+        let run_id = self.relations.operations[&key].run_id.clone();
+        let discovery_in_flight = self
+            .convergences
+            .progress
+            .get(&run_id)
+            .and_then(|progress| progress.discovery)
+            .is_some();
+        if discovery_in_flight {
+            self.convergences
+                .reuse_candidates
+                .entry((key.clone(), thread.into()))
+                .or_default()
+                .insert(gate.turn.clone());
+            if let Some(op) = self.relations.operations.get_mut(&key) {
+                if let Some(gate) = op.send_input_gate.as_mut() {
+                    gate.deferred_new_turn = true;
+                }
+            }
+            return;
+        }
+        let too_late = gate
+            .completed_ms
+            .is_some_and(|at| now > at.saturating_add(EVIDENCE_TTL_MS));
+        if too_late {
+            self.relations.aux.spawn_waits.remove(thread);
+            if let Some(op) = self.relations.operations.get_mut(&key) {
+                if let Some(gate) = op.send_input_gate.as_mut() {
+                    gate.resolved = true;
+                }
+                if op.outcome == EvidenceOutcome::Pending && op.proven_turns.is_empty() {
+                    op.outcome = EvidenceOutcome::Unproven;
+                }
+            }
+            self.candidate_unbound(&key, thread, "证据过期", actions);
+            return;
+        }
+        self.convergences
+            .reuse_candidates
+            .entry((key.clone(), thread.into()))
+            .or_default()
+            .insert(gate.turn.clone());
+        if let Some(op) = self.relations.operations.get_mut(&key) {
+            if let Some(gate) = op.send_input_gate.as_mut() {
+                gate.resolved = true;
+            }
+        }
+        self.pair_first_turn(&key, thread, actions);
+        if self.op_confirmed(&key) {
+            self.materialize(&key, actions);
+        }
+    }
+
+    /// 登记或 Tk 完成后还没有发起过发现的门槛操作，需要一次新的完整发现。
+    pub(crate) fn send_input_gate_needs_discovery(&self, run: &str) -> bool {
+        self.relations.operations.values().any(|op| {
+            op.run_id == run
+                && op.conn_epoch == self.relations.conn_epoch
+                && op.outcome == EvidenceOutcome::Pending
+                && op
+                    .send_input_gate
+                    .as_ref()
+                    .is_some_and(|gate| !gate.resolved && gate.discovery_needed)
+        })
+    }
+
+    /// 只有登记（或 Tk 完成）之后发起的完整回读能定案；同一回读不能既首次带来完成证据又充当完成后的确认。
+    pub(crate) fn resolve_send_input_gates_from_discovery(
+        &mut self,
+        run: &str,
+        verified_threads: &BTreeMap<String, BTreeMap<String, String>>,
+        actions: &mut Vec<Action>,
+    ) {
+        let gated: Vec<(EvidenceKey, String, String, bool, Option<u64>)> = self
+            .relations
+            .operations
+            .values()
+            .filter(|op| op.run_id == run && op.outcome == EvidenceOutcome::Pending)
+            .filter_map(|op| {
+                op.send_input_gate.as_ref().and_then(|gate| {
+                    (!gate.resolved && (gate.deferred_new_turn || !gate.discovery_needed)).then(
+                        || {
+                            (
+                                op.key.clone(),
+                                gate.receiver.clone(),
+                                gate.turn.clone(),
+                                gate.deferred_new_turn,
+                                gate.completed_ms,
+                            )
+                        },
+                    )
+                })
+            })
+            .collect();
+        for (key, child, old_turn, deferred_new_turn, completed_ms) in gated {
+            if deferred_new_turn {
+                let too_late = completed_ms
+                    .is_some_and(|at| self.clock.mono_ms > at.saturating_add(EVIDENCE_TTL_MS));
+                if too_late {
+                    if self.relations.aux.spawn_waits.get(&child) == Some(&key) {
+                        self.relations.aux.spawn_waits.remove(&child);
+                    }
+                    if let Some(op) = self.relations.operations.get_mut(&key) {
+                        if let Some(gate) = op.send_input_gate.as_mut() {
+                            gate.resolved = true;
+                            gate.deferred_new_turn = false;
+                        }
+                        if op.outcome == EvidenceOutcome::Pending && op.proven_turns.is_empty() {
+                            op.outcome = EvidenceOutcome::Unproven;
+                        }
+                    }
+                    self.candidate_unbound(&key, &child, "证据过期", actions);
+                    continue;
+                }
+                if let Some(op) = self.relations.operations.get_mut(&key) {
+                    if let Some(gate) = op.send_input_gate.as_mut() {
+                        gate.resolved = true;
+                        gate.deferred_new_turn = false;
+                    }
+                }
+                self.pair_first_turn(&key, &child, actions);
+                if self.op_confirmed(&key) {
+                    self.materialize(&key, actions);
+                }
+                continue;
+            }
+            let Some(turns) = verified_threads.get(&child) else {
+                continue;
+            };
+            let status = turns.get(&old_turn).map(String::as_str);
+            let merge = status == Some("inProgress")
+                || matches!(
+                    status,
+                    Some("completed" | "failed" | "interrupted" | "errored")
+                ) && !turns.keys().any(|turn| {
+                    turn != &old_turn
+                        && !self
+                            .convergences
+                            .reuse_candidates
+                            .get(&(key.clone(), child.clone()))
+                            .is_some_and(|baseline| baseline.contains(turn))
+                });
+            if merge {
+                self.resolve_gate_merge(&key, &child, actions);
+            }
+        }
+    }
+
     /// 首轮配对：C 恰好观察到一轮就配对；还没有就等；不止一轮说明首轮身份不明，保持 unbound。
     pub(super) fn pair_first_turn(
         &mut self,
@@ -1075,6 +1330,21 @@ impl Machine {
         if !self.evidence_valid_for_pairing(op, now) {
             return;
         }
+        if op.send_input_gate_open() {
+            return;
+        }
+        // 残留 4：「唯一新轮归这次操作」仍是现行基线推断；窗口内别的来源开出的轮也会被配上。
+        let gate_merge_turn = op
+            .send_input_gate
+            .as_ref()
+            .filter(|gate| gate.merge_turn)
+            .map(|gate| gate.turn.clone());
+        let reuse = self
+            .convergences
+            .reuse_candidates
+            .get(&(key.clone(), child.into()))
+            .cloned()
+            .unwrap_or_default();
         let observed: Vec<String> = if op.kind == EvidenceKind::V2Interacted {
             self.v2_candidate_turns(op, child)
         } else {
@@ -1085,11 +1355,8 @@ impl Machine {
                 .map(|o| {
                     o.iter()
                         .filter(|t| {
-                            !self
-                                .convergences
-                                .reuse_candidates
-                                .get(&(key.clone(), child.into()))
-                                .is_some_and(|old| old.contains(&t.turn))
+                            Some(t.turn.as_str()) == gate_merge_turn.as_deref()
+                                || !reuse.contains(&t.turn)
                         })
                         .map(|t| t.turn.clone())
                         .collect()
@@ -1120,7 +1387,9 @@ impl Machine {
                         .insert(child.into(), key.clone());
                     return;
                 }
-                self.relations.aux.spawn_waits.remove(child);
+                if self.relations.aux.spawn_waits.get(child) == Some(key) {
+                    self.relations.aux.spawn_waits.remove(child);
+                }
                 let op = self.relations.operations.get_mut(key).expect("证据操作");
                 op.proven_turns
                     .entry(child.into())
@@ -1128,7 +1397,9 @@ impl Machine {
                     .insert(observed[0].clone());
             }
             _ => {
-                self.relations.aux.spawn_waits.remove(child);
+                if self.relations.aux.spawn_waits.get(child) == Some(key) {
+                    self.relations.aux.spawn_waits.remove(child);
+                }
                 self.candidate_unbound(key, child, "首轮身份不明", actions);
             }
         }
@@ -1136,8 +1407,13 @@ impl Machine {
 
     /// 配对只要求证据本身有效；运行确认（settling 定案、继承父轮）可以稍后到达。
     pub(super) fn evidence_valid_for_pairing(&self, op: &EvidenceOperation, now: u64) -> bool {
-        (!op.parent_ended || (op.kind == EvidenceKind::V2Interacted && self.op_confirmed(&op.key)))
-            && (now < op.expires_at_ms || self.v2_awaits_pairing(op))
+        // 残留 5：Tk 不完成且回读未答复期间操作一直未决，最长仍受收敛总期限约束。
+        (!op.parent_ended
+            || op.send_input_gate.is_some()
+            || (op.kind == EvidenceKind::V2Interacted && self.op_confirmed(&op.key)))
+            && (now < op.expires_at_ms
+                || op.send_input_gate.is_some()
+                || self.v2_awaits_pairing(op))
             && op.conn_epoch == self.relations.conn_epoch
             && op.outcome == EvidenceOutcome::Pending
             && (!self.op_confirmed(&op.key) || self.operation_generation_current(op))
@@ -1592,11 +1868,12 @@ impl Machine {
             }
             for child in receivers {
                 if self.relations.aux.spawn_waits.get(&child) == Some(&key) {
-                    let keep_v2_wait = self.relations.operations.get(&key).is_some_and(|op| {
-                        op.kind == EvidenceKind::V2Interacted
-                            && self.evidence_valid_for_pairing(op, self.clock.mono_ms)
+                    let keep_wait = self.relations.operations.get(&key).is_some_and(|op| {
+                        (op.kind == EvidenceKind::V2Interacted
+                            && self.evidence_valid_for_pairing(op, self.clock.mono_ms))
+                            || op.send_input_gate_open()
                     });
-                    if keep_v2_wait {
+                    if keep_wait {
                         continue;
                     }
                     self.relations.aux.spawn_waits.remove(&child);
@@ -1658,6 +1935,7 @@ impl Machine {
                 (true, true)
             }
         };
+        self.send_input_gate_observe_turn(thread, turn, completed, actions);
         // 配对重试必须先于事件标志去重：发现回查已恢复有效观察，但 started/completed 可能均未变化。
         self.retry_v2_pairing(thread, actions);
         if !changed {
@@ -1802,6 +2080,7 @@ impl Machine {
                 Some(ParentWait::Settle { .. })
             )
             && !self.v2_awaits_pairing(op)
+            && !op.send_input_gate_open()
     }
 
     /// 插入前预留容量；全是未决操作时保守拒绝，避免淘汰当前键或无界增长。
