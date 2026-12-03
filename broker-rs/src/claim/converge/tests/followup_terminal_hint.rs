@@ -1,5 +1,7 @@
 //! sendInput 遇未答复终态提示时先不并入旧轮。
-use super::causal_pairing::{assert_no_alarm, expire_gate_unconfirmed, finish, op, C};
+use super::causal_pairing::{
+    assert_no_alarm, expire_gate_unconfirmed, expire_gate_unconfirmed_for, finish, op, C,
+};
 use super::placeholder::replies;
 use super::*;
 
@@ -1176,4 +1178,270 @@ fn 普通发现不收集轮状态有提示才收集() {
         }),
         "有待答提示时必须照常收集 verified_threads"
     );
+}
+
+#[test]
+fn 容量淘汰标记过了门槛硬上限仍挡同键迟到通知() {
+    let (mut m, _mock) = gate_setup();
+    send_input_completed(&mut m, "跟进");
+    let gate_key = op(&m, "跟进").key.clone();
+    let template = op(&m, "跟进").clone();
+    m.relations.operations.clear();
+    let mut gate_op = template.clone();
+    gate_op.key = gate_key.clone();
+    m.relations.operations.insert(gate_key.clone(), gate_op);
+    for i in 0..crate::relations::MAX_OPERATIONS - 1 {
+        let key = EvidenceKey {
+            parent_thread_id: P.into(),
+            parent_turn_id: T.into(),
+            item_id: format!("占位{i}"),
+        };
+        let mut filler = template.clone();
+        filler.key = key.clone();
+        filler.send_input_gate = None;
+        filler.outcome = EvidenceOutcome::Proven;
+        filler.first_seen_ms = 0;
+        m.relations.operations.insert(key, filler);
+    }
+    send_input_completed(&mut m, "后来的跟进");
+    assert!(
+        !m.relations.operations.contains_key(&gate_key),
+        "前置：门槛操作已被容量淘汰"
+    );
+    // 同一运行、同一连接代际，只是过了 GATE_MAX_MS。
+    m.clock.mono_ms += crate::relations::GATE_MAX_MS + 1;
+    m.clock.now_ms += crate::relations::GATE_MAX_MS + 1;
+    m.facts_expire(&mut vec![]);
+    send_input_completed(&mut m, "跟进");
+    assert!(
+        !m.relations.operations.contains_key(&gate_key),
+        "淘汰标记不能按 5 分钟清掉，同一运行的迟到通知不能重新开户"
+    );
+}
+
+fn force_marker_overflow(m: &mut Machine) {
+    let template = op(m, "跟进").clone();
+    for i in 0..crate::relations::MAX_OPERATIONS {
+        let key = EvidenceKey {
+            parent_thread_id: P.into(),
+            parent_turn_id: T.into(),
+            item_id: format!("容量占位{i}"),
+        };
+        let mut filler = template.clone();
+        filler.key = key.clone();
+        filler.send_input_gate = None;
+        filler.outcome = EvidenceOutcome::Proven;
+        filler.first_seen_ms = 0;
+        m.relations.operations.insert(key, filler);
+        let evicted_key = EvidenceKey {
+            parent_thread_id: P.into(),
+            parent_turn_id: T.into(),
+            item_id: format!("淘汰占位{i}"),
+        };
+        m.relations
+            .aux
+            .evicted_operations
+            .insert(evicted_key, (m.relations.conn_epoch, R.into(), i as u64));
+    }
+    send_input_completed(m, "触发挤出");
+    assert!(
+        m.relations.aux.evicted_overflow_runs.contains_key(R),
+        "前置：淘汰键表溢出必须记住所属运行"
+    );
+}
+
+#[test]
+fn 淘汰标记溢出后同运行迟到完成通知不开户() {
+    let (mut m, _mock) = gate_setup();
+    force_marker_overflow(&mut m);
+    let actions = send_input_completed(&mut m, "溢出后的迟到");
+    let key = EvidenceKey {
+        parent_thread_id: P.into(),
+        parent_turn_id: T.into(),
+        item_id: "溢出后的迟到".into(),
+    };
+    assert!(
+        !m.relations.operations.contains_key(&key),
+        "溢出后的非 started 迟到通知不能重新开户"
+    );
+    let mut unconfirmed = false;
+    for action in &actions {
+        let Action::Store(crate::store::StoreOp::AppendLog { lines, .. }) = action else {
+            continue;
+        };
+        for line in lines {
+            let Some((header, payload)) = line.split_once("\t@cxb2 ") else {
+                continue;
+            };
+            let row: serde_json::Value = serde_json::from_str(payload).unwrap();
+            if row["itemId"] == "溢出后的迟到" && row["attribution"] == "unconfirmed" {
+                unconfirmed = true;
+                assert!(row.get("coverageIssue").is_none(), "不能触发记录缺口");
+                assert_ne!(header.split_whitespace().nth(2), Some("记录缺口"));
+            }
+        }
+    }
+    assert!(unconfirmed, "被挡的迟到通知必须留下归属未确认行");
+}
+
+#[test]
+fn 淘汰标记溢出后同运行新调用开始通知照常开户() {
+    let (mut m, _mock) = gate_setup();
+    force_marker_overflow(&mut m);
+    send_input_started(&mut m, "溢出后的新调用");
+    assert!(
+        m.relations
+            .operations
+            .values()
+            .any(|op| op.key.item_id == "溢出后的新调用"),
+        "溢出后的 started 形态是正常新操作，必须照常开户"
+    );
+}
+
+#[test]
+fn 运行回收后淘汰标记和溢出集合清空() {
+    let (mut m, _mock) = gate_setup();
+    let key = EvidenceKey {
+        parent_thread_id: P.into(),
+        parent_turn_id: T.into(),
+        item_id: "运行淘汰".into(),
+    };
+    m.relations
+        .aux
+        .evicted_operations
+        .insert(key, (m.relations.conn_epoch, R.into(), 0));
+    m.relations
+        .aux
+        .evicted_overflow_runs
+        .insert(R.into(), (m.relations.conn_epoch, 0));
+    m.claims.clear();
+    m.relations.requests.clear();
+    if let Some(run) = m.runs.runs.get_mut(R) {
+        run.ended_at = Some(0);
+    }
+    m.runs.tree_retained.remove(R);
+    let context = m.relations.contexts.get_mut(R).expect("运行上下文");
+    context.authority = crate::relations::Authority::Revoked;
+    context.cleanup = None;
+    m.prune_contexts();
+    assert!(
+        m.relations.aux.evicted_operations.is_empty(),
+        "运行回收必须清淘汰标记"
+    );
+    assert!(
+        m.relations.aux.evicted_overflow_runs.is_empty(),
+        "运行回收必须清溢出集合"
+    );
+}
+
+#[test]
+fn 暂存提交号过期后登记门槛不取用() {
+    let (mut m, mut mock) = setup();
+    spawn(&mut m, &mut mock, P, T, C, "派生", "T1");
+    parent_raw_seen(&mut m);
+    wait_terminal_snapshot(&mut m, "等待");
+    send_input_output(&mut m, "跟进", "T2");
+    m.clock.mono_ms += crate::relations::GATE_MAX_MS + 1;
+    m.clock.now_ms += crate::relations::GATE_MAX_MS + 1;
+    send_input_started(&mut m, "跟进");
+    assert!(
+        op(&m, "跟进")
+            .send_input_gate
+            .as_ref()
+            .expect("门槛")
+            .submission
+            .is_none(),
+        "暂存的提交号过期后，登记门槛不能取用"
+    );
+}
+
+#[test]
+fn 撤权后淘汰标记和溢出集合清空() {
+    let (mut m, _mock) = gate_setup();
+    let key = EvidenceKey {
+        parent_thread_id: P.into(),
+        parent_turn_id: T.into(),
+        item_id: "撤权淘汰".into(),
+    };
+    m.relations
+        .aux
+        .evicted_operations
+        .insert(key, (m.relations.conn_epoch, R.into(), 0));
+    m.relations
+        .aux
+        .evicted_overflow_runs
+        .insert(R.into(), (m.relations.conn_epoch, 0));
+    m.revoke_child_requests(R, &mut vec![]);
+    assert!(
+        m.relations.aux.evicted_operations.is_empty(),
+        "撤权必须清淘汰标记"
+    );
+    assert!(
+        m.relations.aux.evicted_overflow_runs.is_empty(),
+        "撤权必须清溢出集合"
+    );
+}
+
+#[test]
+fn 子代理发起的跟进未确认行按子代理身份定位调用() {
+    const G: &str = "孙";
+    const CT: &str = "旧轮";
+    let (mut m, mut mock) = setup();
+    spawn(&mut m, &mut mock, P, T, C, "派生", CT);
+    spawn(&mut m, &mut mock, C, CT, G, "派生孙", "孙轮");
+    notify(
+        &mut m,
+        "rawResponseItem/completed",
+        json!({"threadId":C,"turnId":CT,"item":{"type":"reasoning","id":"思考","summary":[]}}),
+    );
+    let mut states = serde_json::Map::new();
+    states.insert(G.into(), json!({"status":"completed"}));
+    apply(
+        &mut m,
+        Event::Notification {
+            method: "item/completed".into(),
+            params: Some(json!({
+                "threadId": C,
+                "turnId": CT,
+                "item": {
+                    "id": "等待孙",
+                    "type": "collabAgentToolCall",
+                    "tool": "wait",
+                    "status": "completed",
+                    "senderThreadId": C,
+                    "receiverThreadIds": [G],
+                    "agentsStates": serde_json::Value::Object(states),
+                }
+            })),
+        },
+    );
+    let (started, _) = SubagentMock::v1_message("sendInput", C, CT, "孙跟进", G, false);
+    apply(&mut m, started);
+    let actions = expire_gate_unconfirmed_for(&mut m, "孙跟进", C, CT, G);
+    let mut marked = false;
+    for action in &actions {
+        let Action::Store(crate::store::StoreOp::AppendLog { lines, .. }) = action else {
+            continue;
+        };
+        for line in lines {
+            let Some((_, payload)) = line.split_once("\t@cxb2 ") else {
+                continue;
+            };
+            let row: serde_json::Value = serde_json::from_str(payload).unwrap();
+            if row["attribution"] == "unconfirmed" && row["itemId"] == "孙跟进" {
+                marked = true;
+                assert_eq!(
+                    row["sourceRole"], "subagent",
+                    "子代理发起的调用必须是 subagent"
+                );
+                assert_eq!(
+                    row["parentThreadId"], P,
+                    "parentThreadId 必须是子代理的父线程"
+                );
+                assert_eq!(row["threadId"], C, "threadId 仍指向这次调用所在线程");
+                assert_eq!(row["turnId"], CT, "turnId 仍指向这次调用所在轮");
+            }
+        }
+    }
+    assert!(marked, "必须找到子代理调用的归属未确认行");
 }

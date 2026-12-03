@@ -396,7 +396,7 @@ impl Machine {
         );
     }
 
-    /// 给一次 sendInput 调用补写「归属未确认」标记；只落在这条调用的 item id 上，
+    /// 给一次 sendInput 调用补写「归属未确认」标记；thread/turn/item 都定位到这次调用本身，
     /// 不改接收方任何结果行的线程号、轮号或归属。
     pub(crate) fn log_unconfirmed_followup(
         &mut self,
@@ -407,26 +407,46 @@ impl Machine {
         let Some(op) = self.relations.operations.get(key) else {
             return;
         };
-        if op.run_id.is_empty() {
+        if op.run_id.is_empty() || op.send_input_gate.is_none() {
             return;
         }
-        let Some(gate) = op.send_input_gate.as_ref() else {
-            return;
-        };
-        let (run, gate_turn) = (op.run_id.clone(), gate.turn.clone());
-        let summary = Summary {
-            event: "跟进归属".into(),
-            text: "sendInput 归属未确认".into(),
-            truncated: false,
-            item: Some(key.item_id.clone()),
-        };
-        self.write_child_summary(
+        let run = op.run_id.clone();
+        self.log_unconfirmed_call(
             &run,
-            child,
+            key,
+            &format!("sendInput 归属未确认，接收方 {child}"),
+            actions,
+        );
+    }
+
+    /// 调用级「归属未确认」行：身份键全部属于发起调用的父线程与父轮。
+    pub(crate) fn log_unconfirmed_call(
+        &mut self,
+        run: &str,
+        key: &EvidenceKey,
+        text: &str,
+        actions: &mut Vec<Action>,
+    ) {
+        let root = self
+            .runs
+            .runs
+            .get(run)
+            .is_some_and(|record| record.thread_id == key.parent_thread_id);
+        let parent = (!root).then(|| {
+            self.thread_relation(&key.parent_thread_id)
+                .map(|edge| edge.parent_thread_id)
+        });
+        self.runs.log_source(
+            run,
             &key.parent_thread_id,
-            &gate_turn,
+            parent.as_ref().and_then(|p| p.as_deref()),
+            if root { "run" } else { "subagent" },
+            Some(&key.parent_turn_id),
+            Some(&key.item_id),
             self.clock.now_ms,
-            &summary,
+            "跟进归属",
+            text,
+            false,
             false,
             Some(LogNote::Unconfirmed),
             None,
