@@ -1053,7 +1053,22 @@ impl Machine {
                 }
                 TurnsPage::Done(read) => {
                     valid = self.convergence_apply_child_turns(&run, thread, &read, actions);
-                    if valid && thread != self.relations.discoveries[&op_id].root {
+                    // 只有待答提示或开着的门槛才需要这批轮号状态；普通发现不把长历史复制进结果缓存。
+                    let collect_verified =
+                        self.convergences.ledgers.get(&run).is_some_and(|ledger| {
+                            ledger.snapshot_hints.values().any(|hint| {
+                                hint.conn_epoch == self.relations.conn_epoch
+                                    && hint.verify_seq > hint.answer_seq
+                            })
+                        }) || self.relations.operations.values().any(|op| {
+                            op.run_id == run
+                                && op.outcome == EvidenceOutcome::Pending
+                                && op.send_input_gate_open()
+                        });
+                    if valid
+                        && collect_verified
+                        && thread != self.relations.discoveries[&op_id].root
+                    {
                         let work = self.relations.aux.work.get_mut(&op_id).unwrap();
                         let turns = work.verified_threads.entry(thread.into()).or_default();
                         for (turn, status) in &read.turns {

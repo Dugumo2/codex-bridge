@@ -1232,6 +1232,7 @@ impl Machine {
     }
 
     /// 只有登记（或 Tk 完成）之后发起的完整回读能定案；同一回读不能既首次带来完成证据又充当完成后的确认。
+    #[allow(clippy::type_complexity)]
     pub(crate) fn resolve_send_input_gates_from_discovery(
         &mut self,
         run: &str,

@@ -3,7 +3,7 @@ use super::causal_pairing::{assert_no_alarm, finish, op, C};
 use super::placeholder::replies;
 use super::*;
 
-fn wait_terminal_snapshot(m: &mut Machine, item: &str) {
+fn wait_terminal_snapshot(m: &mut Machine, item: &str) -> Vec<Action> {
     let mut states = serde_json::Map::new();
     states.insert(C.into(), json!({"status":"completed"}));
     apply(
@@ -24,7 +24,7 @@ fn wait_terminal_snapshot(m: &mut Machine, item: &str) {
                 }
             })),
         },
-    );
+    )
 }
 
 fn send_input_started(m: &mut Machine, item: &str) -> Vec<Action> {
@@ -804,6 +804,29 @@ fn v2完成事件也登记终态提示() {
     );
 }
 
+fn advance_sweep(m: &mut Machine, ms: u64) {
+    m.clock.mono_ms += ms;
+    m.clock.now_ms += ms;
+    for _ in 0..8 {
+        let Some((at, generation)) = m.relations.aux.sweep else {
+            break;
+        };
+        if at > m.clock.mono_ms {
+            break;
+        }
+        apply(
+            m,
+            Event::Timer {
+                token: Machine::relation_token(),
+                kind: crate::claim::TimerKind::LookupDeadline {
+                    op_id: crate::relations::SWEEP_OP,
+                    generation,
+                },
+            },
+        );
+    }
+}
+
 #[test]
 fn 操作表满时先淘汰最早的门槛操作() {
     let (mut m, _mock) = gate_setup();
@@ -851,5 +874,125 @@ fn 操作表满时先淘汰最早的门槛操作() {
     assert!(
         !m.convergences.ledgers[R].pending.contains(&gate_key),
         "淘汰门槛后必须释放运行账本 pending"
+    );
+}
+
+#[test]
+fn 门槛到硬上限按未证明定案() {
+    let (mut m, _mock) = gate_setup();
+    send_input_completed(&mut m, "跟进");
+    assert!(op(&m, "跟进").send_input_gate_open(), "前置：门槛开着");
+    let key = op(&m, "跟进").key.clone();
+    m.convergence_sync_facts(R);
+    assert!(
+        m.convergences.ledgers[R].pending.contains(&key),
+        "前置：门槛操作仍计入 pending"
+    );
+    let due = op(&m, "跟进")
+        .send_input_gate
+        .as_ref()
+        .map(|gate| gate.registered_ms + crate::relations::GATE_MAX_MS)
+        .expect("门槛");
+    assert_eq!(
+        m.relations.aux.sweep.map(|(at, _)| at),
+        Some(due),
+        "门槛硬上限必须排进扫描点"
+    );
+    advance_sweep(&mut m, crate::relations::GATE_MAX_MS + 1);
+    assert_eq!(op(&m, "跟进").outcome, EvidenceOutcome::Unproven);
+    assert_eq!(op(&m, "跟进").failure.as_deref(), Some("证据过期"));
+    assert!(
+        !m.relations.aux.spawn_waits.contains_key(C),
+        "到上限必须清掉等待位"
+    );
+    m.convergence_sync_facts(R);
+    assert!(
+        !m.convergences.ledgers[R].pending.contains(&key),
+        "到上限定案后必须释放运行账本 pending"
+    );
+}
+
+#[test]
+fn v2迟到完成快照不结束已开新轮() {
+    let (mut m, mut mock) = setup();
+    mock.register(C, Some(P), "v2", false, true);
+    let (a, b) = SubagentMock::v2_activity("started", P, T, "派生", C);
+    apply(&mut m, a);
+    apply(&mut m, b);
+    let actions = apply(&mut m, mock.turn_started(C, "T1"));
+    replies(&mut m, &mock, actions);
+    apply(&mut m, mock.turn_completed(C, "T1", "completed"));
+    apply(&mut m, mock.turn_started(C, "T2"));
+    assert!(
+        m.relations.aux.observed[C]
+            .iter()
+            .any(|turn| turn.turn == "T2" && !turn.completed),
+        "前置：T2 已开且未结束"
+    );
+    let (a, b) = SubagentMock::v2_activity("completed", P, T, "完成", C);
+    apply(&mut m, a);
+    apply(&mut m, b);
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    replies(&mut m, &mock, actions);
+    assert!(
+        m.relations.aux.observed[C]
+            .iter()
+            .any(|turn| turn.turn == "T2" && !turn.completed),
+        "迟到的 v2 完成快照在父轮完成后的回读定案中也不能把 T2 判成结束"
+    );
+}
+
+#[test]
+fn v2_interrupted不登记终态提示() {
+    let (mut m, mut mock) = setup();
+    mock.register(C, Some(P), "v2", false, true);
+    let (a, b) = SubagentMock::v2_activity("started", P, T, "派生", C);
+    apply(&mut m, a);
+    apply(&mut m, b);
+    let actions = apply(&mut m, mock.turn_started(C, "T1"));
+    replies(&mut m, &mock, actions);
+    let (a, b) = SubagentMock::v2_activity("interrupted", P, T, "打断", C);
+    apply(&mut m, a);
+    apply(&mut m, b);
+    assert!(
+        m.convergences
+            .ledgers
+            .get(R)
+            .is_none_or(|l| l.snapshot_hints.is_empty()),
+        "v2 interrupted 不登记提示"
+    );
+}
+#[test]
+fn 普通发现不收集轮状态有提示才收集() {
+    let (mut m, mut mock) = setup();
+    spawn(&mut m, &mut mock, P, T, C, "派生", "T1");
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    replies(&mut m, &mock, actions);
+    let first_batch = *m
+        .relations
+        .aux
+        .results
+        .keys()
+        .next_back()
+        .expect("普通发现结果");
+    assert!(
+        m.relations
+            .aux
+            .results
+            .values()
+            .all(|result| result.verified_threads.is_empty()),
+        "无提示、无门槛的普通发现不能收集 verified_threads"
+    );
+    let actions = wait_terminal_snapshot(&mut m, "等待");
+    replies(&mut m, &mock, actions);
+    assert!(
+        m.relations.aux.results.iter().any(|(id, result)| {
+            *id > first_batch
+                && result
+                    .verified_threads
+                    .get(C)
+                    .is_some_and(|turns| turns.iter().any(|(turn, _)| turn == "T1"))
+        }),
+        "有待答提示时必须照常收集 verified_threads"
     );
 }
