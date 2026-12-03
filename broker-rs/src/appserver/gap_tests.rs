@@ -116,7 +116,9 @@ async fn 方案b_ws断开与十mib超限均有序关闭() {
                 .unwrap();
             if overflow {
                 let _ = socket
-                    .send(Message::Text("x".repeat(ws::MAX_MESSAGE_BYTES + 1).into()))
+                    .send(Message::Text(
+                        "x".repeat(ws::MAX_MESSAGE_BYTES_HARD + 1).into(),
+                    ))
                     .await;
             }
         });

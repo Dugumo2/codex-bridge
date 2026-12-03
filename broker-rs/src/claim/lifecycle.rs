@@ -259,7 +259,8 @@ impl Machine {
         for op in self.lifecycle.operations.values_mut() {
             for attempt in &mut op.record.attempts {
                 if attempt.server_kind == "private" && attempt.instance.as_ref() == Some(instance) {
-                    attempt.settled = true;
+                    attempt.finished = true;
+                    attempt.decided = Some(true);
                 }
             }
         }
@@ -642,7 +643,8 @@ impl Machine {
         if op.retry {
             if let Some(attempt) = op.record.attempts.last_mut() {
                 if !op.sent.contains(&attempt.attempt) {
-                    attempt.settled = true;
+                    attempt.finished = true;
+                    attempt.decided = Some(true);
                 }
             }
             op.phase = if op.record.phase == DiskPhase::LocalPurging {
@@ -690,7 +692,8 @@ impl Machine {
         op.record.phase = DiskPhase::Forwarded;
         op.record.attempts.push(Attempt {
             attempt,
-            settled: false,
+            finished: false,
+            decided: Some(false),
             server_kind: if self.shared { "shared" } else { "private" }.into(),
             instance: self.lifecycle.instance.clone(),
         });
@@ -726,6 +729,8 @@ impl Machine {
             resume_retried: false,
             stream_id: None,
             review_id: None,
+            oversize: None,
+            sent_conn_epoch: None,
             client: None,
             token: None,
             operation: Operation::Lifecycle {
@@ -744,15 +749,19 @@ impl Machine {
         false
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn lifecycle_reply(
         &mut self,
         thread: &str,
         operation: &str,
         attempt: u64,
         result: Result<Value, Value>,
+        oversize: Option<crate::proto::UpstreamReply>,
         known: bool,
         actions: &mut Vec<Action>,
     ) {
+        let oversize_result = oversize == Some(crate::proto::UpstreamReply::Result);
+        let oversize_error = oversize == Some(crate::proto::UpstreamReply::Error);
         let Some(mut op) = self.lifecycle.operations.remove(thread) else {
             return;
         };
@@ -761,11 +770,12 @@ impl Machine {
             return;
         }
         if let Some(a) = op.record.attempts.iter_mut().find(|a| a.attempt == attempt) {
-            if a.settled {
+            if a.finished {
                 self.lifecycle.operations.insert(thread.into(), op);
                 return;
             }
-            a.settled = known;
+            a.finished = known;
+            a.decided = Some(known && !oversize_error);
         }
         if !known {
             if op.record.phase != DiskPhase::UpstreamDone {
@@ -775,6 +785,7 @@ impl Machine {
                 settle(&mut op, Err(error), actions);
             }
         } else if result.is_ok()
+            || oversize_result
             || op.deleted
             || result
                 .as_ref()
@@ -782,7 +793,8 @@ impl Machine {
                 .is_some_and(|e| already_done(op.record.kind, thread, e))
         {
             if op.record.phase != DiskPhase::UpstreamDone {
-                op.already_done = result.is_err();
+                // 超限的结果回包证明上游已经返回结果，只是正文被丢弃；它不是“已完成”错误。
+                op.already_done = result.is_err() && !oversize_result;
                 op.result = Some(result);
                 op.record.phase = DiskPhase::UpstreamDone;
                 op.phase = Phase::Persisting;
@@ -790,7 +802,13 @@ impl Machine {
                 op.deadline = self.clock.mono_ms + STORAGE_MS;
             }
         } else if op.record.phase != DiskPhase::UpstreamDone {
-            if op.record.attempts.iter().all(|a| a.settled) {
+            if oversize_error {
+                // 超限的错误回包正文已丢弃，无法判断是否其实是已完成；不能当成上游拒绝。
+                op.phase = Phase::OutcomeUnknown;
+                op.gates = BTreeSet::from([thread.into()]);
+                let error = failure("outcomeUnknown", Some(&op), json!({}));
+                settle(&mut op, Err(error), actions);
+            } else if op.record.attempts.iter().all(|a| a.decided()) {
                 let mut error = result.unwrap_err();
                 let upstream = json!({"code":error["code"],"message":error["message"]});
                 error["data"] = json!({"reason":"upstreamRejected","upstream":upstream});
@@ -809,7 +827,7 @@ impl Machine {
         if let Some(op) = self.lifecycle.operations.get_mut(thread) {
             if known
                 && op.write.is_none()
-                && !(op.phase == Phase::Draining && op.record.attempts.iter().all(|a| a.settled))
+                && !(op.phase == Phase::Draining && op.record.attempts.iter().all(|a| a.finished))
                 && !self
                     .lifecycle
                     .writing
@@ -921,6 +939,30 @@ impl Machine {
             .retain(|h| h.request.conn != conn || &h.request.id != id);
     }
 
+    #[cfg(test)]
+    pub(crate) fn lifecycle_test_finish_scan(&mut self, thread: &str) {
+        self.lifecycle.operations[thread]
+            .scan
+            .as_ref()
+            .expect("生命周期应先扫描本地索引")
+            .finish(ResultValue::Scanned(vec![]));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lifecycle_test_finish_write(&mut self) {
+        self.lifecycle
+            .writing
+            .as_ref()
+            .expect("扫描完成后应先写上游意图")
+            .ticket
+            .finish(ResultValue::Written(1));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lifecycle_test_has_error(&self, thread: &str) -> bool {
+        self.lifecycle.operations[thread].error.is_some()
+    }
+
     pub(crate) fn lifecycle_drive(&mut self, actions: &mut Vec<Action>) {
         // SA-b：rm、purge 的子树发现检查有结论时，先判定再交给下面的生命周期推进。
         self.subagent_lifecycle_poll(actions);
@@ -994,7 +1036,8 @@ impl Machine {
                                     op.write = Some(WritePurpose::UpstreamDone);
                                 } else if op.retry && op.phase == Phase::OutcomeUnknown {
                                     if let Some(a) = op.record.attempts.last_mut() {
-                                        a.settled = true;
+                                        a.finished = true;
+                                        a.decided = Some(true);
                                     }
                                     op.write = Some(WritePurpose::Facts);
                                 } else {
@@ -1116,7 +1159,7 @@ impl Machine {
                 }
             }
             if op.phase == Phase::Draining
-                && op.record.attempts.iter().all(|a| a.settled)
+                && op.record.attempts.iter().all(|a| a.finished)
                 && op.write.is_none()
                 && !self
                     .lifecycle

@@ -577,6 +577,8 @@ impl Machine {
             resume_retried: false,
             stream_id: None,
             review_id: None,
+            oversize: None,
+            sent_conn_epoch: None,
             client: None,
             token: None,
             operation: Operation::BreakerProbe { generation },
@@ -2432,7 +2434,15 @@ impl Machine {
             attempt,
         } = &context.operation
         {
-            self.lifecycle_reply(thread, operation, *attempt, Err(error), false, actions);
+            self.lifecycle_reply(
+                thread,
+                operation,
+                *attempt,
+                Err(error),
+                None,
+                false,
+                actions,
+            );
             return;
         }
         if self.closing {
@@ -3250,6 +3260,8 @@ impl Machine {
             resume_retried: false,
             stream_id: None,
             review_id: None,
+            oversize: None,
+            sent_conn_epoch: None,
             client: None,
             token: Some(reg.token.clone()),
             operation: Operation::LateGoal {
@@ -3361,6 +3373,8 @@ impl Machine {
                     resume_retried: false,
                     stream_id: None,
                     review_id: None,
+                    oversize: None,
+                    sent_conn_epoch: None,
                     client: None,
                     token: Some(reg.token.clone()),
                     operation: Operation::LateGoal {
@@ -3483,6 +3497,8 @@ impl Machine {
             resume_retried: false,
             stream_id: None,
             review_id: None,
+            oversize: None,
+            sent_conn_epoch: None,
             client: None,
             token: Some(late.token.clone()),
             operation: Operation::LateInterrupt { generation },
@@ -3609,6 +3625,8 @@ fn stop_request(
         resume_retried: false,
         stream_id: None,
         review_id: None,
+        oversize: None,
+        sent_conn_epoch: None,
         client: None,
         token: Some(op.token()),
         operation: Operation::Stop(op.tag(id, round), kind),

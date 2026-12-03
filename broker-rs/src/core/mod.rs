@@ -570,13 +570,20 @@ impl Core {
 
     fn on_app_reply(&mut self, tag: u64, result: Result<Value, AppError>) {
         self.machine.purge_inflight.remove(&tag);
-        if matches!(&result, Ok(_) | Err(AppError::Rpc { .. })) {
+        if matches!(
+            &result,
+            Ok(_)
+                | Err(AppError::Rpc { .. }
+                    | AppError::OversizeResult { .. }
+                    | AppError::OversizeError { .. })
+        ) {
             self.dispatch(Event::AppResponsive);
         }
-        let Some(context) = self.pending_app.remove(&tag) else {
+        let Some(mut context) = self.pending_app.remove(&tag) else {
             tracing::warn!(tag, "收到未登记的 app-server 回包编号，忽略");
             return;
         };
+        context.oversize = oversize_kind(&result);
         if matches!(&result, Err(AppError::Closed(_))) {
             self.dispatch(Event::TransportFailed {
                 context,
@@ -637,15 +644,20 @@ impl Core {
     }
 
     fn on_late_reply(&mut self, tag: u64, result: Result<Value, AppError>) {
-        if !matches!(&result, Ok(_) | Err(AppError::Rpc { .. })) {
+        if !matches!(
+            &result,
+            Ok(_)
+                | Err(AppError::Rpc { .. }
+                    | AppError::OversizeResult { .. }
+                    | AppError::OversizeError { .. })
+        ) {
             return;
         }
-        if matches!(&result, Ok(_) | Err(AppError::Rpc { .. })) {
-            self.dispatch(Event::AppResponsive);
-        }
+        self.dispatch(Event::AppResponsive);
         if let Some(index) = self.late_app.iter().position(|(got, _, _)| *got == tag) {
             self.machine.purge_inflight.remove(&tag);
-            let (_, context, _) = self.late_app.remove(index).unwrap();
+            let (_, mut context, _) = self.late_app.remove(index).unwrap();
+            context.oversize = oversize_kind(&result);
             // 入站与 RPC 的截止事件同序；邮箱处理延迟不能改变 RPC 已接收的回包效力。
             if matches!(result, Err(AppError::Closed(_)))
                 && matches!(context.operation, claim::Operation::Lifecycle { .. })
@@ -667,8 +679,8 @@ impl Core {
 
     fn on_app_event(&mut self, ev: AppEvent) {
         match ev {
-            AppEvent::ObservationGap { .. } => {
-                self.dispatch(Event::ObservationGap { thread: None });
+            AppEvent::ObservationGap { thread, .. } => {
+                self.dispatch(Event::ObservationGap { thread });
             }
             AppEvent::Responsive => {
                 self.touch();
@@ -969,6 +981,14 @@ async fn sleep_until_opt(deadline: Option<Instant>) {
     }
 }
 
+fn oversize_kind(result: &Result<Value, AppError>) -> Option<proto::UpstreamReply> {
+    match result {
+        Err(AppError::OversizeResult { .. }) => Some(proto::UpstreamReply::Result),
+        Err(AppError::OversizeError { .. }) => Some(proto::UpstreamReply::Error),
+        _ => None,
+    }
+}
+
 fn app_result(result: Result<Value, AppError>) -> Result<Value, Value> {
     match result {
         Ok(value) => Ok(value),
@@ -977,6 +997,34 @@ fn app_result(result: Result<Value, AppError>) -> Result<Value, Value> {
             message,
             data,
         }) => Err(proto::error_object(code, message, data)),
+        // 超大回包丢弃：唯一生成端在 proto，这里只把携带的字段传过去（D3-2）。
+        Err(AppError::OversizeResult {
+            bytes,
+            limit,
+            method,
+            attach_to_source,
+        }) => Err(proto::oversize_reply_error(
+            proto::UpstreamReply::Result,
+            None,
+            bytes,
+            limit,
+            &method,
+            attach_to_source,
+        )),
+        Err(AppError::OversizeError {
+            code,
+            bytes,
+            limit,
+            method,
+            attach_to_source,
+        }) => Err(proto::oversize_reply_error(
+            proto::UpstreamReply::Error,
+            Some(code),
+            bytes,
+            limit,
+            &method,
+            attach_to_source,
+        )),
         Err(other) => Err(proto::error_object(
             code::GENERAL_ERROR,
             other.to_string(),

@@ -21,6 +21,7 @@ use serde_json::Value;
 use thiserror::Error;
 use tokio::sync::oneshot;
 
+pub mod envelope;
 pub mod init_lock;
 pub mod private;
 pub mod proxy;
@@ -36,7 +37,11 @@ mod gap_tests;
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppEvent {
     /// 入站记录无法解释；与通知和回包沿同一条有序事件链交付。
-    ObservationGap { reason: String },
+    /// `thread` 是消息携带的线程号（信封能识别时），为 `None` 时是全局缺口（D3-2）。
+    ObservationGap {
+        reason: String,
+        thread: Option<String>,
+    },
     /// 私有 app-server 进程实例已退出；身份用于结算旧实例上的生命周期请求。
     PrivateInstanceExited {
         instance: crate::store::lifecycle::Instance,
@@ -103,6 +108,26 @@ pub enum AppError {
     /// 连接已断开，或在请求发出之前就已断开。
     #[error("{0}")]
     Closed(String),
+    /// 上游已返回结果但正文超过传输上限被丢弃（详细设计 3.2.3/3.2.4 节）：
+    /// `app_result` 把它转成带结构化原因的错误对象，`method`/`attach_to_source`
+    /// 决定 `thread/fork` 的提示话术。
+    #[error("upstream result reply exceeded the message limit ({bytes} bytes > {limit})")]
+    OversizeResult {
+        bytes: u64,
+        limit: u64,
+        method: String,
+        attach_to_source: bool,
+    },
+    /// 上游已返回错误但正文超过传输上限被丢弃；`code` 是上游原错误码。
+    /// 传输层类型身份保留在这个变体里，业务层不靠 JSON 字段反推。
+    #[error("upstream error reply exceeded the message limit ({bytes} bytes > {limit})")]
+    OversizeError {
+        code: i64,
+        bytes: u64,
+        limit: u64,
+        method: String,
+        attach_to_source: bool,
+    },
 }
 
 /// 当前接入的是哪种 app-server，用于 `initialize` 回包的 `server` 字段和 `broker/health`。

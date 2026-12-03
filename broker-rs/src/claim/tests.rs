@@ -6,6 +6,7 @@ mod child_unsub;
 mod ext;
 mod loop_guard;
 mod model_inherit;
+mod oversize;
 mod resume;
 mod review;
 mod runs;
@@ -90,13 +91,18 @@ fn reply(
     context: &RequestContext,
     result: Result<Value, Value>,
 ) -> Vec<Action> {
-    apply(
-        machine,
-        Event::Reply {
-            context: context.clone(),
-            result,
-        },
-    )
+    reply_typed(machine, context, result, None)
+}
+
+fn reply_typed(
+    machine: &mut Machine,
+    context: &RequestContext,
+    result: Result<Value, Value>,
+    oversize: Option<proto::UpstreamReply>,
+) -> Vec<Action> {
+    let mut context = context.clone();
+    context.oversize = oversize;
+    apply(machine, Event::Reply { context, result })
 }
 
 fn start(shared: bool, method: &str) -> (Machine, RequestContext) {
@@ -378,6 +384,8 @@ fn 迁移表逐行断言状态与动作() {
                     resume_retried: false,
                     stream_id: None,
                     review_id: None,
+                    oversize: None,
+                    sent_conn_epoch: None,
                     client: None,
                     token: None,
                     operation: Operation::Forward,
@@ -469,6 +477,8 @@ fn 迁移表逐行断言状态与动作() {
                     resume_retried: false,
                     stream_id: None,
                     review_id: None,
+                    oversize: None,
+                    sent_conn_epoch: None,
                     client: Some(request(
                         1,
                         77,
