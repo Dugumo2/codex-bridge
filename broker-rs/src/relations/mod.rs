@@ -36,7 +36,6 @@ pub const EVIDENCE_TTL_MS: u64 = 30_000;
 pub const GATE_MAX_MS: u64 = 5 * 60 * 1_000;
 /// 门槛判「并入」时，回读至少要在拿到 submission_id 之后这么久才发起：上游监听器快照投影 Tk 结束、
 /// 新轮开始都有延迟，太早的回读可能把已按新轮受理的跟进看成「Tk 仍在进行、没有新轮」。
-pub const GATE_SETTLE_MS: u64 = 5_000;
 /// 回查队列：总期限、并发、全局与每线程上限、总载荷、重试次数与首次退避。
 pub const LOOKUP_DEADLINE_MS: u64 = 30_000;
 pub const LOOKUP_CONCURRENCY: usize = 8;

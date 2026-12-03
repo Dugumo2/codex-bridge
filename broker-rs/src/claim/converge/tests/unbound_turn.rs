@@ -1,7 +1,9 @@
 //! 未归属轮次（子代理上没有操作归属的轮）：运行中阻塞收敛，结束后从账本移除，结果不进汇总。
 //! 结束证据可以来自 turn/completed 通知，也可以在通知丢失时由发现回读补上。
 //! 移出后若补上归属（消费记录迟到），按归属轮重建并进入汇总。
-use super::causal_pairing::{assert_no_alarm, base, drive_run, interacted, op, pending, raw, C};
+use super::causal_pairing::{
+    assert_no_alarm, base, drive_run, finish, interacted, op, pending, raw, C,
+};
 use super::placeholder::replies;
 use super::rollout_pairing::{
     call_line, files, interacted_to, message_line, poll_for, turn_marker,
@@ -71,6 +73,13 @@ fn unbound_turn_released(shape: Shape, lost: bool) {
     );
     assert!(row(&m).is_none(), "已结束的未归属轮须移出账本");
     assert!(
+        !m.convergences.ledgers[R]
+            .activities
+            .iter()
+            .any(|a| a.key.thread_id == C && a.key.turn_id.is_none()),
+        "已结束的未归属轮不能挡住无轮号占位清理"
+    );
+    assert!(
         m.convergences.ledgers[R]
             .results
             .iter()
@@ -103,6 +112,83 @@ fn 未归属轮_跟进轮后自开一轮_收到结束通知后进入汇总() {
 #[test]
 fn 未归属轮_跟进轮后自开一轮_结束通知丢失由发现回读补上() {
     unbound_turn_released(Shape::AfterFollowup, true);
+}
+
+/// 管理关系仍在但没有任何已绑定轮时，失败跟进会留下空占位原因；已结束的未归属轮不能把它重新挡成无轮号占位。
+#[test]
+fn 未归属轮_已结束不挡失败跟进占位清理_运行最终收敛() {
+    const U: &str = "结束后自开轮";
+    let (mut m, mut mock) = base();
+    complete(&mut m, &mut mock, C, "旧轮", "completed");
+    // 保留管理关系，但清掉原派生轮身份，覆盖「member.bindings 为空」的 3a 分支。
+    m.relations.bindings.clear();
+    m.relations.aux.observed.remove(C);
+    m.convergences
+        .observations
+        .retain(|(thread, _), _| thread != C);
+    m.convergences
+        .ledgers
+        .get_mut(R)
+        .unwrap()
+        .activities
+        .clear();
+    m.convergences.ledgers.get_mut(R).unwrap().results.clear();
+    m.relations
+        .contexts
+        .get_mut(R)
+        .unwrap()
+        .members
+        .get_mut(C)
+        .unwrap()
+        .bindings
+        .clear();
+
+    let placeholder_row = |m: &Machine| {
+        m.convergences.ledgers[R]
+            .activities
+            .iter()
+            .any(|a| a.key.thread_id == C && a.key.turn_id.is_none())
+    };
+    let (started, failed) = SubagentMock::v1_message("sendInput", P, T, "失败跟进", C, true);
+    let actions = apply(&mut m, started);
+    replies(&mut m, &mock, actions);
+    assert!(placeholder_row(&m), "前置：无轮号占位存在");
+    assert!(
+        m.convergences.ledgers[R]
+            .placeholder_operations
+            .get(C)
+            .is_some_and(|keys| !keys.is_empty()),
+        "前置：占位原因挂在接收方 C 上"
+    );
+    let actions = apply(&mut m, failed);
+    replies(&mut m, &mock, actions);
+    assert!(
+        m.convergences.ledgers[R]
+            .placeholder_operations
+            .get(C)
+            .is_some_and(|keys| keys.is_empty()),
+        "前置：失败跟进撤销原因后只留空占位集合"
+    );
+    assert!(!placeholder_row(&m), "前置：失败跟进本身不留占位");
+
+    let actions = apply(&mut m, mock.turn_started(C, U));
+    replies(&mut m, &mock, actions);
+    assert!(m.binding(C, U).is_none(), "前置：自开轮没有操作归属");
+    let actions = complete(&mut m, &mut mock, C, U, "completed");
+    replies(&mut m, &mock, actions);
+
+    assert!(
+        !placeholder_row(&m),
+        "已结束的未归属轮不能挡住无轮号占位清理"
+    );
+    assert!(
+        !m.convergences.ledgers[R]
+            .activities
+            .iter()
+            .any(|a| a.key.thread_id == C && a.key.turn_id.as_deref() == Some(U)),
+        "已结束的未归属轮须移出账本"
+    );
+    finish(&mut m, &mut mock);
 }
 
 /// 被消息唤醒的子轮。
