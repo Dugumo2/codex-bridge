@@ -184,6 +184,9 @@ pub struct FollowupGate {
     pub resolved: bool,
     /// 定案为并入 Tk；保留它只为让 pair_first_turn 例外接受这条基线轮。
     pub merge_turn: bool,
+    /// 父线程 raw 里 `send_input` 工具输出的 `submission_id`。上游开新轮时它等于新轮轮号，
+    /// 并入活动轮时是不会成为任何轮号的随机值；门槛只按它精确定案，不再按「出现新轮」推断。
+    pub submission: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
