@@ -1020,6 +1020,7 @@ impl Machine {
         if let Some(writing) = self.lifecycle.writing.take() {
             if let Some(result) = writing.ticket.result() {
                 let success = matches!(result, ResultValue::Written(_));
+                let written = writing.file.records.get(&writing.thread).cloned();
                 if success {
                     self.lifecycle.file = writing.file;
                 }
@@ -1085,6 +1086,13 @@ impl Machine {
                             );
                             op.deadline = self.clock.mono_ms + STORAGE_MS;
                         }
+                    }
+                    if success
+                        && !remove
+                        && op.write.is_none()
+                        && written.as_ref().is_some_and(|r| *r != op.record)
+                    {
+                        op.write = Some(WritePurpose::Facts);
                     }
                     if !remove {
                         self.lifecycle.operations.insert(writing.thread, op);
