@@ -11,6 +11,7 @@ const T: &str = "父轮";
 const R: &str = "run-convergence";
 
 mod causal_pairing;
+mod goal_blocked;
 mod lineage;
 mod long_agent_path;
 mod message_floor_lost;
