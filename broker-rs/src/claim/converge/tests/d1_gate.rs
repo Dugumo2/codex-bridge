@@ -1,5 +1,5 @@
 //! D1：sendInput 遇未答复终态提示时先不并入旧轮。
-use super::causal_pairing::{assert_no_alarm, finish, op, C};
+use super::causal_pairing::{assert_no_alarm, expire_gate_unconfirmed, finish, op, C};
 use super::placeholder::replies;
 use super::*;
 
@@ -60,26 +60,6 @@ fn send_input_output(m: &mut Machine, item: &str, submission: &str) -> Vec<Actio
 }
 
 /// 时钟推进到拿到 X 之后的等待窗口外，触发已排好的退避重试并答复这批回读。
-fn reread_after_window(m: &mut Machine, mock: &SubagentMock) -> Vec<Action> {
-    m.clock.mono_ms += EVIDENCE_TTL_MS + 1;
-    m.clock.now_ms += EVIDENCE_TTL_MS + 1;
-    assert!(
-        m.convergences.progress[R].retry_at.is_some(),
-        "前置：没定案的门槛必须排了退避重读"
-    );
-    let runtime = m.convergences.runs[R].clone();
-    let mut actions = vec![];
-    m.convergence_timer(
-        crate::claim::TimerKind::ConvergeRetry {
-            token: runtime.token,
-            attempt: runtime.discovery_retry,
-        },
-        &mut actions,
-    );
-    assert!(discovery_count(&actions) >= 1, "前置：重试必须发起新回读");
-    replies(m, mock, actions)
-}
-
 fn gate_setup() -> (Machine, SubagentMock) {
     let (mut m, mut mock) = setup();
     spawn(&mut m, &mut mock, P, T, C, "派生", "T1");
@@ -284,7 +264,7 @@ fn d1_门槛新轮先于旧轮完成证据() {
 }
 
 #[test]
-fn d1_门槛陈旧提示拿到随机提交号后回读旧轮仍在进行则并入零告警() {
+fn d1_门槛陈旧提示拿到随机提交号后回读无x则未确认零告警() {
     let (mut m, mut mock) = gate_setup();
     // 并入活动轮时上游返回的是不会成为轮号的随机值。
     let mut all = send_input_output(&mut m, "跟进", "随机-并入");
@@ -295,11 +275,17 @@ fn d1_门槛陈旧提示拿到随机提交号后回读旧轮仍在进行则并�
     let actions = complete(&mut m, &mut mock, P, T, "completed");
     all.extend(replies(&mut m, &mock, actions));
     assert!(
-        proven(&m, "跟进", "T1"),
-        "拿到 X 之后的完整回读里没有 X 且 T1 仍在进行，必须并入 T1"
+        !proven(&m, "跟进", "T1"),
+        "拿到随机 X 后的完整回读里没有 X，不能并入 T1"
     );
-    assert_eq!(op(&m, "跟进").failure, None);
+    assert!(op(&m, "跟进").send_input_gate_open(), "门槛仍待硬上限收尾");
     assert!(m.binding(C, "T2").is_none(), "没有新轮不能新建绑定");
+    all.extend(expire_gate_unconfirmed(&mut m, "跟进"));
+    assert_eq!(
+        m.binding(C, "T1").map(|binding| binding.status.clone()),
+        Some(BindingStatus::Bound),
+        "未确认不能降级 Tk 已有绑定"
+    );
     let actions = complete(&mut m, &mut mock, C, "T1", "completed");
     all.extend(replies(&mut m, &mock, actions));
     all.extend(finish(&mut m, &mut mock));
@@ -308,7 +294,7 @@ fn d1_门槛陈旧提示拿到随机提交号后回读旧轮仍在进行则并�
 }
 
 #[test]
-fn d1_门槛旧轮已结束且无提交号轮时等窗口后才并入() {
+fn d1_门槛旧轮已结束且无提交号轮时到期未确认() {
     let (mut m, mut mock) = gate_setup();
     let mut all = complete(&mut m, &mut mock, C, "T1", "completed");
     assert!(
@@ -328,12 +314,16 @@ fn d1_门槛旧轮已结束且无提交号轮时等窗口后才并入() {
         "Tk 已结束、刚拿到 X 的那批回读没有 X 时不得并入"
     );
     assert!(op(&m, "跟进").send_input_gate_open(), "门槛仍未定案");
-    all.extend(reread_after_window(&mut m, &mock));
     assert!(
-        proven(&m, "跟进", "T1"),
-        "拿到 X 超过等待窗口后回读仍没有 X，必须并入 T1"
+        !proven(&m, "跟进", "T1"),
+        "回读仍没有 X 时不能按等待窗口并入 T1"
     );
-    assert_eq!(op(&m, "跟进").failure, None, "不能报证据过期");
+    all.extend(expire_gate_unconfirmed(&mut m, "跟进"));
+    assert_eq!(
+        m.binding(C, "T1").map(|binding| binding.status.clone()),
+        Some(BindingStatus::Bound),
+        "未确认不能降级 Tk 已有绑定"
+    );
     all.extend(finish(&mut m, &mut mock));
     assert!(
         !m.relations
@@ -518,8 +508,14 @@ fn d1_门槛拿到提交号前发起的回读不算答复() {
     let after = replies(&mut m, &mock, rest);
     assert!(discovery_count(&after) >= 1, "第二次回读必须真实完成");
     assert!(
-        proven(&m, "跟进", "T1"),
-        "拿到 X 后发起的回读没有 X，才并入 T1"
+        !proven(&m, "跟进", "T1"),
+        "拿到随机 X 后回读没有 X，不能并入 T1"
+    );
+    expire_gate_unconfirmed(&mut m, "跟进");
+    assert_eq!(
+        m.binding(C, "T1").map(|binding| binding.status.clone()),
+        Some(BindingStatus::Bound),
+        "未确认不能降级 Tk 已有绑定"
     );
 }
 
@@ -557,12 +553,19 @@ fn d1_门槛多个新轮只配等于提交号的那个() {
 }
 
 #[test]
-fn d1_门槛等待位被接手先登记者并入旧轮() {
+fn d1_门槛等待位被接手先登记者未确认不降级旧轮() {
     let (mut m, mut mock) = gate_setup();
-    send_input_started(&mut m, "跟进二");
+    let mut all = send_input_started(&mut m, "跟进二");
+    assert_eq!(op(&m, "跟进").outcome, EvidenceOutcome::Unproven);
+    assert_eq!(op(&m, "跟进").failure.as_deref(), Some("归属未确认"));
     assert!(
-        proven(&m, "跟进", "T1"),
-        "等待位被接手时第一次操作必须并入 T1"
+        !proven(&m, "跟进", "T1"),
+        "等待位被接手、前一次未见 X 时不能并入 T1"
+    );
+    assert_eq!(
+        m.binding(C, "T1").map(|binding| binding.status.clone()),
+        Some(BindingStatus::Bound),
+        "未确认不能降级 Tk 已有绑定"
     );
     assert!(
         op(&m, "跟进二").proven_turns.is_empty(),
@@ -578,7 +581,7 @@ fn d1_门槛等待位被接手先登记者并入旧轮() {
     assert!(proven(&m, "跟进二", "T2"), "X 轮配给接手等待位的第二次操作");
     let actions = complete(&mut m, &mut mock, C, "T2", "completed");
     replies(&mut m, &mock, actions);
-    let mut all = finish(&mut m, &mut mock);
+    all.extend(finish(&mut m, &mut mock));
     assert!(m.runs.runs[R].children[0]
         .turn_ids
         .iter()
@@ -741,8 +744,14 @@ fn d1_长历史门槛开着时数据不变不能一直重读() {
         "比保留窗口还早的已结束轮不能重新进入本地轮表"
     );
     assert!(
-        proven(&m, "跟进", "T18"),
-        "拿到随机 X 后回读没有 X 且 T18 仍在进行，应并入 T18"
+        !proven(&m, "跟进", "T18"),
+        "拿到随机 X 后回读没有 X，不能并入 T18"
+    );
+    expire_gate_unconfirmed(&mut m, "跟进");
+    assert_eq!(
+        m.binding(C, "T18").map(|binding| binding.status.clone()),
+        Some(BindingStatus::Bound),
+        "未确认不能降级 Tk 已有绑定"
     );
 }
 
@@ -821,8 +830,14 @@ fn d1_短历史门槛开着时数据不变不重读() {
         "数据不变时不能一批接一批重读：已读 {batches} 批"
     );
     assert!(
-        proven(&m, "跟进", "T10"),
-        "拿到随机 X 后回读没有 X 且 T10 仍在进行，应并入 T10"
+        !proven(&m, "跟进", "T10"),
+        "拿到随机 X 后回读没有 X，不能并入 T10"
+    );
+    expire_gate_unconfirmed(&mut m, "跟进");
+    assert_eq!(
+        m.binding(C, "T10").map(|binding| binding.status.clone()),
+        Some(BindingStatus::Bound),
+        "未确认不能降级 Tk 已有绑定"
     );
 }
 
@@ -852,8 +867,14 @@ fn d1_登记前未见的更早已结束轮不能当新轮() {
         "更早结束的 T0 不等于 X，不是这次跟进的新轮"
     );
     assert!(
-        proven(&m, "跟进", "T1"),
-        "拿到 X 后回读没有 X 且 T1 仍在进行，应并入 T1"
+        !proven(&m, "跟进", "T1"),
+        "拿到随机 X 后回读没有 X，不能并入 T1"
+    );
+    expire_gate_unconfirmed(&mut m, "跟进");
+    assert_eq!(
+        m.binding(C, "T1").map(|binding| binding.status.clone()),
+        Some(BindingStatus::Bound),
+        "未确认不能降级 Tk 已有绑定"
     );
 }
 
@@ -881,7 +902,16 @@ fn d1_本地观察缺失时登记前的旧轮仍不能当新轮() {
         !proven(&m, "跟进", "T0"),
         "没有本地观察记录时，更早结束的 T0 仍不是这次跟进的新轮"
     );
-    assert!(proven(&m, "跟进", "T1"), "回读说 T1 仍在进行，应并入 T1");
+    assert!(
+        !proven(&m, "跟进", "T1"),
+        "回读没有 X，即使 T1 仍在进行也不能并入"
+    );
+    expire_gate_unconfirmed(&mut m, "跟进");
+    assert_eq!(
+        m.binding(C, "T1").map(|binding| binding.status.clone()),
+        Some(BindingStatus::Bound),
+        "未确认不能降级 Tk 已有绑定"
+    );
 }
 
 #[test]
@@ -970,29 +1000,6 @@ fn d1_v2完成事件也登记终态提示() {
     );
 }
 
-fn advance_sweep(m: &mut Machine, ms: u64) {
-    m.clock.mono_ms += ms;
-    m.clock.now_ms += ms;
-    for _ in 0..8 {
-        let Some((at, generation)) = m.relations.aux.sweep else {
-            break;
-        };
-        if at > m.clock.mono_ms {
-            break;
-        }
-        apply(
-            m,
-            Event::Timer {
-                token: Machine::relation_token(),
-                kind: crate::claim::TimerKind::LookupDeadline {
-                    op_id: crate::relations::SWEEP_OP,
-                    generation,
-                },
-            },
-        );
-    }
-}
-
 #[test]
 fn d1_操作表满时先淘汰最早的门槛操作() {
     let (mut m, _mock) = gate_setup();
@@ -1041,6 +1048,16 @@ fn d1_操作表满时先淘汰最早的门槛操作() {
         !m.convergences.ledgers[R].pending.contains(&gate_key),
         "淘汰门槛后必须释放运行账本 pending"
     );
+    let late = send_input_completed(&mut m, "跟进");
+    assert!(
+        !m.relations.operations.contains_key(&gate_key),
+        "容量淘汰键必须挡住同一键迟到通知重新开户"
+    );
+    assert!(
+        late.iter()
+            .any(|action| matches!(action, Action::Warn(w) if w.contains("已因容量淘汰"))),
+        "重新开户被挡必须给告警：{late:?}"
+    );
 }
 
 #[test]
@@ -1064,9 +1081,7 @@ fn d1_门槛到硬上限按未证明定案() {
         Some(due),
         "门槛硬上限必须排进扫描点"
     );
-    advance_sweep(&mut m, crate::relations::GATE_MAX_MS + 1);
-    assert_eq!(op(&m, "跟进").outcome, EvidenceOutcome::Unproven);
-    assert_eq!(op(&m, "跟进").failure.as_deref(), Some("证据过期"));
+    expire_gate_unconfirmed(&mut m, "跟进");
     assert!(
         !m.relations.aux.spawn_waits.contains_key(C),
         "到上限必须清掉等待位"

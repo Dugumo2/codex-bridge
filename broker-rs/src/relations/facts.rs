@@ -1028,10 +1028,8 @@ impl Machine {
                             discovery_needed: true,
                             deferred_new_turn_ms: None,
                             resolved: false,
-                            merge_turn: false,
+                            exact_turn: false,
                             submission: None,
-                            submission_ms: None,
-                            read_started_ms: None,
                         });
                     }
                 }
@@ -1131,25 +1129,6 @@ impl Machine {
             self.on_lineage_changed(&root, actions);
         }
         self.routing_reconsider(child, actions);
-    }
-
-    /// 受门槛约束的操作定案为并入 Tk，再沿用唯一的首轮配对入口写已证明集合。
-    fn resolve_gate_merge(&mut self, key: &EvidenceKey, child: &str, actions: &mut Vec<Action>) {
-        let Some(op) = self.relations.operations.get_mut(key) else {
-            return;
-        };
-        let Some(gate) = op.send_input_gate.as_mut() else {
-            return;
-        };
-        if gate.receiver != child || gate.resolved {
-            return;
-        }
-        gate.resolved = true;
-        gate.merge_turn = true;
-        self.pair_first_turn(key, child, actions);
-        if self.op_confirmed(key) {
-            self.materialize(key, actions);
-        }
     }
 
     /// 子轮证据只按定稿 3.5 的 a/c 解开门槛；别的线程事件和提示失效都不参与定案。
@@ -1252,7 +1231,7 @@ impl Machine {
             return;
         }
         gate.resolved = true;
-        gate.merge_turn = true;
+        gate.exact_turn = true;
         gate.turn = turn.into();
         gate.deferred_new_turn_ms = None;
         self.pair_first_turn(key, child, actions);
@@ -1319,8 +1298,7 @@ impl Machine {
             return;
         };
         gate.submission = Some(submission.clone());
-        gate.submission_ms = Some(self.clock.mono_ms);
-        // 判「并入」要用拿到 X 之后发起的回读（见 resolve_send_input_gates_from_discovery）。
+        // X 的 TurnStarted 由上游另起任务发出；拿到 X 后需要一批新回读来补精确证据。
         gate.discovery_needed = true;
         let child = gate.receiver.clone();
         let seen = self
@@ -1360,10 +1338,9 @@ impl Machine {
         verified_threads: &BTreeMap<String, Vec<(String, String)>>,
         actions: &mut Vec<Action>,
     ) {
-        // 只处理已拿到 submission_id、且这批回读是在拿到它之后发起的门槛（discovery_needed 已被
-        // 这批发现清掉）。没有 X 的门槛不靠回读推断，只等 X 或硬上限。
-        #[allow(clippy::type_complexity)]
-        let gated: Vec<(EvidenceKey, String, String, String, u64, u64)> = self
+        // 只处理已拿到 submission_id、且已经有拿到它之后发起的一批完整回读的门槛。
+        // 回读只提供一种正面证据：列表里存在轮号逐字等于 X 的轮。没有 X 时不推断、不反复重读。
+        let gated: Vec<(EvidenceKey, String, String)> = self
             .relations
             .operations
             .values()
@@ -1371,20 +1348,12 @@ impl Machine {
             .filter_map(|op| {
                 op.send_input_gate.as_ref().and_then(|gate| {
                     let submission = gate.submission.clone()?;
-                    (!gate.resolved && !gate.discovery_needed).then(|| {
-                        (
-                            op.key.clone(),
-                            gate.receiver.clone(),
-                            gate.turn.clone(),
-                            submission,
-                            gate.submission_ms.unwrap_or(0),
-                            gate.read_started_ms.unwrap_or(0),
-                        )
-                    })
+                    (!gate.resolved && !gate.discovery_needed)
+                        .then(|| (op.key.clone(), gate.receiver.clone(), submission))
                 })
             })
             .collect();
-        for (key, child, old_turn, submission, submission_ms, read_started_ms) in gated {
+        for (key, child, submission) in gated {
             // 本批没有完整读完这个接收方：不能证明有没有 X，留到下一批。
             let Some(turns) = verified_threads.get(&child) else {
                 if let Some(op) = self.relations.operations.get_mut(&key) {
@@ -1394,34 +1363,29 @@ impl Machine {
                 }
                 continue;
             };
-            if turns.iter().any(|(turn, _)| turn == &submission) {
-                // X 是真实存在的轮：跟进开了新轮。
-                self.resolve_gate_exact(&key, &child, &submission, actions);
+            let Some((_, status)) = turns.iter().find(|(turn, _)| turn == &submission) else {
                 continue;
+            };
+            // 长历史或观察缺失时，发现应用可能没把 X 放进本地观察表；完整回读里的轮号本身
+            // 就是精确证据，配对前按同一轮次入口补记，不能先置定案再因零匹配挂起。
+            let missing = self
+                .relations
+                .aux
+                .observed
+                .get(&child)
+                .is_none_or(|observed| !observed.iter().any(|turn| turn.turn == submission));
+            if missing {
+                let ended = matches!(
+                    status.as_str(),
+                    "completed" | "failed" | "interrupted" | "errored"
+                );
+                self.observe_turn(&child, &submission, true, ended, actions);
             }
-            let old_in_progress = turns
-                .iter()
-                .any(|(turn, status)| turn == &old_turn && status == "inProgress");
-            // 上游只在接收方有活动轮时把输入并入（Steered）。Tk 在拿到 X 之后发起的回读里仍在进行，
-            // 说明发送时它也在进行，这次跟进不可能开新轮：并入 Tk。
-            // Tk 已结束（或没读到）且没有 X 时不能马上判：新轮的 TurnStarted 由上游另起的任务发出，
-            // 刚拿到 X 时可能还没进列表。等新轮通知（send_input_gate_observe_turn 精确定案），
-            // 超过等待窗口仍没有 X 才判并入（先并入、后来 Tk 结束的情形）。
-            // 两种并入都只认「拿到 X 足够久之后才发起」的回读：上游回读的活动轮来自监听器快照，
-            // Tk 的结束、新轮的开始投影进去都有延迟（GATE_SETTLE_MS）。
-            let settled_read = read_started_ms >= submission_ms.saturating_add(GATE_SETTLE_MS);
-            let waited = read_started_ms >= submission_ms.saturating_add(EVIDENCE_TTL_MS);
-            if (old_in_progress && settled_read) || waited {
-                self.resolve_gate_merge(&key, &child, actions);
-            } else if let Some(op) = self.relations.operations.get_mut(&key) {
-                if let Some(gate) = op.send_input_gate.as_mut() {
-                    gate.discovery_needed = true;
-                }
-            }
+            self.resolve_gate_exact(&key, &child, &submission, actions);
         }
     }
 
-    /// 门槛按证据过期定案：清等待位、操作转未证明，并沿用统一未绑定诊断。
+    /// 门槛到硬上限或被接手仍无法精确对账：清等待位，按归属未确认收尾。
     fn expire_send_input_gate(
         &mut self,
         key: &EvidenceKey,
@@ -1440,7 +1404,8 @@ impl Machine {
                 op.outcome = EvidenceOutcome::Unproven;
             }
         }
-        self.candidate_unbound(key, child, "证据过期", actions);
+        self.candidate_unbound(key, child, "归属未确认", actions);
+        self.log_unconfirmed_followup(key, child, actions);
         self.release_gate_pending(key);
     }
 
@@ -1490,10 +1455,10 @@ impl Machine {
             return;
         }
         // 残留 4：「唯一新轮归这次操作」仍是现行基线推断；窗口内别的来源开出的轮也会被配上。
-        let gate_merge_turn = op
+        let gate_exact_turn = op
             .send_input_gate
             .as_ref()
-            .filter(|gate| gate.merge_turn)
+            .filter(|gate| gate.exact_turn)
             .map(|gate| gate.turn.clone());
         let reuse = self
             .convergences
@@ -1510,8 +1475,8 @@ impl Machine {
                 .get(child)
                 .map(|o| {
                     o.iter()
-                        .filter(|t| match gate_merge_turn.as_deref() {
-                            // 门槛已按 submission_id 或「并入 Tk」定案：只认定案的那一轮，别的新轮不参与。
+                        .filter(|t| match gate_exact_turn.as_deref() {
+                            // 门槛已按 submission_id 精确定案：只认定案的那一轮，别的新轮不参与。
                             Some(target) => t.turn == target,
                             None => !reuse.contains(&t.turn),
                         })
@@ -1522,10 +1487,15 @@ impl Machine {
         };
         match observed.len() {
             0 => {
-                self.relations
-                    .aux
-                    .spawn_waits
-                    .insert(child.into(), key.clone());
+                if gate_exact_turn.is_some() {
+                    // 已精确定案但本地仍没有定案轮：不能重新挂起，按归属未确认收尾。
+                    self.expire_send_input_gate(key, child, actions);
+                } else {
+                    self.relations
+                        .aux
+                        .spawn_waits
+                        .insert(child.into(), key.clone());
+                }
             }
             1 => {
                 if op.kind == EvidenceKind::V2Interacted

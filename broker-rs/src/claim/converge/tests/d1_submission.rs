@@ -1,7 +1,7 @@
 //! D1：跟进门槛按 send_input 工具输出里的 submission_id（X）精确定案。
 //! 上游语义：跟进开新轮时 X 等于新轮轮号；并入活动轮时 X 是不会成为轮号的随机值；
 //! 没提交成功时工具输出是错误文本，没有 submission_id。
-use super::causal_pairing::{assert_no_alarm, finish, op, C};
+use super::causal_pairing::{assert_no_alarm, expire_gate_unconfirmed, finish, op, C};
 use super::placeholder::replies;
 use super::*;
 
@@ -205,29 +205,6 @@ fn replies_until_next_discovery(
         queue.extend(next);
     }
     (all, vec![])
-}
-
-fn advance_sweep(m: &mut Machine, ms: u64) {
-    m.clock.mono_ms += ms;
-    m.clock.now_ms += ms;
-    for _ in 0..8 {
-        let Some((at, generation)) = m.relations.aux.sweep else {
-            break;
-        };
-        if at > m.clock.mono_ms {
-            break;
-        }
-        apply(
-            m,
-            Event::Timer {
-                token: Machine::relation_token(),
-                kind: crate::claim::TimerKind::LookupDeadline {
-                    op_id: crate::relations::SWEEP_OP,
-                    generation,
-                },
-            },
-        );
-    }
 }
 
 /// 让这批之后的下一次回读发起：已排队的直接用；处于退避时触发重试定时器。
@@ -562,10 +539,258 @@ fn d1x_两个新轮只配x那一轮() {
     assert_no_alarm(&all);
 }
 
+// ─── 5b. 方案甲精确边界 ───
+
+#[test]
+fn d1x_回读有提交号但本地观察缺失仍精确绑定() {
+    let (mut m, mut mock) = gate_setup();
+    complete(&mut m, &mut mock, C, "T1", "completed");
+    send_input_output(&mut m, "跟进", "T2");
+    // T2 只在完整回读里出现，且缺状态；发现应用不会把它放进本地观察表。
+    // 轮号逐字等于 X 本身已是精确证据，不能先定案再因零匹配挂起。
+    mock.threads.get_mut(C).unwrap()["turns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"T2"}));
+    assert!(
+        !m.relations.aux.observed[C]
+            .iter()
+            .any(|turn| turn.turn == "T2"),
+        "前置：本地观察表没有 T2"
+    );
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    replies(&mut m, &mock, actions);
+    assert!(proven(&m, "跟进", "T2"), "回读里的 X 必须直接落实归属");
+    assert!(
+        m.relations.aux.observed[C]
+            .iter()
+            .any(|turn| turn.turn == "T2"),
+        "落实归属前必须把 X 补进本地观察表"
+    );
+    assert!(!op(&m, "跟进").send_input_gate_open(), "不能因零匹配挂起");
+    assert!(m.relations.aux.spawn_waits.get(C) != Some(&op(&m, "跟进").key));
+}
+
+#[test]
+fn d1x_steered输入在下一轮被消费也不误配() {
+    let (mut m, mut mock) = gate_setup();
+    complete(&mut m, &mut mock, C, "T1", "completed");
+    apply(&mut m, mock.turn_started(C, "T2"));
+    send_input_output(&mut m, "跟进", "随机-steered");
+    assert!(
+        !proven(&m, "跟进", "T2"),
+        "随机 X 不等于 T2；即使输入后来可能被 T2 消费也不能推断"
+    );
+    assert!(!proven(&m, "跟进", "T1"));
+    expire_gate_unconfirmed(&mut m, "跟进");
+    assert_eq!(
+        m.binding(C, "T1").map(|binding| binding.status.clone()),
+        Some(BindingStatus::Bound),
+        "未确认不能降级 Tk 已有绑定"
+    );
+}
+
+#[test]
+fn d1x_接手时前一次已见提交号则精确保留() {
+    let (mut m, mut mock) = gate_setup();
+    complete(&mut m, &mut mock, C, "T1", "completed");
+    send_input_output(&mut m, "跟进", "T2");
+    // 模拟完整回读已经先把 X 写进观察表、但发现批次尚未结算；此时接手要按已见 X 精确定案。
+    m.relations
+        .aux
+        .observed
+        .entry(C.into())
+        .or_default()
+        .push_back(crate::relations::TurnObservation {
+            turn: "T2".into(),
+            started: true,
+            completed: false,
+            seen_ms: m.clock.mono_ms,
+        });
+    assert!(
+        !proven(&m, "跟进", "T2"),
+        "前置：批次未结算时第一次尚未配 T2"
+    );
+    send_input_started(&mut m, "跟进二");
+    assert!(proven(&m, "跟进", "T2"), "接手时前一次已见 X，必须精确保留");
+    assert_eq!(op(&m, "跟进").failure, None);
+    assert!(
+        op(&m, "跟进二").failure.is_none(),
+        "第二次接手后按自己的证据继续，不继承第一次结论"
+    );
+}
+
+#[test]
+fn d1x_接手时前一次拿到提交号但未见x轮则未确认() {
+    let (mut m, mut mock) = gate_setup();
+    complete(&mut m, &mut mock, C, "T1", "completed");
+    send_input_output(&mut m, "跟进", "T2");
+    assert!(
+        !m.relations.aux.observed[C]
+            .iter()
+            .any(|turn| turn.turn == "T2"),
+        "前置：第一次拿到了 X=T2，但本地还没见到 X 轮"
+    );
+    send_input_started(&mut m, "跟进二");
+    assert_eq!(op(&m, "跟进").outcome, EvidenceOutcome::Unproven);
+    assert_eq!(op(&m, "跟进").failure.as_deref(), Some("归属未确认"));
+    assert!(
+        !proven(&m, "跟进", "T2"),
+        "只拿到 X、还没观察到 X 轮时不能精确定案"
+    );
+    assert!(
+        !gate(&m, "跟进").exact_turn && gate(&m, "跟进").turn == "T1",
+        "未确认收尾不能改写这次调用原等待的 Tk"
+    );
+    assert_eq!(
+        m.binding(C, "T1").map(|binding| binding.status.clone()),
+        Some(BindingStatus::Bound),
+        "未确认不能降级 Tk 已有绑定"
+    );
+    assert!(
+        op(&m, "跟进二").failure.is_none() && op(&m, "跟进二").proven_turns.is_empty(),
+        "第二次接手后按自己的证据继续"
+    );
+}
+
+#[test]
+fn d1x_回读没有提交号时不安排重读() {
+    let (mut m, _mock) = gate_setup();
+    send_input_output(&mut m, "跟进", "随机-不重读");
+    // 模拟拿到 X 后的那批发现已经发起：发现启动时清掉重读标记。
+    if let Some(gate) = m
+        .relations
+        .operations
+        .get_mut(&stash_key())
+        .and_then(|operation| operation.send_input_gate.as_mut())
+    {
+        gate.discovery_needed = false;
+    }
+    let verified = std::collections::BTreeMap::from([(
+        C.to_owned(),
+        vec![("T1".to_owned(), "completed".to_owned())],
+    )]);
+    let mut actions = vec![];
+    m.resolve_send_input_gates_from_discovery(R, &verified, &mut actions);
+    assert!(
+        !gate(&m, "跟进").discovery_needed,
+        "完整回读没有 X 时不能重新置重读标记"
+    );
+    assert!(op(&m, "跟进").send_input_gate_open(), "门槛保持到硬上限");
+}
+
+#[test]
+fn d1x_回读未覆盖接收方时下一批再读并精确绑定() {
+    let (mut m, mut mock) = gate_setup();
+    complete(&mut m, &mut mock, C, "T1", "completed");
+    send_input_output(&mut m, "跟进", "T2");
+    // 发现启动会清掉重读标记；本批没覆盖接收方时必须重新置上，不能凭缺失推断。
+    if let Some(gate) = m
+        .relations
+        .operations
+        .get_mut(&stash_key())
+        .and_then(|operation| operation.send_input_gate.as_mut())
+    {
+        gate.discovery_needed = false;
+    }
+    let mut direct_actions = vec![];
+    m.resolve_send_input_gates_from_discovery(
+        R,
+        &std::collections::BTreeMap::new(),
+        &mut direct_actions,
+    );
+    assert!(
+        gate(&m, "跟进").discovery_needed,
+        "回读没读完接收方时必须保留到下一批核实"
+    );
+    // 模拟这一批没有覆盖接收方：成员上下文与上游列表都暂时没有它。
+    let mut child = mock.threads.remove(C).expect("前置：接收方在 mock 中");
+    if let Some(context) = m.relations.contexts.get_mut(R) {
+        context.members.remove(C);
+    }
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    assert_eq!(discovery_count(&actions), 1, "前置：拿到 X 后的第一批回读");
+    let (_, rest) = replies_until_next_discovery(&mut m, &mock, actions);
+    assert!(
+        discovery_count(&rest) > 0 || m.convergences.progress[R].retry_at.is_some(),
+        "本批没读完接收方时必须留到下一批再读"
+    );
+    child["turns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"T2","status":"inProgress"}));
+    mock.threads.insert(C.into(), child);
+    let next = next_batch(&mut m, rest);
+    assert!(discovery_count(&next) > 0, "前置：第二批回读已发起");
+    replies(&mut m, &mock, next);
+    assert!(proven(&m, "跟进", "T2"), "第二批读到 X 后必须精确绑定");
+    assert!(!proven(&m, "跟进", "T1"));
+}
+
+#[test]
+fn d1x_未确认时接收方正文全文仍可回读() {
+    let (mut m, mut mock) = gate_setup();
+    m.convergences.test_read = None;
+    send_input_output(&mut m, "跟进", "随机-全文");
+    expire_gate_unconfirmed(&mut m, "跟进");
+    let actions = complete(&mut m, &mut mock, C, "T1", "completed");
+    let mut all = replies(&mut m, &mock, actions);
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    all.extend(replies(&mut m, &mock, actions));
+    let read = all
+        .iter()
+        .find_map(|action| match action {
+            Action::Request(context)
+                if matches!(
+                    context.operation,
+                    crate::claim::Operation::ChildResultRead { .. }
+                ) =>
+            {
+                Some(context.clone())
+            }
+            _ => None,
+        })
+        .expect("未确认不能挡住 Tk 既有结果的现有读取路径");
+    let long = "接收方这一轮的正文必须完整回读，而不是只剩日志里的二百四十字摘要。".repeat(8);
+    assert!(long.chars().count() > 240, "前置：正文超过日志摘要上限");
+    let actions = apply(
+        &mut m,
+        Event::Reply {
+            context: read,
+            result: Ok(crate::test_support::status_read::items_page(
+                "T1",
+                &[json!({"type":"agentMessage","text":long.clone()})],
+                None,
+            )),
+        },
+    );
+    let request = actions
+        .iter()
+        .find_map(|action| match action {
+            Action::Request(context)
+                if matches!(
+                    context.operation,
+                    crate::claim::Operation::StartReconciliation { .. }
+                ) =>
+            {
+                Some(context)
+            }
+            _ => None,
+        })
+        .expect("完整正文读完后必须进入现有汇总投递");
+    let input = request.params.as_ref().unwrap()["input"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        input.contains(&long),
+        "现有结果读取路径必须带回超过 240 字的完整正文"
+    );
+}
+
 // ─── 6. X 是随机值（并入活动轮） ───
 
 #[test]
-fn d1x_随机x且tk仍在进行时并入tk() {
+fn d1x_随机x且tk仍在进行时到期未确认() {
     let (mut m, mut mock) = gate_setup();
     assert_gate_open_without_x(&m);
     // 没有 X 时，回读说 T1 仍在进行也不定案（旧推断会当场并入 T1）。
@@ -583,10 +808,15 @@ fn d1x_随机x且tk仍在进行时并入tk() {
     let after = next_batch(&mut m, after);
     all.extend(replies(&mut m, &mock, after));
     assert!(
-        proven(&m, "跟进", "T1"),
-        "拿到 X 后的回读没有 X 且 T1 仍在进行：并入 T1"
+        !proven(&m, "跟进", "T1"),
+        "拿到随机 X 后的回读没有 X，不能并入 T1"
     );
-    assert_eq!(op(&m, "跟进").failure, None);
+    all.extend(expire_gate_unconfirmed(&mut m, "跟进"));
+    assert_eq!(
+        m.binding(C, "T1").map(|binding| binding.status.clone()),
+        Some(BindingStatus::Bound),
+        "未确认不能降级 Tk 已有绑定"
+    );
     let actions = complete(&mut m, &mut mock, C, "T1", "completed");
     all.extend(replies(&mut m, &mock, actions));
     all.extend(finish(&mut m, &mut mock));
@@ -596,7 +826,7 @@ fn d1x_随机x且tk仍在进行时并入tk() {
 }
 
 #[test]
-fn d1x_随机x且tk已结束时等窗口过后才并入() {
+fn d1x_随机x且tk已结束时到期未确认() {
     let (mut m, mut mock) = gate_setup();
     complete(&mut m, &mut mock, C, "T1", "completed");
     assert_gate_open_without_x(&m);
@@ -620,13 +850,19 @@ fn d1x_随机x且tk已结束时等窗口过后才并入() {
     m.clock.mono_ms = x_ms + EVIDENCE_TTL_MS + 1;
     m.clock.now_ms += EVIDENCE_TTL_MS + 1;
     let after = next_batch(&mut m, rest);
-    assert!(discovery_count(&after) > 0, "前置：等待窗口过后还有新回读");
-    replies(&mut m, &mock, after);
+    if discovery_count(&after) > 0 {
+        replies(&mut m, &mock, after);
+    }
     assert!(
-        proven(&m, "跟进", "T1"),
-        "拿到 X 超过等待窗口后的回读仍没有 X：并入 T1"
+        !proven(&m, "跟进", "T1"),
+        "等待窗口不是归属证据，回读仍没有 X 时不能并入 T1"
     );
-    assert_eq!(op(&m, "跟进").failure, None);
+    expire_gate_unconfirmed(&mut m, "跟进");
+    assert_eq!(
+        m.binding(C, "T1").map(|binding| binding.status.clone()),
+        Some(BindingStatus::Bound),
+        "未确认不能降级 Tk 已有绑定"
+    );
 }
 
 #[test]
@@ -685,9 +921,7 @@ fn d1x_错误文本输出不定案到硬上限按未证明释放() {
         Some(due),
         "门槛硬上限必须排进扫描点"
     );
-    advance_sweep(&mut m, crate::relations::GATE_MAX_MS + 1);
-    assert_eq!(op(&m, "跟进").outcome, EvidenceOutcome::Unproven);
-    assert_eq!(op(&m, "跟进").failure.as_deref(), Some("证据过期"));
+    expire_gate_unconfirmed(&mut m, "跟进");
     assert!(op(&m, "跟进").proven_turns.is_empty());
     assert!(
         m.relations.aux.spawn_waits.get(C) != Some(&key),
