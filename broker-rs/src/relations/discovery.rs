@@ -47,7 +47,7 @@ pub struct DiscoveryWork {
     pub read_edges: BTreeMap<String, RelationEdge>,
     pub turn_reads: BTreeMap<String, ChildTurnRead>,
     /// 本批已完成元数据、goal 与全部轮次页且判定有效的成员线程及其轮号状态。
-    pub verified_threads: BTreeMap<String, BTreeMap<String, String>>,
+    pub verified_threads: BTreeMap<String, Vec<(String, String)>>,
     pub sources: BTreeMap<&'static str, SourceState>,
     pub reasons: BTreeSet<String>,
 }
@@ -1057,8 +1057,8 @@ impl Machine {
                         let work = self.relations.aux.work.get_mut(&op_id).unwrap();
                         let turns = work.verified_threads.entry(thread.into()).or_default();
                         for (turn, status) in &read.turns {
-                            if !turn.is_empty() && !status.is_empty() {
-                                turns.insert(turn.clone(), status.clone());
+                            if !turn.is_empty() {
+                                turns.push((turn.clone(), status.clone()));
                             }
                         }
                     }
@@ -1334,7 +1334,42 @@ impl Machine {
                     && o.conn_epoch == self.relations.conn_epoch
             });
         if status != Some("notLoaded") || verified_closed {
-            for (id, status) in &read.turns {
+            // 回读按时间排序：排在门槛 Tk 前面的轮都是登记前的旧轮，
+            // 先并入基线，避免完整历史里更早结束的轮被当成这次跟进的新轮。
+            if let Some(key) = self.relations.aux.spawn_waits.get(thread).cloned() {
+                let gate_turn = self
+                    .relations
+                    .operations
+                    .get(&key)
+                    .and_then(|op| op.send_input_gate.as_ref())
+                    .filter(|gate| gate.receiver == thread && !gate.resolved)
+                    .map(|gate| gate.turn.clone());
+                if let Some(gate_turn) = gate_turn {
+                    if let Some(pos) = read.turns.iter().position(|(id, _)| id == &gate_turn) {
+                        for (id, _) in &read.turns[..pos] {
+                            if !id.is_empty() {
+                                self.convergences
+                                    .reuse_candidates
+                                    .entry((key.clone(), thread.into()))
+                                    .or_default()
+                                    .insert(id.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            // 比本地保留窗口里最早的轮还早、且已结束的回读轮只更新活动观察，
+            // 不再进入本地轮表；否则长历史每次从头重放都会把新轮挤掉并误触发配对。
+            let first_retained = self
+                .relations
+                .aux
+                .observed
+                .get(thread)
+                .and_then(|observed| observed.front().map(|first| first.turn.clone()));
+            let retained_pos = first_retained
+                .as_ref()
+                .and_then(|first| read.turns.iter().position(|(id, _)| id == first));
+            for (index, (id, status)) in read.turns.iter().enumerate() {
                 if id.is_empty() || status.is_empty() {
                     continue;
                 }
@@ -1343,6 +1378,9 @@ impl Machine {
                     status.as_str(),
                     "completed" | "failed" | "interrupted" | "errored"
                 );
+                if ended && retained_pos.is_some_and(|pos| index < pos) {
+                    continue;
+                }
                 self.observe_turn(thread, id, true, ended, actions);
             }
             valid = true;

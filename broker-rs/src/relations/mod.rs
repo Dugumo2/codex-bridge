@@ -32,6 +32,8 @@ pub use types::*;
 
 /// 派生证据有效期：首次观察起最多 30 秒，父轮结束、撤权、连接换代时提前失效。
 pub const EVIDENCE_TTL_MS: u64 = 30_000;
+/// sendInput 跟进门槛从登记起算的独立硬上限：宁可缺记录，也不能无限占住操作表。
+pub const GATE_MAX_MS: u64 = 5 * 60 * 1_000;
 /// 回查队列：总期限、并发、全局与每线程上限、总载荷、重试次数与首次退避。
 pub const LOOKUP_DEADLINE_MS: u64 = 30_000;
 pub const LOOKUP_CONCURRENCY: usize = 8;
@@ -730,6 +732,9 @@ impl Machine {
         for op in self.relations.operations.values() {
             if self.evidence_expirable(op) {
                 consider(op.expires_at_ms);
+            }
+            if let Some(gate) = op.send_input_gate.as_ref().filter(|gate| !gate.resolved) {
+                consider(gate.registered_ms.saturating_add(GATE_MAX_MS));
             }
         }
         for g in &self.relations.aux.guardians {
