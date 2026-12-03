@@ -200,9 +200,12 @@ export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): Comman
       const cancel = () => item.abort();
       controller.signal.addEventListener("abort", cancel, { once: true });
       const timeoutMs = Math.max(1, Math.min(cap, remaining));
-      const timer = setTimeout(cancel, timeoutMs);
+      // 单项期限等于剩余总预算时，期限计时器触发即总预算用尽；计时器可能早于时钟到点触发，不能再比较 now()。
+      const byBudget = remaining <= cap;
+      let expired = false;
+      const timer = setTimeout(() => { expired = true; cancel(); }, timeoutMs);
       try {
-        const result = await bounded(work({ timeoutMs, signal: item.signal }), timeoutMs, item.signal);
+        const result = await bounded(work({ timeoutMs, signal: item.signal }), null, item.signal);
         checks.push({ ...result, name } as DoctorCheck);
       } catch (error) {
         if (controller.signal.aborted) throw new CxbError("INTERRUPTED", "诊断已取消");
@@ -210,7 +213,7 @@ export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): Comman
       } finally {
         clearTimeout(timer); item.abort(); controller.signal.removeEventListener("abort", cancel);
       }
-      if (deps.now() >= deadline) markBudget();
+      if (deps.now() >= deadline || (expired && byBudget)) markBudget();
     };
     const unchecked = () => ({ status: "warn" as const, detail: "未检查（broker 未运行或不可用）" });
     const request = async <T>(method: string, params: unknown, limit: DiagnosticLimit): Promise<T> => {
