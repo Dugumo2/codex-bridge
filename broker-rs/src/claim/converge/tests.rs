@@ -11,6 +11,7 @@ const T: &str = "父轮";
 const R: &str = "run-convergence";
 
 mod causal_pairing;
+mod goal_blocked;
 mod lineage;
 mod pe_agent_path;
 mod pe_files;
