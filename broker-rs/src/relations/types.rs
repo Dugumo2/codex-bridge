@@ -187,6 +187,9 @@ pub struct FollowupGate {
     /// 父线程 raw 里 `send_input` 工具输出的 `submission_id`。上游开新轮时它等于新轮轮号，
     /// 并入活动轮时是不会成为任何轮号的随机值；门槛只按它精确定案，不再按「出现新轮」推断。
     pub submission: Option<String>,
+    /// 拿到 submission_id 的单调时刻。上游新轮的 TurnStarted 由另起的任务发出，拿到 X 后
+    /// 立刻回读可能还看不到新轮；Tk 已结束且没有 X 时，只有超过这之后的等待窗口才判并入。
+    pub submission_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
