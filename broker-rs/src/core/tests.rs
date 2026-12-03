@@ -107,7 +107,11 @@ async fn mi_共享rpc真实超时释放换代后迟到核实持久化原运行()
     let newer = h.core.machine.claims["线程"].clone();
     assert!(h.core.machine.runs.runs.contains_key(&run));
     h.app_input
-        .send(proto::response_ok(original["id"].clone(), json!({"turn":{"id":"旧轮"}})).to_string())
+        .send(
+            proto::response_ok(original["id"].clone(), json!({"turn":{"id":"旧轮"}}))
+                .to_string()
+                .into(),
+        )
         .unwrap();
     h.pump_until(|message| matches!(message, CoreMsg::App(AppEvent::LateReply { .. })))
         .await;
@@ -535,7 +539,7 @@ async fn 共享连接断开不等待而私有关闭直接收集() {
 struct Harness {
     core: Core,
     inbox: mpsc::UnboundedReceiver<CoreMsg>,
-    app_input: mpsc::UnboundedSender<String>,
+    app_input: mpsc::UnboundedSender<rpc::Inbound>,
     app_output: mpsc::UnboundedReceiver<String>,
     client_output: mpsc::UnboundedReceiver<WriterCmd>,
 }
@@ -565,7 +569,7 @@ impl Harness {
     fn new(shared: bool) -> Self {
         let (app_input, inbound) = mpsc::unbounded_channel();
         let (writer, app_output) = mpsc::unbounded_channel();
-        let (inner, mut events) = rpc::new_client(inbound, writer, || async {}, Some(5000));
+        let (inner, mut events) = rpc::new_client_inbound(inbound, writer, || async {}, Some(5000));
         let (mailbox, inbox) = mpsc::unbounded_channel();
         let event_mailbox = mailbox.clone();
         tokio::spawn(async move {
@@ -665,21 +669,21 @@ impl Harness {
             Ok(value) => proto::response_ok(request["id"].clone(), value),
             Err(error) => proto::response_err(request["id"].clone(), error),
         };
-        self.app_input.send(message.to_string()).unwrap();
+        self.app_input.send(message.to_string().into()).unwrap();
         self.pump_until(|message| matches!(message, CoreMsg::App(AppEvent::Reply { .. })))
             .await;
     }
 
     async fn notification(&mut self, method: &str, params: Value) {
         self.app_input
-            .send(proto::notification(method, Some(params)).to_string())
+            .send(proto::notification(method, Some(params)).to_string().into())
             .unwrap();
         self.pump_until(|message| matches!(message, CoreMsg::App(AppEvent::Notification { method: got, .. }) if got == method)).await;
     }
 
     async fn server_request(&mut self, id: Value, method: &str, params: Value) {
         self.app_input
-            .send(proto::request(id, method, Some(params)).to_string())
+            .send(proto::request(id, method, Some(params)).to_string().into())
             .unwrap();
         self.pump_until(|message| matches!(message, CoreMsg::App(AppEvent::ServerRequest { .. })))
             .await;
@@ -1202,6 +1206,8 @@ async fn 核心旧认领中断回包不会释放新认领() {
         resume_retried: false,
         stream_id: None,
         review_id: None,
+        oversize: None,
+        sent_conn_epoch: None,
         client: None,
         token: Some(token),
         operation: Operation::Forward,
@@ -1256,7 +1262,8 @@ async fn 核心按服务器写出顺序处理先宣布再失败的启动() {
                     "turn/started",
                     Some(json!({"threadId": "线程", "turn": {"id": "本轮"}})),
                 )
-                .to_string(),
+                .to_string()
+                .into(),
             )
             .unwrap();
         harness
@@ -1266,7 +1273,8 @@ async fn 核心按服务器写出顺序处理先宣布再失败的启动() {
                     start["id"].clone(),
                     proto::error_object(-32000, "启动失败", None),
                 )
-                .to_string(),
+                .to_string()
+                .into(),
             )
             .unwrap();
         harness
@@ -1589,7 +1597,11 @@ async fn 核心启动超时对账与迟到回包真实经过有序通道() {
     assert_eq!(unsubscribe["method"], "thread/unsubscribe");
     h.answer(&unsubscribe, Ok(json!({}))).await;
     h.app_input
-        .send(proto::response_ok(start["id"].clone(), json!({"turn":{"id":"迟到轮"}})).to_string())
+        .send(
+            proto::response_ok(start["id"].clone(), json!({"turn":{"id":"迟到轮"}}))
+                .to_string()
+                .into(),
+        )
         .unwrap();
     loop {
         let msg = h.inbox.recv().await.unwrap();
@@ -1897,7 +1909,8 @@ async fn 核心普通审查超时迟到不提前结算另一审查且早到子�
                 forwarded["id"].clone(),
                 proto::error_object(-32000, "审查失败", None),
             )
-            .to_string(),
+            .to_string()
+            .into(),
         )
         .unwrap();
     h.pump_until(
@@ -2001,7 +2014,7 @@ async fn 核心业务登记忘记或过期后真实回包仍恢复熔断且不�
             } else {
                 proto::response_ok(old["id"].clone(), json!({}))
             };
-            h.app_input.send(message.to_string()).unwrap();
+            h.app_input.send(message.to_string().into()).unwrap();
             h.pump_until(|msg| matches!(msg, CoreMsg::App(AppEvent::Responsive)))
                 .await;
             assert!(!h.core.machine.app_server_unresponsive);
@@ -2242,6 +2255,8 @@ fn result_context() -> RequestContext {
         resume_retried: false,
         stream_id: None,
         review_id: None,
+        oversize: None,
+        sent_conn_epoch: None,
         client: None,
         token: Some(ClaimToken {
             thread_id: "线程".into(),
@@ -2709,4 +2724,246 @@ async fn empty_background(h: &mut Harness) {
         };
         h.answer(&query, Ok(result)).await;
     }
+}
+
+// ── 超大消息标记的分发与错误回报 ──
+
+fn 超大标记(
+    kind: crate::appserver::envelope::EnvelopeKind,
+    id: Option<Value>,
+    method: Option<&str>,
+    thread_id: Option<&str>,
+) -> rpc::Inbound {
+    rpc::Inbound::Oversize(crate::appserver::envelope::OversizeEnvelope {
+        kind,
+        id,
+        method: method.map(str::to_owned),
+        thread_id: thread_id.map(str::to_owned),
+        bytes: 12_000_000,
+        limit: 10 * 1024 * 1024,
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn 超大结果回包答复结构化错误并计入有回话入口() {
+    // 客户端可见部分：非 fork 方法与挂源的 thread/fork。
+    let mut h = Harness::new(false);
+    // 计入有回话：先置失联标记，超限回包到达后它应被清除。
+    h.core.machine.app_server_unresponsive = true;
+    h.client(1, "command/exec", json!({"command": "ls"}));
+    let sent = h.outgoing().await;
+    h.app_input
+        .send(超大标记(
+            crate::appserver::envelope::EnvelopeKind::Result,
+            Some(sent["id"].clone()),
+            None,
+            None,
+        ))
+        .unwrap();
+    h.pump_until(|m| matches!(m, CoreMsg::App(AppEvent::Reply { .. })))
+        .await;
+    assert!(!h.core.machine.app_server_unresponsive);
+    let reply = h.incoming_client().await;
+    let data = &reply["error"]["data"];
+    assert_eq!(reply["error"]["code"].as_i64(), Some(-32000));
+    assert_eq!(data["reason"].as_str(), Some("upstreamMessageTooLarge"));
+    assert_eq!(data["upstreamReply"].as_str(), Some("result"));
+    assert_eq!(data["bytes"].as_u64(), Some(12_000_000));
+    assert_eq!(data["limit"].as_u64(), Some(10 * 1024 * 1024));
+    assert!(data.get("effect").is_none());
+    assert!(data.get("upstreamCode").is_none());
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(!message.contains("成功"));
+
+    h.client(
+        2,
+        "thread/fork",
+        json!({"threadId": "线程", "attachToSource": true}),
+    );
+    let sent = h.outgoing().await;
+    h.app_input
+        .send(超大标记(
+            crate::appserver::envelope::EnvelopeKind::Result,
+            Some(sent["id"].clone()),
+            None,
+            None,
+        ))
+        .unwrap();
+    h.pump_until(|m| matches!(m, CoreMsg::App(AppEvent::Reply { .. })))
+        .await;
+    let reply = h.incoming_client().await;
+    let data = &reply["error"]["data"];
+    assert_eq!(data["effect"].as_str(), Some("threadCreated"));
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(message.contains("新线程已创建，重试会再建一个"));
+    assert!(message.contains("用 `thread/list` 加 `attachedToThreadId`（填源线程号）找到它"));
+
+    // 不挂源的 thread/fork：effect 仍在，话术换成不带 attachedToThreadId 的版本。
+    h.client(3, "thread/fork", json!({"threadId": "线程"}));
+    let sent = h.outgoing().await;
+    h.app_input
+        .send(超大标记(
+            crate::appserver::envelope::EnvelopeKind::Result,
+            Some(sent["id"].clone()),
+            None,
+            None,
+        ))
+        .unwrap();
+    h.pump_until(|m| matches!(m, CoreMsg::App(AppEvent::Reply { .. })))
+        .await;
+    let reply = h.incoming_client().await;
+    let data = &reply["error"]["data"];
+    assert_eq!(data["effect"].as_str(), Some("threadCreated"));
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(message.contains("用 `thread/list` 找到它"));
+    assert!(!message.contains("attachedToThreadId"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn 超大错误回包带上游原码且无effect() {
+    // thread/fork 的错误回包超限不带 effect；类型身份进入状态机并记全局缺口。
+    let mut h = Harness::new(false);
+    登记在途读取(&mut h);
+    h.client(
+        1,
+        "thread/fork",
+        json!({"threadId": "线程", "attachToSource": true}),
+    );
+    let sent = h.outgoing().await;
+    h.app_input
+        .send(超大标记(
+            crate::appserver::envelope::EnvelopeKind::Error { code: -32002 },
+            Some(sent["id"].clone()),
+            None,
+            None,
+        ))
+        .unwrap();
+    h.pump_until(|m| matches!(m, CoreMsg::App(AppEvent::Reply { .. })))
+        .await;
+    let reply = h.incoming_client().await;
+    let data = &reply["error"]["data"];
+    assert_eq!(data["upstreamReply"].as_str(), Some("error"));
+    assert_eq!(data["upstreamCode"].as_i64(), Some(-32002));
+    assert!(data.get("effect").is_none());
+    assert_eq!(
+        h.core.machine.relations.aux.rollout.rollout_reads[&1].state,
+        ReadTicketState::Retired,
+        "超大错误回包的类型身份应进入状态机"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn 超大服务端请求回小错误且按线程记缺口() {
+    // 服务端请求不进状态机、上游收到小错误；缺口记所属线程。
+    let mut h = Harness::new(false);
+    登记在途读取(&mut h);
+    h.app_input
+        .send(超大标记(
+            crate::appserver::envelope::EnvelopeKind::ServerRequest,
+            Some(json!("srv-1")),
+            Some("item/tool/call"),
+            Some("线程"),
+        ))
+        .unwrap();
+    // 上游收到一条针对它自己编号的错误回复（出站方向）。
+    let reply = tokio::time::timeout(Duration::from_secs(5), h.app_output.recv())
+        .await
+        .expect("等待上游错误回复超时")
+        .expect("出站通道已关闭");
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(reply["id"].as_str(), Some("srv-1"));
+    assert_eq!(reply["error"]["code"].as_i64(), Some(-32000));
+    // 缺口事件入箱并进状态机：该线程的在途读取退役。
+    h.pump_until(|m| matches!(m, CoreMsg::App(AppEvent::ObservationGap { .. })))
+        .await;
+    assert_eq!(
+        h.core.machine.relations.aux.rollout.rollout_reads[&1].state,
+        ReadTicketState::Retired
+    );
+    h.core.app.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn 迟到的生命周期超限结果按上游完成且不二次答复() {
+    fn drive_lifecycle(h: &mut Harness) {
+        let mut actions = Vec::new();
+        h.core.machine.lifecycle_drive(&mut actions);
+        h.core.execute(actions);
+    }
+
+    let mut h = Harness::new(false);
+    // 发现接缝不是本用例对象：按发现完成后的状态放行这一次生命周期请求。
+    h.core.machine.trees.aux.lifecycle_cleared = Some((1, proto::request_id_key(&json!(1))));
+    h.client(1, "thread/archive", json!({"threadId": "P"}));
+    h.core.machine.lifecycle_test_finish_scan("P");
+    drive_lifecycle(&mut h);
+    h.core.machine.lifecycle_test_finish_write();
+    drive_lifecycle(&mut h);
+    let sent = h.outgoing().await;
+    assert_eq!(sent["method"], "thread/archive");
+    tokio::time::advance(Duration::from_secs(6)).await;
+    h.pump_until(|m| matches!(m, CoreMsg::App(AppEvent::TimedOut { .. })))
+        .await;
+    let first = h.incoming_client().await;
+    assert!(first.get("error").is_some());
+    h.app_input
+        .send(超大标记(
+            crate::appserver::envelope::EnvelopeKind::Result,
+            Some(sent["id"].clone()),
+            None,
+            Some("P"),
+        ))
+        .unwrap();
+    h.pump_until(|m| matches!(m, CoreMsg::App(AppEvent::LateReply { .. })))
+        .await;
+    assert_eq!(
+        h.core.machine.lifecycle_projection("P").unwrap()["phase"],
+        "upstreamDone"
+    );
+    assert!(!h.core.machine.lifecycle_test_has_error("P"));
+    assert!(h.client_output.try_recv().is_err());
+    h.core.app.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn 迟到的超大回包报存活且不二次答复() {
+    // 本地超时答复之后到达的超限结果包——AppResponsive 放行新变体，
+    // 客户端没有第二次答复。turn/start 超时把条目登记进 late_app，
+    // 迟到过滤放行时它被消费掉（不放行则残留）。
+    tokio::time::resume();
+    let temp = crate::store::tests::Temp::new();
+    let (store, loaded) = crate::store::open(temp.config()).await.unwrap();
+    tokio::time::pause();
+    let mut h = Harness::new(true);
+    h.core = h.core.with_store(Some(store.clone()), loaded);
+    h.core.restore();
+    h.core.machine.record("线程").subscribed = true;
+    h.client(1, "turn/start", json!({"threadId": "线程"}));
+    let sent = h.outgoing().await;
+    tokio::time::advance(Duration::from_secs(6)).await;
+    h.pump_until(|m| matches!(m, CoreMsg::App(AppEvent::TimedOut { .. })))
+        .await;
+    let first = h.incoming_client().await;
+    assert!(first.get("error").is_some());
+    assert!(!h.core.late_app.is_empty());
+    h.app_input
+        .send(超大标记(
+            crate::appserver::envelope::EnvelopeKind::Result,
+            Some(sent["id"].clone()),
+            None,
+            Some("线程"),
+        ))
+        .unwrap();
+    // 迟到过滤放行新变体：LateReply 事件确实进入状态机并消费掉迟到登记。
+    h.pump_until(|m| matches!(m, CoreMsg::App(AppEvent::LateReply { .. })))
+        .await;
+    assert!(h.core.late_app.is_empty());
+    // 客户端没有收到第二次答复。
+    assert!(h.client_output.try_recv().is_err());
+    h.core.app.close().await;
+    // 存储线程用真实时钟，排空后释放句柄，临时目录才能删除。
+    tokio::time::resume();
+    store.drain(Duration::from_secs(5)).await;
+    drop(h);
+    drop(store);
 }

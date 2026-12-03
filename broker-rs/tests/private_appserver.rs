@@ -327,18 +327,63 @@ async fn 握手超时先回收且不重试() {
 }
 
 #[tokio::test]
-async fn stdout_未换行超过十兆关闭并回收() {
+async fn stdout_超大行出标记不关闭连接() {
     let fixture = Fixture::new();
     let mut connection = connect_private(fixture.options("normal", None))
         .await
         .unwrap();
     event(&mut connection).await;
     event(&mut connection).await;
-    let pending = connection.handle.request("overflow", None);
+    let pending = connection.handle.request("overflow-line", None);
+    // 超大行只交付信封标记（记观察缺口），连接不断开。
+    let gap = event(&mut connection).await;
     assert!(
-        matches!(closed_after_exit(&mut connection).await, AppEvent::Closed { reason } if reason.contains("10 MiB"))
+        matches!(gap, AppEvent::ObservationGap { .. }),
+        "超大行应先交付观察缺口，实际：{gap:?}"
     );
-    assert!(matches!(pending.await.unwrap(), Err(AppError::Closed(_))));
+    // 超大行不带合法信封，请求按本地超时结算。
+    assert!(matches!(
+        pending.await.unwrap(),
+        Err(AppError::Timeout { .. })
+    ));
+    // 连接仍然活着的证明：普通请求照常收发回包。
+    let reply = connection
+        .handle
+        .request("echo", Some(json!({"ping":"仍活着"})))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, json!({"ping":"仍活着"}));
+    let exit = connection.handle.request("exit", None);
+    assert!(matches!(
+        closed_after_exit(&mut connection).await,
+        AppEvent::Closed { .. }
+    ));
+    assert!(matches!(exit.await.unwrap(), Err(AppError::Closed(_))));
+    close(&connection).await;
+    assert_gone(fixture.attempts()[0]).await;
+}
+
+#[tokio::test]
+async fn stdout_超限不换行后进程退出_不出标记_收到_closed_子进程被回收() {
+    let fixture = Fixture::new();
+    let mut connection = connect_private(fixture.options("normal", None))
+        .await
+        .unwrap();
+    event(&mut connection).await;
+    event(&mut connection).await;
+    let overflow = connection.handle.request("overflow", None);
+    let exit = connection.handle.request("exit", None);
+    // 超限不换行的行永不终结、不产出标记；进程退出使流收尾，直接收到 Closed。
+    assert!(
+        matches!(
+            closed_after_exit(&mut connection).await,
+            AppEvent::Closed { .. }
+        ),
+        "不出标记，收到 Closed"
+    );
+    assert!(matches!(overflow.await.unwrap(), Err(AppError::Closed(_))));
+    assert!(matches!(exit.await.unwrap(), Err(AppError::Closed(_))));
     close(&connection).await;
     assert_gone(fixture.attempts()[0]).await;
 }

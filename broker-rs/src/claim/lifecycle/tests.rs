@@ -184,15 +184,23 @@ fn sent(m: &mut Machine) {
         .any(|a| matches!(a,Action::Request(r) if r.method=="thread/archive")));
 }
 fn upstream(m: &mut Machine, attempt: u64, result: Result<Value, Value>) -> Vec<Action> {
+    upstream_typed(m, attempt, result, None)
+}
+fn upstream_typed(
+    m: &mut Machine,
+    attempt: u64,
+    result: Result<Value, Value>,
+    oversize: Option<crate::proto::UpstreamReply>,
+) -> Vec<Action> {
     let id = m.lifecycle.operations["P"].record.operation_id.clone();
     let mut a = vec![];
-    m.lifecycle_reply("P", &id, attempt, result, true, &mut a);
+    m.lifecycle_reply("P", &id, attempt, result, oversize, true, &mut a);
     m.lifecycle_drive(&mut a);
     a
 }
 fn timeout(m: &mut Machine, attempt: u64) {
     let id = m.lifecycle.operations["P"].record.operation_id.clone();
-    m.lifecycle_reply("P", &id, attempt, Err(json!({})), false, &mut vec![]);
+    m.lifecycle_reply("P", &id, attempt, Err(json!({})), None, false, &mut vec![]);
 }
 fn retry(m: &mut Machine) {
     m.lifecycle_request(
@@ -218,6 +226,301 @@ fn header(id: &str, parent: &str, child: Option<&str>, state: RunState) -> RunHe
 fn reason(a: &[Action], reason: &str) -> bool {
     a.iter()
         .any(|a| matches!(a,Action::Send{message,..} if message["error"]["data"]["reason"]==reason))
+}
+
+fn oversize_lifecycle(reply: crate::proto::UpstreamReply) -> Value {
+    crate::proto::oversize_reply_error(reply, None, 9000, 8000, "thread/archive", false)
+}
+
+#[test]
+fn 按时超限结果按上游完成且答复结构化错误() {
+    let mut m = Machine::default();
+    let mut a = vec![];
+    m.lifecycle_request(request("thread/archive", 1), Kind::Archive, false, &mut a);
+    m.lifecycle_drive(&mut a);
+    scan(&mut m, vec![]);
+    write(&mut m);
+    let a = upstream_typed(
+        &mut m,
+        1,
+        Err(oversize_lifecycle(crate::proto::UpstreamReply::Result)),
+        Some(crate::proto::UpstreamReply::Result),
+    );
+    assert_eq!(
+        m.lifecycle_projection("P").unwrap()["phase"],
+        "upstreamDone"
+    );
+    assert!(!m.lifecycle.operations["P"].already_done);
+    assert!(!reason(&a, "upstreamRejected"));
+    write(&mut m);
+    m.threads_written(m.runs.index.version, None);
+    let a = tick(&mut m);
+    assert!(a.iter().any(|a| matches!(
+        a,
+        Action::Send { message, .. }
+            if message["error"]["data"]["reason"] == "upstreamMessageTooLarge"
+                && message["error"]["data"]["upstreamReply"] == "result"
+    )));
+}
+
+#[test]
+fn 迟到超限结果仍按上游完成且不二次答复() {
+    let mut m = Machine::default();
+    sent(&mut m);
+    timeout(&mut m, 1);
+    let a = upstream_typed(
+        &mut m,
+        1,
+        Err(oversize_lifecycle(crate::proto::UpstreamReply::Result)),
+        Some(crate::proto::UpstreamReply::Result),
+    );
+    assert_eq!(
+        m.lifecycle_projection("P").unwrap()["phase"],
+        "upstreamDone"
+    );
+    assert!(!reason(&a, "upstreamRejected"));
+    assert!(
+        !a.iter().any(|a| matches!(a, Action::Send { .. })),
+        "本地超时已经答复过客户端，迟到回包不能二次答复"
+    );
+}
+
+#[test]
+fn 超限错误回包按结果未知而非上游拒绝() {
+    let mut m = Machine::default();
+    sent(&mut m);
+    let a = upstream_typed(
+        &mut m,
+        1,
+        Err(oversize_lifecycle(crate::proto::UpstreamReply::Error)),
+        Some(crate::proto::UpstreamReply::Error),
+    );
+    assert!(reason(&a, "outcomeUnknown"));
+    assert!(!reason(&a, "upstreamRejected"));
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::OutcomeUnknown);
+}
+
+#[test]
+fn 超限错误结果未确定后续普通拒绝不判上游拒绝() {
+    let mut m = Machine::default();
+    sent(&mut m);
+    let a = upstream_typed(
+        &mut m,
+        1,
+        Err(oversize_lifecycle(crate::proto::UpstreamReply::Error)),
+        Some(crate::proto::UpstreamReply::Error),
+    );
+    assert!(reason(&a, "outcomeUnknown"));
+    assert!(m.lifecycle.operations["P"].record.attempts[0].finished);
+    assert!(!m.lifecycle.operations["P"].record.attempts[0].decided());
+    retry(&mut m);
+    let a = upstream(&mut m, 2, Err(json!({"code":-32601,"message":"拒绝"})));
+    assert_ne!(m.lifecycle.operations["P"].phase, Phase::Revoking);
+    assert!(!reason(&a, "upstreamRejected"));
+    assert!(!matches!(
+        m.lifecycle.operations["P"].write,
+        Some(WritePurpose::Revoke)
+    ));
+}
+
+#[test]
+fn 共享连接超限错误后重试成功仍排空并解除门禁() {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    let a = upstream_typed(
+        &mut m,
+        1,
+        Err(oversize_lifecycle(crate::proto::UpstreamReply::Error)),
+        Some(crate::proto::UpstreamReply::Error),
+    );
+    assert!(reason(&a, "outcomeUnknown"));
+    write(&mut m);
+    retry(&mut m);
+    upstream(&mut m, 2, Ok(json!({})));
+    write(&mut m);
+    m.threads_written(m.runs.index.version, None);
+    let a = tick(&mut m);
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::Draining);
+    assert_eq!(
+        a.iter()
+            .filter(|a| matches!(a, Action::Send { message, .. } if message["result"]["archived"] == true))
+            .count(),
+        1
+    );
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Drain)
+    );
+    write(&mut m);
+    assert!(m.lifecycle.operations.is_empty());
+    assert!(!m.runs.lifecycle_gates.contains_key("P"));
+}
+
+#[test]
+fn 连续超限错误后重试成功仍排空并解除门禁() {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    for attempt in 1..=2 {
+        let a = upstream_typed(
+            &mut m,
+            attempt,
+            Err(oversize_lifecycle(crate::proto::UpstreamReply::Error)),
+            Some(crate::proto::UpstreamReply::Error),
+        );
+        assert!(reason(&a, "outcomeUnknown"));
+        assert!(!reason(&a, "upstreamRejected"));
+        assert_ne!(m.lifecycle.operations["P"].phase, Phase::Revoking);
+        write(&mut m);
+        retry(&mut m);
+    }
+    upstream(&mut m, 3, Ok(json!({})));
+    write(&mut m);
+    m.threads_written(m.runs.index.version, None);
+    tick(&mut m);
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::Draining);
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Drain)
+    );
+    write(&mut m);
+    assert!(m.lifecycle.operations.is_empty());
+    assert!(!m.runs.lifecycle_gates.contains_key("P"));
+}
+
+#[test]
+fn 超限错误后的重复普通拒绝不改变结果未知状态() {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    let a = upstream_typed(
+        &mut m,
+        1,
+        Err(oversize_lifecycle(crate::proto::UpstreamReply::Error)),
+        Some(crate::proto::UpstreamReply::Error),
+    );
+    assert!(reason(&a, "outcomeUnknown"));
+    let a = upstream(&mut m, 1, Err(json!({"code":-32601,"message":"拒绝"})));
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::OutcomeUnknown);
+    assert!(!reason(&a, "upstreamRejected"));
+    assert!(!a.iter().any(|a| matches!(a, Action::Send { .. })));
+    assert!(!matches!(
+        m.lifecycle.operations["P"].write,
+        Some(WritePurpose::Revoke)
+    ));
+    assert!(!matches!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Revoke)
+    ));
+}
+
+#[test]
+fn 排空中迟到超限错误不补写事实而直接清除记录() {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    timeout(&mut m, 1);
+    retry(&mut m);
+    upstream(&mut m, 2, Ok(json!({})));
+    write(&mut m);
+    m.threads_written(m.runs.index.version, None);
+    tick(&mut m);
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::Draining);
+    assert!(m.lifecycle.writing.is_none());
+    upstream_typed(
+        &mut m,
+        1,
+        Err(oversize_lifecycle(crate::proto::UpstreamReply::Error)),
+        Some(crate::proto::UpstreamReply::Error),
+    );
+    assert_eq!(
+        m.lifecycle.writing.as_ref().map(|w| w.purpose),
+        Some(WritePurpose::Drain)
+    );
+    write(&mut m);
+    assert!(m.lifecycle.operations.is_empty());
+    assert!(!m.runs.lifecycle_gates.contains_key("P"));
+}
+
+fn legacy_record(operation_id: &str, settled: bool) -> Value {
+    json!({
+        "operationId": operation_id,
+        "kind": "archive",
+        "threadId": "P",
+        "shortId": "12345678",
+        "preview": null,
+        "phase": "forwarded",
+        "attempts": [{
+            "attempt": 1,
+            "settled": settled,
+            "serverKind": "shared",
+            "instance": null
+        }],
+        "createdAt": 1,
+        "updatedAt": 1
+    })
+}
+
+#[test]
+fn 旧记录缺少结果确定字段时按线上结束推导且新格式仍写兼容键() {
+    let legacy = json!({
+        "records": {
+            "P": legacy_record("old-settled", true),
+            "Q": {
+                "operationId": "old-open",
+                "kind": "archive",
+                "threadId": "Q",
+                "shortId": "12345678",
+                "preview": null,
+                "phase": "forwarded",
+                "attempts": [{
+                    "attempt": 1,
+                    "settled": false,
+                    "serverKind": "shared",
+                    "instance": null
+                }],
+                "createdAt": 1,
+                "updatedAt": 1
+            }
+        }
+    });
+    let mut file: File = serde_json::from_value(legacy).unwrap();
+    assert!(file.records["P"].attempts[0].finished);
+    assert!(file.records["P"].attempts[0].decided());
+    assert!(!file.records["Q"].attempts[0].finished);
+    assert!(!file.records["Q"].attempts[0].decided());
+
+    file.records.get_mut("Q").unwrap().attempts[0].decided = Some(false);
+    let written = serde_json::to_value(&file).unwrap();
+    let attempt = &written["records"]["Q"]["attempts"][0];
+    assert_eq!(attempt["settled"], json!(false));
+    assert_eq!(attempt["decided"], json!(false));
+    let roundtrip: File = serde_json::from_value(written).unwrap();
+    assert!(!roundtrip.records["Q"].attempts[0].decided());
+
+    let mut m = Machine::new(true);
+    m.lifecycle_restore(Ok(file));
+    assert!(m.lifecycle.operations["P"].record.attempts[0].decided());
+    assert!(!m.lifecycle.operations["Q"].record.attempts[0].decided());
+    retry(&mut m);
+    upstream(&mut m, 2, Err(json!({"code":-32601,"message":"拒绝"})));
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::Revoking);
+}
+
+#[test]
+fn 私有实例退出视为结果确定后普通拒绝可判上游拒绝() {
+    let mut m = Machine::new(false);
+    let instance = disk::Instance {
+        pid: 42,
+        created_at: 12,
+    };
+    m.lifecycle.instance = Some(instance.clone());
+    sent(&mut m);
+    timeout(&mut m, 1);
+    m.lifecycle_instance_exited(&instance);
+    let attempt = &m.lifecycle.operations["P"].record.attempts[0];
+    assert!(attempt.finished);
+    assert!(attempt.decided());
+    retry(&mut m);
+    upstream(&mut m, 2, Err(json!({"code":-32601,"message":"拒绝"})));
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::Revoking);
 }
 
 #[test]
@@ -302,6 +605,7 @@ fn 传输失败先到后实例退出事件推进排空并解除门禁() {
         &id,
         1,
         Err(json!({"code":-32000,"message":"断开"})),
+        None,
         false,
         &mut vec![],
     );
@@ -330,8 +634,8 @@ fn 旧实例退出事件不结算新实例上的尝试() {
     retry(&mut m);
     let (m, _) = step(m, Event::PrivateInstanceExited { instance: old });
     let attempts = &m.lifecycle.operations["P"].record.attempts;
-    assert!(attempts[0].settled);
-    assert!(!attempts[1].settled);
+    assert!(attempts[0].finished);
+    assert!(!attempts[1].finished);
     assert!(m.lifecycle_error("P").is_some());
 }
 
@@ -352,6 +656,7 @@ fn 重复实例退出事件不重复回包() {
         &id,
         1,
         Err(json!({"code":-32000,"message":"断开"})),
+        None,
         false,
         &mut vec![],
     );
@@ -565,7 +870,7 @@ fn 重试扫描失败和新票据失败均保留旧请求与目标门禁() {
         assert!(reason(&a, "storageError"));
         let op = &m.lifecycle.operations["P"];
         assert_eq!(op.phase, Phase::OutcomeUnknown);
-        assert!(!op.record.attempts[0].settled);
+        assert!(!op.record.attempts[0].finished);
         assert!(m.lifecycle_error("P").is_some());
     }
 }
@@ -702,7 +1007,7 @@ fn 删除通知不推进当前阶段也不结算尝试() {
     scan(&mut m, vec![]);
     write(&mut m);
     m.lifecycle_observe("P", true, &mut vec![]);
-    assert!(!m.lifecycle.operations["P"].record.attempts[0].settled);
+    assert!(!m.lifecycle.operations["P"].record.attempts[0].finished);
     upstream(&mut m, 1, Err(json!({"code":-32601,"message":"错误"})));
     assert_eq!(
         m.lifecycle.operations["P"].record.phase,
@@ -1000,7 +1305,12 @@ fn 重试发现新阻塞或发送前新活动都保留旧尝试() {
         }
         assert!(reason(&a, "threadBusy"));
         assert_eq!(m.lifecycle.operations["P"].phase, Phase::OutcomeUnknown);
-        assert!(!m.lifecycle.operations["P"].record.attempts[0].settled);
+        assert!(!m.lifecycle.operations["P"].record.attempts[0].finished);
+        if late {
+            let attempt = &m.lifecycle.operations["P"].record.attempts[1];
+            assert!(attempt.finished);
+            assert!(attempt.decided());
+        }
         assert!(m.lifecycle_error("P").is_some());
         assert!(m.lifecycle_error("C").is_none());
     }
@@ -1137,8 +1447,10 @@ fn 结果未知只保留父门禁重试重新封住子线程() {
     assert!(m.lifecycle_error("C").is_none());
     let a = write(&mut m);
     assert!(!a.iter().any(|a| matches!(a, Action::Request(_))));
-    assert!(m.lifecycle.operations["P"].record.attempts[1].settled);
-    assert!(!m.lifecycle.operations["P"].record.attempts[0].settled);
+    assert!(m.lifecycle.operations["P"].record.attempts[1].finished);
+    assert!(m.lifecycle.operations["P"].record.attempts[1].decided());
+    assert!(!m.lifecycle.operations["P"].record.attempts[0].finished);
+    assert!(!m.lifecycle.operations["P"].record.attempts[0].decided());
 }
 #[test]
 fn 发送前复查遇新活动必须撤销意图才放行() {
@@ -1197,14 +1509,14 @@ fn 私有实例只有确切退出身份才能结算旧尝试() {
     m.lifecycle.instance = Some(instance.clone());
     sent(&mut m);
     timeout(&mut m, 1);
-    assert!(!m.lifecycle.operations["P"].record.attempts[0].settled);
+    assert!(!m.lifecycle.operations["P"].record.attempts[0].finished);
     m.lifecycle_instance_exited(&disk::Instance {
         pid: 42,
         created_at: 13,
     });
-    assert!(!m.lifecycle.operations["P"].record.attempts[0].settled);
+    assert!(!m.lifecycle.operations["P"].record.attempts[0].finished);
     m.lifecycle_instance_exited(&instance);
-    assert!(m.lifecycle.operations["P"].record.attempts[0].settled);
+    assert!(m.lifecycle.operations["P"].record.attempts[0].finished);
 }
 #[test]
 fn 本地删除前先保存记录而删除通知不能跳过本地阶段() {
@@ -1460,7 +1772,7 @@ fn 复合删除本地失败不发服务器而成功后各结局并入报告() {
         let saved = &m.lifecycle.writing.as_ref().unwrap().file.records["P"];
         assert_eq!(saved.phase, DiskPhase::Forwarded);
         assert_eq!(saved.attempts.len(), 1);
-        assert!(!saved.attempts[0].settled);
+        assert!(!saved.attempts[0].finished);
         assert!(m.lifecycle.operations["P"].sent.is_empty());
         let a = write(&mut m);
         assert!(a
@@ -1469,7 +1781,7 @@ fn 复合删除本地失败不发服务器而成功后各结局并入报告() {
         let a = if outcome == "unknown" {
             let id = m.lifecycle.operations["P"].record.operation_id.clone();
             let mut a = vec![];
-            m.lifecycle_reply("P", &id, 1, Err(json!({})), false, &mut a);
+            m.lifecycle_reply("P", &id, 1, Err(json!({})), None, false, &mut a);
             a
         } else {
             let result = match outcome {
@@ -1587,7 +1899,9 @@ fn 私有和共享旧转发记录恢复后拒绝是否能放行取决于旧实�
         sent(&mut before);
         let mut file = before.lifecycle.file.clone();
         if private {
-            file.records.get_mut("P").unwrap().attempts[0].settled = true;
+            let attempt = &mut file.records.get_mut("P").unwrap().attempts[0];
+            attempt.finished = true;
+            attempt.decided = Some(true);
         }
         let mut m = Machine::new(!private);
         m.lifecycle_restore(Ok(file));

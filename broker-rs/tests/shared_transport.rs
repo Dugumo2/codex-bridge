@@ -148,7 +148,7 @@ async fn 服务端_close_和突然_eof_均结算在途请求() {
 }
 
 #[tokio::test]
-async fn 超限单帧和分片消息都关闭连接() {
+async fn 超限消息出标记_硬上限才关闭连接() {
     use tokio_tungstenite::tungstenite::protocol::{
         frame::{
             coding::{Data, OpCode},
@@ -156,41 +156,103 @@ async fn 超限单帧和分片消息都关闭连接() {
         },
         WebSocketConfig,
     };
-    for fragmented in [false, true] {
-        let (client_stream, server_stream) = tokio::io::duplex(65536);
-        let server = tokio::spawn(async move {
-            let mut socket = tokio_tungstenite::accept_async_with_config(
-                server_stream,
-                Some(WebSocketConfig::default()),
-            )
-            .await
-            .unwrap();
-            if fragmented {
-                for (code, finished) in [(Data::Text, false), (Data::Continue, true)] {
-                    let frame = Frame::message(
-                        vec![b'a'; ws::MAX_MESSAGE_BYTES / 2 + 1],
-                        OpCode::Data(code),
-                        finished,
-                    );
-                    if socket.send(Message::Frame(frame)).await.is_err() {
-                        break;
+    // 四段：恰好等于业务上限照常交付；业务上限到硬上限之间出信封标记、
+    // 连接不断开；恰好等于硬上限同样出标记不关闭；超硬上限仍关闭。
+    // 单帧与分片都覆盖，分片字节数对准消息总长。
+    // 恰好等于业务上限的消息必须是合法通知，断言真交付。
+    const HEAD: &str = r#"{"method":"turn/started","params":{"pad":""#;
+    const TAIL: &str = r#""}}"#;
+    let padded = |size: usize| -> String {
+        format!("{HEAD}{}{TAIL}", "x".repeat(size - HEAD.len() - TAIL.len()))
+    };
+    let payload = |size: usize| -> String {
+        if size <= ws::MAX_MESSAGE_BYTES {
+            padded(size)
+        } else {
+            "a".repeat(size)
+        }
+    };
+    for size in [
+        ws::MAX_MESSAGE_BYTES,
+        ws::MAX_MESSAGE_BYTES + 1,
+        ws::MAX_MESSAGE_BYTES_HARD,
+        ws::MAX_MESSAGE_BYTES_HARD + 1,
+    ] {
+        for fragmented in [false, true] {
+            let (client_stream, server_stream) = tokio::io::duplex(65536);
+            let message = payload(size);
+            let server = tokio::spawn(async move {
+                let mut socket = tokio_tungstenite::accept_async_with_config(
+                    server_stream,
+                    Some(WebSocketConfig::default()),
+                )
+                .await
+                .unwrap();
+                if fragmented {
+                    let half = size / 2;
+                    let parts = [&message[..half], &message[half..]];
+                    for (i, (code, finished)) in [(Data::Text, false), (Data::Continue, true)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let frame = Frame::message(
+                            parts[i].as_bytes().to_vec(),
+                            OpCode::Data(code),
+                            finished,
+                        );
+                        if socket.send(Message::Frame(frame)).await.is_err() {
+                            break;
+                        }
                     }
+                } else {
+                    let _ = socket.send(Message::Text(message.into())).await;
                 }
-            } else {
                 let _ = socket
-                    .send(Message::Text("a".repeat(ws::MAX_MESSAGE_BYTES + 1).into()))
+                    .send(Message::Text(r#"{"method":"turn/completed"}"#.into()))
                     .await;
+            });
+            let (client, mut events) = ws::client_over(client_stream, || async {}, None)
+                .await
+                .unwrap();
+            if size <= ws::MAX_MESSAGE_BYTES {
+                assert!(
+                    matches!(
+                        bounded(events.recv()).await,
+                        Some(AppEvent::Notification { method, .. }) if method == "turn/started"
+                    ),
+                    "恰好等于业务上限的合法通知照常交付"
+                );
+                assert!(
+                    matches!(
+                        bounded(events.recv()).await,
+                        Some(AppEvent::Notification { method, .. }) if method == "turn/completed"
+                    ),
+                    "后续消息照常交付"
+                );
+            } else if size <= ws::MAX_MESSAGE_BYTES_HARD {
+                assert!(
+                    matches!(
+                        bounded(events.recv()).await,
+                        Some(AppEvent::ObservationGap { .. })
+                    ),
+                    "业务上限到硬上限之间（含恰好等于硬上限）应出信封标记"
+                );
+                assert!(
+                    matches!(
+                        bounded(events.recv()).await,
+                        Some(AppEvent::Notification { method, .. }) if method == "turn/completed"
+                    ),
+                    "超大消息之后的正常消息照常交付、连接不断开"
+                );
+            } else {
+                assert!(
+                    matches!(bounded(events.recv()).await, Some(AppEvent::Closed { .. })),
+                    "超硬上限仍关闭连接"
+                );
             }
-        });
-        let (client, mut events) = ws::client_over(client_stream, || async {}, None)
-            .await
-            .unwrap();
-        assert!(matches!(
-            bounded(events.recv()).await,
-            Some(AppEvent::Closed { .. })
-        ));
-        bounded(client.close()).await;
-        bounded(server).await.unwrap();
+            bounded(client.close()).await;
+            bounded(server).await.unwrap();
+        }
     }
 }
 

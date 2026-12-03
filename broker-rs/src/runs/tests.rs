@@ -204,7 +204,7 @@ fn index_puts(actions: &[Action]) -> usize {
 }
 fn reply(m: &mut Machine, read: ResultRead, result: Result<Value, Value>) -> Vec<Action> {
     let mut actions = Vec::new();
-    m.run_result_reply(read, result, &mut actions);
+    m.run_result_reply(read, result, None, &mut actions);
     actions
 }
 fn success(read: &ResultRead, text: &str) -> Result<Value, Value> {
@@ -1258,7 +1258,7 @@ fn all_finalized_hooks_produce_no_actions_and_keep_records() {
     m.run_released("运行", ReleaseKind::Natural, &mut actions);
     m.run_learn_thread("线程", &json!({"thread":{"id":"线程"}}), true, &mut actions);
     m.run_forget_thread("线程", &mut actions);
-    m.run_result_reply(read.clone(), success(&read, "迟到成功"), &mut actions);
+    m.run_result_reply(read.clone(), success(&read, "迟到成功"), None, &mut actions);
     m.run_timer(RunTimer::ResultRetry(read), &mut actions);
     m.run_timer(RunTimer::DailyCleanup, &mut actions);
     m.run_timer(

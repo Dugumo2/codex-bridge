@@ -11,7 +11,7 @@ use super::{Action, ClientRequest, Machine, State};
 use crate::proto::{self, code};
 use crate::relations::{
     Activity, Authority, BindingStatus, DiscoveryCaller, DiscoveryScope, MemberActivity,
-    RelationKind, RunIdentity,
+    RelationKind, RunIdentity, LIFECYCLE_DISCOVERY_MS,
 };
 use crate::runs::{ReleaseKind, TurnStatus};
 use crate::stop::tree::{LifecycleCheck, TreeScope, TreeTrigger};
@@ -435,7 +435,7 @@ impl Machine {
             return false;
         }
         // 本地没有血缘不等于服务器子树为空；有服务器副作用时必须先发现，再判定。
-        self.lifecycle_discover(request.clone(), thread, 1, actions);
+        self.lifecycle_discover(request.clone(), thread, 1, None, actions);
         true
     }
 
@@ -444,14 +444,30 @@ impl Machine {
         request: ClientRequest,
         thread: String,
         attempt: u64,
+        first_started_at_ms: Option<u64>,
         actions: &mut Vec<Action>,
     ) {
+        let now = self.clock.mono_ms;
+        // 第二次登记继承第一次起算的 40 秒硬上限：余额为零不再登记发现。
+        if first_started_at_ms
+            .is_some_and(|first| first.saturating_add(LIFECYCLE_DISCOVERY_MS) <= now)
+        {
+            reject_blockers(
+                &request,
+                &thread,
+                vec![json!({"threadId": thread, "runId": null,
+                    "reason": "discoveryIncomplete", "detail": ["timeout"]})],
+                actions,
+            );
+            return;
+        }
         let op = self.begin_discovery(
             &thread,
             DiscoveryScope::Subtree,
             DiscoveryCaller::Lifecycle {
                 request: request.clone(),
                 attempt,
+                first_started_at_ms,
             },
             actions,
         );
@@ -471,6 +487,7 @@ impl Machine {
                 request,
                 thread,
                 attempt,
+                first_started_at_ms: first_started_at_ms.unwrap_or(now),
             },
         );
     }
@@ -568,7 +585,13 @@ impl Machine {
                 );
                 continue;
             }
-            self.lifecycle_discover(check.request, check.thread, check.attempt + 1, actions);
+            self.lifecycle_discover(
+                check.request,
+                check.thread,
+                check.attempt + 1,
+                Some(check.first_started_at_ms),
+                actions,
+            );
         }
     }
 

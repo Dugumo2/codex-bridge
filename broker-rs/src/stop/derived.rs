@@ -958,6 +958,8 @@ fn derived_request(op: &DerivedOp, method: &str, params: Value) -> RequestContex
         resume_retried: false,
         stream_id: None,
         review_id: None,
+        oversize: None,
+        sent_conn_epoch: None,
         client: None,
         // 不属于任何认领的启动或停止登记：迟到丢弃不按 token 查找。
         token: None,
