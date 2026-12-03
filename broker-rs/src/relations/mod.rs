@@ -34,8 +34,6 @@ pub use types::*;
 pub const EVIDENCE_TTL_MS: u64 = 30_000;
 /// sendInput 跟进门槛从登记起算的独立硬上限：宁可缺记录，也不能无限占住操作表。
 pub const GATE_MAX_MS: u64 = 5 * 60 * 1_000;
-/// 门槛判「并入」时，回读至少要在拿到 submission_id 之后这么久才发起：上游监听器快照投影 Tk 结束、
-/// 新轮开始都有延迟，太早的回读可能把已按新轮受理的跟进看成「Tk 仍在进行、没有新轮」。
 /// 回查队列：总期限、并发、全局与每线程上限、总载荷、重试次数与首次退避。
 pub const LOOKUP_DEADLINE_MS: u64 = 30_000;
 pub const LOOKUP_CONCURRENCY: usize = 8;
@@ -174,9 +172,12 @@ pub struct RelationsAux {
     /// 早于门槛登记到达的 v1 `send_input` 工具输出：操作键 → (submission_id, 连接代际)；
     /// 登记门槛时只取同代际的，有上限。
     pub send_input_submissions: BTreeMap<EvidenceKey, (String, u64, u64)>,
-    /// 因操作表满被淘汰的证据操作键 → (连接代际, 淘汰时刻)。同一键的迟到通知不能重新开户，
-    /// 否则会在门槛条件已变时按现行规则误配。有上限，换代后不再生效。
-    pub evicted_operations: BTreeMap<EvidenceKey, (u64, u64)>,
+    /// 因操作表满被淘汰的证据操作键 → (连接代际, 所属运行, 淘汰时刻)。同一键的迟到通知不能重新开户，
+    /// 否则会在门槛条件已变时按现行规则误配。有上限；生命周期随所属运行与连接代际结束。
+    pub evicted_operations: BTreeMap<EvidenceKey, (u64, String, u64)>,
+    /// 淘汰键表满后有标记被挤出过的运行 → (连接代际, 首次溢出时刻)。此后该运行的非 started
+    /// 迟到通知不能重新开户；started 形态仍按正常新操作处理。
+    pub evicted_overflow_runs: BTreeMap<String, (u64, u64)>,
     /// 某连接代际里登记表满过、有线程没登记上：该代际里没登记的线程是否有 raw 未知（不是「没有」）。
     pub v2_raw_overflow: Option<u64>,
     /// 没有 raw 时从会话文件补证据：等文件的操作、跟随中的文件、读到的调用。
@@ -573,6 +574,7 @@ impl Machine {
         aux.guardians.clear();
         aux.send_input_submissions.clear();
         aux.evicted_operations.clear();
+        aux.evicted_overflow_runs.clear();
         if aux.sweep.take().is_some() {
             actions.push(Action::Unschedule {
                 key: crate::claim::TimerKey::LookupDeadline(SWEEP_OP),

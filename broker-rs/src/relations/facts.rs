@@ -556,6 +556,36 @@ impl Machine {
 
     // ─── 派生证据 ────────────────────────────────────────────────────
 
+    /// 容量淘汰或溢出挡住的迟到通知不能重新开户；调用本身仍按归属未确认留一行，内容不靠丢弃止血。
+    fn block_late_operation(
+        &mut self,
+        key: &EvidenceKey,
+        run_id: &str,
+        kind: EvidenceKind,
+        receivers: &BTreeSet<String>,
+        reason: &str,
+        actions: &mut Vec<Action>,
+    ) {
+        actions.push(Action::Warn(format!(
+            "证据操作 {} {reason}，忽略它迟到的通知",
+            key.item_id
+        )));
+        let tool = match kind {
+            EvidenceKind::V1SendInput => "sendInput",
+            EvidenceKind::V1ResumeAgent => "resumeAgent",
+            EvidenceKind::V2Interacted => "followup_task",
+            EvidenceKind::V1Spawn | EvidenceKind::V2Started => "spawnAgent",
+            EvidenceKind::V2Interrupted | EvidenceKind::V2Completed => "subAgentActivity",
+        };
+        let receiver = receivers.first().map_or("未知", String::as_str);
+        self.log_unconfirmed_call(
+            run_id,
+            key,
+            &format!("{tool} 归属未确认，接收方 {receiver}"),
+            actions,
+        );
+    }
+
     fn item_evidence(
         &mut self,
         parent: &str,
@@ -622,6 +652,11 @@ impl Machine {
         };
         let now = self.clock.mono_ms;
         let first = !self.relations.operations.contains_key(&key);
+        let parent_run = self.parent_run(parent, parent_turn);
+        let run_id = match &parent_run {
+            ParentRun::Own { run, .. } | ParentRun::Settling { run, .. } => run.clone(),
+            _ => String::new(),
+        };
         // 没有可用的实时开始记录时，允许读文件或使用已经识别的文件调用。
         let mut consider_file_call = false;
         if first
@@ -630,12 +665,42 @@ impl Machine {
                 .aux
                 .evicted_operations
                 .get(&key)
-                .is_some_and(|(epoch, _)| *epoch == self.relations.conn_epoch)
+                .is_some_and(|(epoch, _, _)| *epoch == self.relations.conn_epoch)
         {
             // 同一操作已因容量被淘汰：迟到的通知不能重新开户，否则会在条件已变时按现行规则误配。
-            actions.push(Action::Warn(format!(
-                "证据操作 {item_id} 已因容量淘汰，忽略它迟到的通知"
-            )));
+            self.block_late_operation(&key, &run_id, kind, &receivers, "已因容量淘汰", actions);
+            return;
+        }
+        let overflow = (first && !run_id.is_empty())
+            .then(|| {
+                self.relations
+                    .aux
+                    .evicted_overflow_runs
+                    .get(&run_id)
+                    .copied()
+                    .filter(|(epoch, _)| *epoch == self.relations.conn_epoch)
+            })
+            .flatten();
+        // started 形态是正常新操作；completed 若有溢出后登记的 started 记录，也按同一次正常新操作处理。
+        let started_shape = !completed
+            || overflow.is_some_and(|(epoch, since)| {
+                self.relations
+                    .aux
+                    .followup_starts
+                    .get(&key)
+                    .is_some_and(|start| {
+                        start.epoch == epoch && start.run == run_id && start.at >= since
+                    })
+            });
+        if overflow.is_some() && !started_shape {
+            self.block_late_operation(
+                &key,
+                &run_id,
+                kind,
+                &receivers,
+                "所属运行的淘汰标记已溢出",
+                actions,
+            );
             return;
         }
         if first {
@@ -645,11 +710,6 @@ impl Machine {
                 )));
                 return;
             }
-            let parent_run = self.parent_run(parent, parent_turn);
-            let run_id = match &parent_run {
-                ParentRun::Own { run, .. } | ParentRun::Settling { run, .. } => run.clone(),
-                _ => String::new(),
-            };
             if let ParentRun::Own { run, .. } = &parent_run {
                 self.ensure_context(run);
             }
@@ -1026,7 +1086,6 @@ impl Machine {
                             registered_ms: self.clock.mono_ms,
                             completed_ms: None,
                             discovery_needed: true,
-                            deferred_new_turn_ms: None,
                             resolved: false,
                             exact_turn: false,
                             submission: None,
@@ -1052,10 +1111,12 @@ impl Machine {
                     .is_some_and(|gate| gate.receiver == child && !gate.resolved)
             });
             if gate_waiting {
-                if let Some((submission, epoch, _)) =
+                if let Some((submission, epoch, at)) =
                     self.relations.aux.send_input_submissions.remove(key)
                 {
-                    if epoch == self.relations.conn_epoch {
+                    if epoch == self.relations.conn_epoch
+                        && self.clock.mono_ms < at.saturating_add(GATE_MAX_MS)
+                    {
                         self.apply_gate_submission(key, submission, actions);
                     }
                 }
@@ -1170,7 +1231,7 @@ impl Machine {
                 if let Some(progress) = self.convergences.progress.get_mut(&run) {
                     progress.retry_at = None;
                 }
-                // 截止从这次完成证据起算；确认「没有更新的轮」的回读不能等失败退避定时器。
+                // Tk 完成后立即回读，看列表里有没有 X；没有也不推断，到 GATE_MAX_MS 按未确认收尾。
                 self.convergence_drive(&run, actions);
             }
             return;
@@ -1233,7 +1294,6 @@ impl Machine {
         gate.resolved = true;
         gate.exact_turn = true;
         gate.turn = turn.into();
-        gate.deferred_new_turn_ms = None;
         self.pair_first_turn(key, child, actions);
         if self.op_confirmed(key) {
             self.materialize(key, actions);
@@ -1348,8 +1408,7 @@ impl Machine {
             .filter_map(|op| {
                 op.send_input_gate.as_ref().and_then(|gate| {
                     let submission = gate.submission.clone()?;
-                    (!gate.resolved && !gate.discovery_needed)
-                        .then(|| (op.key.clone(), gate.receiver.clone(), submission))
+                    (!gate.resolved).then(|| (op.key.clone(), gate.receiver.clone(), submission))
                 })
             })
             .collect();
@@ -1398,7 +1457,6 @@ impl Machine {
         if let Some(op) = self.relations.operations.get_mut(key) {
             if let Some(gate) = op.send_input_gate.as_mut() {
                 gate.resolved = true;
-                gate.deferred_new_turn_ms = None;
             }
             if op.outcome == EvidenceOutcome::Pending && op.proven_turns.is_empty() {
                 op.outcome = EvidenceOutcome::Unproven;
@@ -2183,7 +2241,7 @@ impl Machine {
         for (key, child) in gate_expired {
             self.expire_send_input_gate(&key, &child, actions);
         }
-        // 暂存的 submission_id 与淘汰键记录都只在门槛硬上限内有意义，过期或换代即清。
+        // 暂存的 submission_id 只在门槛硬上限内有意义；淘汰键记录随所属运行与连接代际结束，不按时间清。
         let epoch = self.relations.conn_epoch;
         self.relations
             .aux
@@ -2194,7 +2252,11 @@ impl Machine {
         self.relations
             .aux
             .evicted_operations
-            .retain(|_, (at_epoch, at)| *at_epoch == epoch && now < at.saturating_add(GATE_MAX_MS));
+            .retain(|_, (at_epoch, _, _)| *at_epoch == epoch);
+        self.relations
+            .aux
+            .evicted_overflow_runs
+            .retain(|_, (at_epoch, _)| *at_epoch == epoch);
         let expired: Vec<EvidenceKey> = self
             .relations
             .operations
@@ -2270,9 +2332,15 @@ impl Machine {
                 .min_by_key(|(_, _, registered)| *registered);
             if let Some((key, child, _)) = oldest_gate {
                 self.expire_send_input_gate(&key, &child, actions);
+                let run_id = self
+                    .relations
+                    .operations
+                    .get(&key)
+                    .map(|op| op.run_id.clone())
+                    .unwrap_or_default();
                 self.relations.operations.remove(&key);
                 self.relations.aux.v2_receiver_paths.remove(&key);
-                self.note_evicted_operation(key);
+                self.note_evicted_operation(key, run_id);
                 continue;
             }
             let oldest = self
@@ -2288,27 +2356,57 @@ impl Machine {
             let Some(oldest) = oldest else {
                 return false;
             };
+            let run_id = self
+                .relations
+                .operations
+                .get(&oldest)
+                .map(|op| op.run_id.clone())
+                .unwrap_or_default();
             self.relations.operations.remove(&oldest);
             self.relations.aux.v2_receiver_paths.remove(&oldest);
-            self.note_evicted_operation(oldest);
+            self.note_evicted_operation(oldest, run_id);
         }
         true
     }
 
-    /// 记下被容量淘汰的操作键，挡住同一键迟到通知重新开户；有上限，满了丢最早的。
-    fn note_evicted_operation(&mut self, key: EvidenceKey) {
+    /// 记下被容量淘汰的操作键，挡住同一键迟到通知重新开户；标记表自身满时，
+    /// 被挤出标记的所属运行进入溢出集合，之后非 started 的迟到通知一律不开户。
+    fn note_evicted_operation(&mut self, key: EvidenceKey, run_id: String) {
         let (epoch, now) = (self.relations.conn_epoch, self.clock.mono_ms);
-        let evicted = &mut self.relations.aux.evicted_operations;
-        if evicted.len() >= MAX_OPERATIONS && !evicted.contains_key(&key) {
-            if let Some(oldest) = evicted
+        if self.relations.aux.evicted_operations.len() >= MAX_OPERATIONS
+            && !self.relations.aux.evicted_operations.contains_key(&key)
+        {
+            if let Some((oldest, oldest_run)) = self
+                .relations
+                .aux
+                .evicted_operations
                 .iter()
-                .min_by_key(|(_, (_, at))| *at)
-                .map(|(k, _)| k.clone())
+                .min_by_key(|(_, (_, _, at))| *at)
+                .map(|(k, (_, run, _))| (k.clone(), run.clone()))
             {
-                evicted.remove(&oldest);
+                self.relations.aux.evicted_operations.remove(&oldest);
+                if !oldest_run.is_empty() {
+                    self.relations
+                        .aux
+                        .evicted_overflow_runs
+                        .entry(oldest_run)
+                        .or_insert((epoch, now));
+                }
             }
         }
-        evicted.insert(key, (epoch, now));
+        self.relations
+            .aux
+            .evicted_operations
+            .insert(key, (epoch, run_id, now));
+    }
+
+    /// 所属运行结束时清掉容量淘汰标记与溢出标志；连接换代由 facts_expire 按代际清。
+    pub(crate) fn forget_evicted_run(&mut self, run: &str) {
+        self.relations
+            .aux
+            .evicted_operations
+            .retain(|_, (_, owner, _)| owner != run);
+        self.relations.aux.evicted_overflow_runs.remove(run);
     }
 
     /// 运行已结束且请求、清理屏障均结算后，回收上下文及其附属记录。
@@ -2342,6 +2440,7 @@ impl Machine {
             .collect();
         for run in stale {
             self.relations.contexts.remove(&run);
+            self.forget_evicted_run(&run);
             self.relations
                 .aux
                 .classifications
