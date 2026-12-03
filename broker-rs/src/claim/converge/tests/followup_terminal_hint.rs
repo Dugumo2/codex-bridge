@@ -554,3 +554,176 @@ fn 门槛换代和失权作废() {
         assert!(m.binding(C, "T2").is_none(), "作废后新轮不能建绑定");
     }
 }
+
+#[test]
+fn 长历史门槛开着时数据不变不能一直重读() {
+    let (mut m, mut mock) = setup();
+    spawn(&mut m, &mut mock, P, T, C, "派生", "T01");
+    for i in 1..18 {
+        complete(&mut m, &mut mock, C, &format!("T{i:02}"), "completed");
+        let item = format!("前序{i}");
+        send_input_started(&mut m, &item);
+        send_input_completed(&mut m, &item);
+        apply(&mut m, mock.turn_started(C, &format!("T{:02}", i + 1)));
+        assert!(
+            m.binding(C, &format!("T{:02}", i + 1)).is_some(),
+            "前置：每次跟进都配上新轮"
+        );
+    }
+    assert!(
+        m.relations.aux.observed[C].len() <= 16,
+        "前置：本地只留最近 16 轮"
+    );
+    wait_terminal_snapshot(&mut m, "等待");
+    send_input_started(&mut m, "跟进");
+    assert!(
+        op(&m, "跟进").send_input_gate.is_some(),
+        "前置：门槛在 T18 上"
+    );
+    let mut rest = complete(&mut m, &mut mock, P, T, "completed");
+    let mut batches = 0;
+    while !rest.is_empty() && batches < 8 {
+        let (_, next) = replies_until_next_discovery(&mut m, &mock, rest);
+        rest = next;
+        batches += 1;
+    }
+    assert!(
+        batches <= 3,
+        "数据不变时不能一批接一批重读：已读 {batches} 批"
+    );
+    assert!(proven(&m, "跟进", "T18"), "回读说 T18 仍在进行，应并入 T18");
+}
+
+#[test]
+fn 短历史门槛开着时数据不变不重读() {
+    let (mut m, mut mock) = setup();
+    spawn(&mut m, &mut mock, P, T, C, "派生", "T01");
+    for i in 1..10 {
+        complete(&mut m, &mut mock, C, &format!("T{i:02}"), "completed");
+        let item = format!("前序{i}");
+        send_input_started(&mut m, &item);
+        send_input_completed(&mut m, &item);
+        apply(&mut m, mock.turn_started(C, &format!("T{:02}", i + 1)));
+        assert!(
+            m.binding(C, &format!("T{:02}", i + 1)).is_some(),
+            "前置：每次跟进都配上新轮"
+        );
+    }
+    assert!(
+        m.relations.aux.observed[C].len() <= 16,
+        "前置：本地只留最近 16 轮"
+    );
+    wait_terminal_snapshot(&mut m, "等待");
+    send_input_started(&mut m, "跟进");
+    assert!(
+        op(&m, "跟进").send_input_gate.is_some(),
+        "前置：门槛在 T10 上"
+    );
+    let mut rest = complete(&mut m, &mut mock, P, T, "completed");
+    let mut batches = 0;
+    while !rest.is_empty() && batches < 8 {
+        let (_, next) = replies_until_next_discovery(&mut m, &mock, rest);
+        rest = next;
+        batches += 1;
+    }
+    assert!(
+        batches <= 3,
+        "数据不变时不能一批接一批重读：已读 {batches} 批"
+    );
+    assert!(proven(&m, "跟进", "T10"), "回读说 T18 仍在进行，应并入 T10");
+}
+
+#[test]
+fn 登记前未见的更早已结束轮不能当新轮() {
+    let (mut m, mut mock) = setup();
+    mock.register(C, Some(P), "v1", false, true);
+    let (a, b) = SubagentMock::v1_spawn(P, T, "派生", C, false);
+    apply(&mut m, a);
+    apply(&mut m, b);
+    let _ = mock.turn_started(C, "T0");
+    let _ = mock.turn_completed(C, "T0", "completed");
+    apply(&mut m, mock.turn_started(C, "T1"));
+    notify(&mut m, "thread/goal/cleared", json!({"threadId":C}));
+    wait_terminal_snapshot(&mut m, "等待");
+    send_input_started(&mut m, "跟进");
+    assert!(
+        op(&m, "跟进").send_input_gate.is_some(),
+        "前置：门槛在 T1 上"
+    );
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    replies(&mut m, &mock, actions);
+    assert!(
+        !proven(&m, "跟进", "T0"),
+        "更早结束的 T0 不是这次跟进的新轮"
+    );
+    assert!(proven(&m, "跟进", "T1"), "回读说 T1 仍在进行，应并入 T1");
+}
+
+#[test]
+fn 窗口内到达的新轮不能因批次晚完成判过期() {
+    let (mut m, mut mock) = gate_setup();
+    let mut actions = complete(&mut m, &mut mock, P, T, "completed");
+    assert_eq!(discovery_count(&actions), 1, "前置：发现在途");
+    actions.extend(complete(&mut m, &mut mock, C, "T1", "completed"));
+    m.clock.mono_ms += EVIDENCE_TTL_MS - 1_000;
+    m.clock.now_ms += EVIDENCE_TTL_MS - 1_000;
+    actions.extend(apply(&mut m, mock.turn_started(C, "T2")));
+    m.clock.mono_ms += 2_000;
+    m.clock.now_ms += 2_000;
+    replies(&mut m, &mock, actions);
+    assert_eq!(
+        op(&m, "跟进").failure,
+        None,
+        "T2 在完成后第 29 秒到达，不能判过期"
+    );
+    assert!(proven(&m, "跟进", "T2"), "窗口内到达的 T2 应配给这次跟进");
+}
+
+#[test]
+fn 缺状态的轮不能证明没有新轮() {
+    let (mut m, mut mock) = gate_setup();
+    complete(&mut m, &mut mock, C, "T1", "completed");
+    mock.threads.get_mut(C).unwrap()["turns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "T2"}));
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    replies(&mut m, &mock, actions);
+    assert!(
+        !proven(&m, "跟进", "T1"),
+        "回读里有缺状态的 T2，不能据此并入 T1"
+    );
+    apply(
+        &mut m,
+        Event::Notification {
+            method: "turn/started".into(),
+            params: Some(
+                json!({"threadId": C, "turn": {"id": "T2", "items": [], "status": "inProgress", "error": null}}),
+            ),
+        },
+    );
+    assert!(
+        proven(&m, "跟进", "T2"),
+        "T2 的有效通知到达后应配给这次跟进"
+    );
+}
+
+#[test]
+fn v2完成事件也登记终态提示() {
+    let (mut m, mut mock) = setup();
+    mock.register(C, Some(P), "v2", false, true);
+    let (a, b) = SubagentMock::v2_activity("started", P, T, "派生", C);
+    apply(&mut m, a);
+    apply(&mut m, b);
+    let actions = apply(&mut m, mock.turn_started(C, "T1"));
+    replies(&mut m, &mock, actions);
+    let (a, b) = SubagentMock::v2_activity("completed", P, T, "完成", C);
+    apply(&mut m, a);
+    apply(&mut m, b);
+    assert!(
+        m.convergences.ledgers.get(R).is_some_and(|l| l
+            .snapshot_hints
+            .contains_key(&(C.to_string(), "T1".to_string()))),
+        "v2 subAgentActivity(completed) 必须和 v1 agentsStates 一样登记提示"
+    );
+}
