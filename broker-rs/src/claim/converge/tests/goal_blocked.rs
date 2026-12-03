@@ -79,12 +79,22 @@ fn run_after_blocked(clear: Clear, new_goal: NewGoal) -> (Machine, SubagentMock)
         "thread/goal/updated",
         json!({"threadId":P,"goal":{"threadId":P,"objective":"旧目标","status":"blocked","createdAt":1}}),
     );
-    assert_eq!(m.records[P].goal_status.as_deref(), Some("blocked"), "前置：旧目标已记成受阻");
+    assert_eq!(
+        m.records[P].goal_status.as_deref(),
+        Some("blocked"),
+        "前置：旧目标已记成受阻"
+    );
 
     match clear {
         Clear::None => {}
         Clear::ReplyOnly => assert!(
-            request_and_reply(&mut m, 101, "thread/goal/clear", json!({"threadId":P}), json!({})),
+            request_and_reply(
+                &mut m,
+                101,
+                "thread/goal/clear",
+                json!({"threadId":P}),
+                json!({})
+            ),
             "清除请求应转发给上游"
         ),
         Clear::NotificationOnly => {
