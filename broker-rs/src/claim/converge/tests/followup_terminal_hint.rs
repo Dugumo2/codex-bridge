@@ -37,9 +37,32 @@ fn send_input_completed(m: &mut Machine, item: &str) -> Vec<Action> {
     apply(m, completed)
 }
 
+/// 父线程送过 raw：门槛只在能拿到 send_input 工具输出时才开。
+fn parent_raw_seen(m: &mut Machine) {
+    notify(
+        m,
+        "rawResponseItem/completed",
+        json!({"threadId":P,"turnId":T,"item":{"type":"reasoning","id":"思考","summary":[]}}),
+    );
+}
+
+/// 父线程 raw 里 send_input 的工具输出（上游 0.173.0：开新轮时 submission_id 就是新轮轮号）。
+fn send_input_output(m: &mut Machine, item: &str, submission: &str) -> Vec<Action> {
+    apply(
+        m,
+        Event::Notification {
+            method: "rawResponseItem/completed".into(),
+            params: Some(json!({"threadId":P,"turnId":T,"item":{
+                "type":"function_call_output","call_id":item,
+                "output":json!({"submission_id":submission}).to_string()}})),
+        },
+    )
+}
+
 fn gate_setup() -> (Machine, SubagentMock) {
     let (mut m, mut mock) = setup();
     spawn(&mut m, &mut mock, P, T, C, "派生", "T1");
+    parent_raw_seen(&mut m);
     wait_terminal_snapshot(&mut m, "等待");
     send_input_started(&mut m, "跟进");
     (m, mock)
