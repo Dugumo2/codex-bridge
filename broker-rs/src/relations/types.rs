@@ -190,6 +190,9 @@ pub struct FollowupGate {
     /// 拿到 submission_id 的单调时刻。上游新轮的 TurnStarted 由另起的任务发出，拿到 X 后
     /// 立刻回读可能还看不到新轮；Tk 已结束且没有 X 时，只有超过这之后的等待窗口才判并入。
     pub submission_ms: Option<u64>,
+    /// 最近一批覆盖本门槛的发现发起的单调时刻。判「并入」要求这批回读在拿到 X 足够久之后才发起：
+    /// 上游回读的活动轮来自监听器快照，Tk 的结束与新轮的开始都可能稍晚才投影进去。
+    pub read_started_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
