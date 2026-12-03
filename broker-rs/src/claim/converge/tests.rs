@@ -13,6 +13,7 @@ const R: &str = "run-convergence";
 mod causal_pairing;
 mod d1_gate;
 mod d1_snapshot;
+mod d1_submission;
 mod goal_blocked;
 mod lineage;
 mod pe_agent_path;

@@ -59,6 +59,27 @@ fn send_input_output(m: &mut Machine, item: &str, submission: &str) -> Vec<Actio
     )
 }
 
+/// 时钟推进到拿到 X 之后的等待窗口外，触发已排好的退避重试并答复这批回读。
+fn reread_after_window(m: &mut Machine, mock: &SubagentMock) -> Vec<Action> {
+    m.clock.mono_ms += EVIDENCE_TTL_MS + 1;
+    m.clock.now_ms += EVIDENCE_TTL_MS + 1;
+    assert!(
+        m.convergences.progress[R].retry_at.is_some(),
+        "前置：没定案的门槛必须排了退避重读"
+    );
+    let runtime = m.convergences.runs[R].clone();
+    let mut actions = vec![];
+    m.convergence_timer(
+        crate::claim::TimerKind::ConvergeRetry {
+            token: runtime.token,
+            attempt: runtime.discovery_retry,
+        },
+        &mut actions,
+    );
+    assert!(discovery_count(&actions) >= 1, "前置：重试必须发起新回读");
+    replies(m, mock, actions)
+}
+
 fn gate_setup() -> (Machine, SubagentMock) {
     let (mut m, mut mock) = setup();
     spawn(&mut m, &mut mock, P, T, C, "派生", "T1");
@@ -182,7 +203,15 @@ fn d1_门槛主场景正常成功路径零告警() {
     all.extend(complete(&mut m, &mut mock, C, "T1", "completed"));
     all.extend(apply(&mut m, mock.turn_started(C, "T2")));
     all.extend(send_input_completed(&mut m, "跟进"));
-    assert!(proven(&m, "跟进", "T2"), "新轮必须配给这次 sendInput");
+    assert!(
+        op(&m, "跟进").proven_turns.is_empty(),
+        "没拿到 submission_id 之前，新轮出现也不能配给这次 sendInput"
+    );
+    all.extend(send_input_output(&mut m, "跟进", "T2"));
+    assert!(
+        proven(&m, "跟进", "T2"),
+        "轮号等于 submission_id 的新轮必须配给这次 sendInput"
+    );
     assert!(!proven(&m, "跟进", "T1"), "T1 只能算进基线，不能当成新工作");
     assert!(m.binding(C, "T2").is_some(), "T2 必须绑定到本运行");
 
@@ -219,7 +248,15 @@ fn d1_门槛主场景正常成功路径零告警() {
 fn d1_门槛新轮先于旧轮完成证据() {
     let (mut m, mut mock) = gate_setup();
     apply(&mut m, mock.turn_started(C, "T2"));
-    assert!(proven(&m, "跟进", "T2"), "新轮出现即配给这次操作");
+    assert!(
+        op(&m, "跟进").proven_turns.is_empty(),
+        "没拿到 submission_id 之前，新轮出现不能配给这次操作"
+    );
+    send_input_output(&mut m, "跟进", "T2");
+    assert!(
+        proven(&m, "跟进", "T2"),
+        "已观察到的 X 轮在拿到 X 时当场配上"
+    );
     assert!(m.binding(C, "T2").is_some());
     assert!(
         !m.relations.aux.observed[C]
@@ -247,11 +284,20 @@ fn d1_门槛新轮先于旧轮完成证据() {
 }
 
 #[test]
-fn d1_门槛陈旧提示回读仍在进行则并入旧轮零告警() {
+fn d1_门槛陈旧提示拿到随机提交号后回读旧轮仍在进行则并入零告警() {
     let (mut m, mut mock) = gate_setup();
-    let mut all = complete(&mut m, &mut mock, P, T, "completed");
-    all.extend(replies(&mut m, &mock, all.clone()));
-    assert!(proven(&m, "跟进", "T1"), "回读仍在进行必须并入 T1");
+    // 并入活动轮时上游返回的是不会成为轮号的随机值。
+    let mut all = send_input_output(&mut m, "跟进", "随机-并入");
+    assert!(
+        op(&m, "跟进").proven_turns.is_empty(),
+        "拿到 X 但还没有回读时不能定案"
+    );
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    all.extend(replies(&mut m, &mock, actions));
+    assert!(
+        proven(&m, "跟进", "T1"),
+        "拿到 X 之后的完整回读里没有 X 且 T1 仍在进行，必须并入 T1"
+    );
     assert_eq!(op(&m, "跟进").failure, None);
     assert!(m.binding(C, "T2").is_none(), "没有新轮不能新建绑定");
     let actions = complete(&mut m, &mut mock, C, "T1", "completed");
@@ -262,25 +308,32 @@ fn d1_门槛陈旧提示回读仍在进行则并入旧轮零告警() {
 }
 
 #[test]
-fn d1_门槛旧轮完成后无新轮由完成后回读并入() {
+fn d1_门槛旧轮已结束且无提交号轮时等窗口后才并入() {
     let (mut m, mut mock) = gate_setup();
-    let before = m.clock.mono_ms;
     let mut all = complete(&mut m, &mut mock, C, "T1", "completed");
     assert!(
         op(&m, "跟进").proven_turns.is_empty(),
         "完成证据本身不并入旧轮"
     );
+    all.extend(send_input_output(&mut m, "跟进", "随机-并入"));
+    assert!(
+        op(&m, "跟进").proven_turns.is_empty(),
+        "拿到随机 X 本身也不并入旧轮，要等之后的回读"
+    );
     let actions = complete(&mut m, &mut mock, P, T, "completed");
     all.extend(replies(&mut m, &mock, actions));
+    // 上游新轮的 TurnStarted 可能晚于刚拿到 X 时的回读：T1 已结束时这批没有 X 不能说明并入。
+    assert!(
+        op(&m, "跟进").proven_turns.is_empty(),
+        "Tk 已结束、刚拿到 X 的那批回读没有 X 时不得并入"
+    );
+    assert!(op(&m, "跟进").send_input_gate_open(), "门槛仍未定案");
+    all.extend(reread_after_window(&mut m, &mock));
     assert!(
         proven(&m, "跟进", "T1"),
-        "完成后的回读确认无更新轮后必须并入 T1"
+        "拿到 X 超过等待窗口后回读仍没有 X，必须并入 T1"
     );
     assert_eq!(op(&m, "跟进").failure, None, "不能报证据过期");
-    assert!(
-        m.clock.mono_ms < before + EVIDENCE_TTL_MS,
-        "本路径不推进时钟"
-    );
     all.extend(finish(&mut m, &mut mock));
     assert!(
         !m.relations
@@ -364,6 +417,13 @@ fn d1_门槛父轮先结束不判未绑定() {
     complete(&mut m, &mut mock, C, "T1", "completed");
     apply(&mut m, mock.turn_started(C, "T2"));
     replies(&mut m, &mock, parent_actions);
+    assert!(
+        op(&m, "跟进").proven_turns.is_empty(),
+        "没拿到 X 时新轮和回读都不能定案"
+    );
+    assert_eq!(op(&m, "跟进").failure, None, "等 X 期间不能判未绑定");
+    let actions = send_input_output(&mut m, "跟进", "T2");
+    replies(&mut m, &mock, actions);
     assert!(proven(&m, "跟进", "T2"));
     assert!(m.binding(C, "T2").is_some());
     let actions = complete(&mut m, &mut mock, C, "T2", "completed");
@@ -388,7 +448,7 @@ fn d1_门槛父轮先结束不判未绑定() {
 }
 
 #[test]
-fn d1_门槛截止只从旧轮完成证据起算() {
+fn d1_门槛截止只按登记起的硬上限() {
     let (mut m, mut mock) = gate_setup();
     m.clock.mono_ms += EVIDENCE_TTL_MS + 1;
     m.clock.now_ms += EVIDENCE_TTL_MS + 1;
@@ -399,51 +459,72 @@ fn d1_门槛截止只从旧轮完成证据起算() {
     assert_eq!(
         op(&m, "跟进").outcome,
         EvidenceOutcome::Pending,
-        "登记起过时不能判证据过期"
+        "登记起过了普通证据期限也不能判证据过期"
     );
     assert_eq!(op(&m, "跟进").failure, None);
     complete(&mut m, &mut mock, C, "T1", "completed");
     m.clock.mono_ms += EVIDENCE_TTL_MS - 1;
     m.clock.now_ms += EVIDENCE_TTL_MS - 1;
     apply(&mut m, mock.turn_started(C, "T2"));
-    assert!(proven(&m, "跟进", "T2"), "完成证据后 29 秒的新轮必须配上");
+    send_input_output(&mut m, "跟进", "T2");
+    assert!(proven(&m, "跟进", "T2"), "完成证据后 29 秒的 X 轮必须配上");
 
+    // Tk 完成证据（含重复通知）不再起算短期限：35 秒后到达的轮只看是否等于 X。
     let (mut m, mut mock) = gate_setup();
     complete(&mut m, &mut mock, C, "T1", "completed");
     m.clock.mono_ms += 20_000;
+    m.clock.now_ms += 20_000;
     complete(&mut m, &mut mock, C, "T1", "completed");
     m.clock.mono_ms += EVIDENCE_TTL_MS - 19_000;
+    m.clock.now_ms += EVIDENCE_TTL_MS - 19_000;
+    let mut actions = vec![];
+    m.facts_expire(&mut actions);
     apply(&mut m, mock.turn_started(C, "T2"));
-    assert!(
-        !proven(&m, "跟进", "T2"),
-        "重复完成通知不能重新起算；35 秒后的新轮不配"
-    );
-    assert_eq!(op(&m, "跟进").failure.as_deref(), Some("证据过期"));
+    assert!(!proven(&m, "跟进", "T2"), "没拿到 X 时 35 秒后的新轮不配");
+    assert_eq!(op(&m, "跟进").failure, None, "硬上限前不能判证据过期");
+    assert!(op(&m, "跟进").send_input_gate_open(), "门槛仍等 X");
+    send_input_output(&mut m, "跟进", "T2");
+    assert!(proven(&m, "跟进", "T2"), "硬上限内拿到 X 后，X 轮必须配上");
 }
 
 #[test]
-fn d1_门槛登记前发起的回读不算答复() {
+fn d1_门槛拿到提交号前发起的回读不算答复() {
     let (mut m, mut mock) = setup();
     spawn(&mut m, &mut mock, P, T, C, "派生", "T1");
-    // 父轮先结束，让一次发现在登记 sendInput 前进入在途状态。
-    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    parent_raw_seen(&mut m);
+    // 父轮先结束，让一次发现在登记 sendInput、拿到 X 之前进入在途状态。
+    let mut actions = complete(&mut m, &mut mock, P, T, "completed");
     assert!(discovery_count(&actions) == 1, "前置：登记前已发起发现");
     wait_terminal_snapshot(&mut m, "等待");
     send_input_started(&mut m, "跟进");
+    assert!(op(&m, "跟进").send_input_gate_open(), "前置：门槛开着");
+    let extra = send_input_output(&mut m, "跟进", "随机-并入");
+    assert_eq!(
+        discovery_count(&extra),
+        0,
+        "前置：在途发现未结束时不另起一批"
+    );
+    actions.extend(extra);
     assert!(op(&m, "跟进").proven_turns.is_empty());
     let (_, rest) = replies_until_next_discovery(&mut m, &mock, actions);
-    assert!(!rest.is_empty(), "登记前回读答复后必须随即发起下一次发现");
+    assert!(
+        !rest.is_empty(),
+        "拿到 X 前的回读答复后必须随即发起下一次发现"
+    );
     assert!(
         op(&m, "跟进").proven_turns.is_empty(),
-        "登记前发起的那次回读不能解开门槛"
+        "拿到 X 之前发起的那次回读即使没有 X 也不能定案"
     );
     let after = replies(&mut m, &mock, rest);
     assert!(discovery_count(&after) >= 1, "第二次回读必须真实完成");
-    assert!(proven(&m, "跟进", "T1"), "第二次答复仍在进行后才并入 T1");
+    assert!(
+        proven(&m, "跟进", "T1"),
+        "拿到 X 后发起的回读没有 X，才并入 T1"
+    );
 }
 
 #[test]
-fn d1_门槛多个新轮按首轮身份不明() {
+fn d1_门槛多个新轮只配等于提交号的那个() {
     let (mut m, mut mock) = gate_setup();
     complete(&mut m, &mut mock, C, "T1", "completed");
     let turns = mock.threads.get_mut(C).unwrap()["turns"]
@@ -453,8 +534,26 @@ fn d1_门槛多个新轮按首轮身份不明() {
     turns.push(json!({"id":"T3","status":"inProgress"}));
     let actions = complete(&mut m, &mut mock, P, T, "completed");
     replies(&mut m, &mock, actions);
-    assert!(op(&m, "跟进").proven_turns.is_empty());
-    assert_eq!(op(&m, "跟进").failure.as_deref(), Some("首轮身份不明"));
+    assert!(
+        op(&m, "跟进").proven_turns.is_empty(),
+        "没拿到 X 时多个新轮都不配"
+    );
+    assert_eq!(
+        op(&m, "跟进").failure,
+        None,
+        "没拿到 X 时不能判首轮身份不明"
+    );
+    // T3 才是这次跟进开的轮；T2 是别的来源。
+    let actions = send_input_output(&mut m, "跟进", "T3");
+    replies(&mut m, &mock, actions);
+    assert!(proven(&m, "跟进", "T3"), "轮号等于 X 的 T3 必须配上");
+    assert!(!proven(&m, "跟进", "T2"), "别的新轮 T2 不能配给这次跟进");
+    assert!(!proven(&m, "跟进", "T1"));
+    assert_ne!(
+        op(&m, "跟进").failure.as_deref(),
+        Some("首轮身份不明"),
+        "按 X 精确定案后不能判首轮身份不明"
+    );
 }
 
 #[test]
@@ -471,7 +570,12 @@ fn d1_门槛等待位被接手先登记者并入旧轮() {
     );
     complete(&mut m, &mut mock, C, "T1", "completed");
     apply(&mut m, mock.turn_started(C, "T2"));
-    assert!(proven(&m, "跟进二", "T2"), "新轮配给接手等待位的第二次操作");
+    assert!(
+        op(&m, "跟进二").proven_turns.is_empty(),
+        "没拿到 X 之前新轮不能配给第二次操作"
+    );
+    send_input_output(&mut m, "跟进二", "T2");
+    assert!(proven(&m, "跟进二", "T2"), "X 轮配给接手等待位的第二次操作");
     let actions = complete(&mut m, &mut mock, C, "T2", "completed");
     replies(&mut m, &mock, actions);
     let mut all = finish(&mut m, &mut mock);
@@ -611,13 +715,15 @@ fn d1_长历史门槛开着时数据不变不能一直重读() {
         m.relations.aux.observed[C].len() <= 16,
         "前置：本地只留最近 16 轮"
     );
+    parent_raw_seen(&mut m);
     wait_terminal_snapshot(&mut m, "等待");
     send_input_started(&mut m, "跟进");
     assert!(
         op(&m, "跟进").send_input_gate.is_some(),
         "前置：门槛在 T18 上"
     );
-    let mut rest = complete(&mut m, &mut mock, P, T, "completed");
+    let mut rest = send_input_output(&mut m, "跟进", "随机-并入");
+    rest.extend(complete(&mut m, &mut mock, P, T, "completed"));
     let mut batches = 0;
     while !rest.is_empty() && batches < 8 {
         let (_, next) = replies_until_next_discovery(&mut m, &mock, rest);
@@ -634,7 +740,10 @@ fn d1_长历史门槛开着时数据不变不能一直重读() {
             .any(|turn| turn.turn == "T01"),
         "比保留窗口还早的已结束轮不能重新进入本地轮表"
     );
-    assert!(proven(&m, "跟进", "T18"), "回读说 T18 仍在进行，应并入 T18");
+    assert!(
+        proven(&m, "跟进", "T18"),
+        "拿到随机 X 后回读没有 X 且 T18 仍在进行，应并入 T18"
+    );
 }
 
 #[test]
@@ -648,9 +757,10 @@ fn d1_回读缺门槛旧轮时窗口外旧轮不触发配对() {
         send_input_completed(&mut m, &item);
         apply(&mut m, mock.turn_started(C, &format!("T{:02}", i + 1)));
     }
+    parent_raw_seen(&mut m);
     wait_terminal_snapshot(&mut m, "等待");
     send_input_started(&mut m, "跟进");
-    // 回读暂时还没看到 Tk；此时保留窗口外的已结束轮也不能借着重放进配对。
+    // 回读暂时还没看到 Tk；没拿到 X 时保留窗口外的已结束轮也不能借着重放进配对。
     mock.threads.get_mut(C).unwrap()["turns"]
         .as_array_mut()
         .unwrap()
@@ -663,8 +773,12 @@ fn d1_回读缺门槛旧轮时窗口外旧轮不触发配对() {
         "保留窗口外的旧轮不能触发首轮身份不明"
     );
     assert!(
+        op(&m, "跟进").proven_turns.is_empty(),
+        "保留窗口外的旧轮不能配给这次跟进"
+    );
+    assert!(
         op(&m, "跟进").send_input_gate_open(),
-        "回读没有看到 Tk 时门槛应保持未决"
+        "没拿到 X 时门槛应保持未决"
     );
 }
 
@@ -687,13 +801,15 @@ fn d1_短历史门槛开着时数据不变不重读() {
         m.relations.aux.observed[C].len() <= 16,
         "前置：本地只留最近 16 轮"
     );
+    parent_raw_seen(&mut m);
     wait_terminal_snapshot(&mut m, "等待");
     send_input_started(&mut m, "跟进");
     assert!(
         op(&m, "跟进").send_input_gate.is_some(),
         "前置：门槛在 T10 上"
     );
-    let mut rest = complete(&mut m, &mut mock, P, T, "completed");
+    let mut rest = send_input_output(&mut m, "跟进", "随机-并入");
+    rest.extend(complete(&mut m, &mut mock, P, T, "completed"));
     let mut batches = 0;
     while !rest.is_empty() && batches < 8 {
         let (_, next) = replies_until_next_discovery(&mut m, &mock, rest);
@@ -704,7 +820,10 @@ fn d1_短历史门槛开着时数据不变不重读() {
         batches <= 3,
         "数据不变时不能一批接一批重读：已读 {batches} 批"
     );
-    assert!(proven(&m, "跟进", "T10"), "回读说 T18 仍在进行，应并入 T10");
+    assert!(
+        proven(&m, "跟进", "T10"),
+        "拿到随机 X 后回读没有 X 且 T10 仍在进行，应并入 T10"
+    );
 }
 
 #[test]
@@ -718,19 +837,24 @@ fn d1_登记前未见的更早已结束轮不能当新轮() {
     let _ = mock.turn_completed(C, "T0", "completed");
     apply(&mut m, mock.turn_started(C, "T1"));
     notify(&mut m, "thread/goal/cleared", json!({"threadId":C}));
+    parent_raw_seen(&mut m);
     wait_terminal_snapshot(&mut m, "等待");
     send_input_started(&mut m, "跟进");
     assert!(
         op(&m, "跟进").send_input_gate.is_some(),
         "前置：门槛在 T1 上"
     );
-    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    let mut actions = send_input_output(&mut m, "跟进", "随机-并入");
+    actions.extend(complete(&mut m, &mut mock, P, T, "completed"));
     replies(&mut m, &mock, actions);
     assert!(
         !proven(&m, "跟进", "T0"),
-        "更早结束的 T0 不是这次跟进的新轮"
+        "更早结束的 T0 不等于 X，不是这次跟进的新轮"
     );
-    assert!(proven(&m, "跟进", "T1"), "回读说 T1 仍在进行，应并入 T1");
+    assert!(
+        proven(&m, "跟进", "T1"),
+        "拿到 X 后回读没有 X 且 T1 仍在进行，应并入 T1"
+    );
 }
 
 #[test]
@@ -744,12 +868,14 @@ fn d1_本地观察缺失时登记前的旧轮仍不能当新轮() {
     let _ = mock.turn_completed(C, "T0", "completed");
     apply(&mut m, mock.turn_started(C, "T1"));
     notify(&mut m, "thread/goal/cleared", json!({"threadId":C}));
+    parent_raw_seen(&mut m);
     wait_terminal_snapshot(&mut m, "等待");
     send_input_started(&mut m, "跟进");
-    // 模拟本地观察记录受容量压力清掉；此时保留窗口跳过帮不上忙，
-    // 仍必须由「排在 Tk 前面的回读轮并入基线」挡住 T0。
+    assert!(op(&m, "跟进").send_input_gate_open(), "前置：门槛开着");
+    // 模拟本地观察记录受容量压力清掉；回读重放进来的 T0 不等于 X，仍不能配上。
     m.relations.aux.observed.remove(C);
-    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    let mut actions = send_input_output(&mut m, "跟进", "随机-并入");
+    actions.extend(complete(&mut m, &mut mock, P, T, "completed"));
     replies(&mut m, &mock, actions);
     assert!(
         !proven(&m, "跟进", "T0"),
@@ -759,7 +885,7 @@ fn d1_本地观察缺失时登记前的旧轮仍不能当新轮() {
 }
 
 #[test]
-fn d1_窗口内到达的新轮不能因批次晚完成判过期() {
+fn d1_提交号轮早于提交号到达且批次晚完成仍精确配上() {
     let (mut m, mut mock) = gate_setup();
     let mut actions = complete(&mut m, &mut mock, P, T, "completed");
     assert_eq!(discovery_count(&actions), 1, "前置：发现在途");
@@ -773,13 +899,23 @@ fn d1_窗口内到达的新轮不能因批次晚完成判过期() {
     assert_eq!(
         op(&m, "跟进").failure,
         None,
-        "T2 在完成后第 29 秒到达，不能判过期"
+        "批次在 Tk 完成后 31 秒才答完，也不能判过期"
     );
-    assert!(proven(&m, "跟进", "T2"), "窗口内到达的 T2 应配给这次跟进");
+    assert!(
+        op(&m, "跟进").proven_turns.is_empty(),
+        "没拿到 X 时回读里的 T2 不能配给这次跟进"
+    );
+    let actions = send_input_output(&mut m, "跟进", "T2");
+    replies(&mut m, &mock, actions);
+    assert!(
+        proven(&m, "跟进", "T2"),
+        "已观察到的 T2 等于 X，拿到 X 时配上"
+    );
+    assert!(!proven(&m, "跟进", "T1"));
 }
 
 #[test]
-fn d1_缺状态的轮不能证明没有新轮() {
+fn d1_缺状态的提交号轮不能被判成并入() {
     let (mut m, mut mock) = gate_setup();
     complete(&mut m, &mut mock, C, "T1", "completed");
     mock.threads.get_mut(C).unwrap()["turns"]
@@ -789,8 +925,15 @@ fn d1_缺状态的轮不能证明没有新轮() {
     let actions = complete(&mut m, &mut mock, P, T, "completed");
     replies(&mut m, &mock, actions);
     assert!(
+        op(&m, "跟进").proven_turns.is_empty(),
+        "没拿到 X 时缺状态的 T2 和 T1 都不能配"
+    );
+    // X 就是缺状态的 T2：回读里出现 X，不能因为它缺状态就判成并入 T1。
+    let actions = send_input_output(&mut m, "跟进", "T2");
+    replies(&mut m, &mock, actions);
+    assert!(
         !proven(&m, "跟进", "T1"),
-        "回读里有缺状态的 T2，不能据此并入 T1"
+        "回读里有轮号等于 X 的 T2（缺状态），不能并入 T1"
     );
     apply(
         &mut m,
