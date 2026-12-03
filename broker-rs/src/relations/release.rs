@@ -91,6 +91,8 @@ impl Machine {
             resume_retried: false,
             stream_id: None,
             review_id: None,
+            oversize: None,
+            sent_conn_epoch: None,
             client: None,
             token: None,
             operation: Operation::ChildSubscription {
@@ -116,7 +118,10 @@ impl Machine {
         };
         let resume = context.method == "thread/resume";
         let old = self.relations.aux.released.get(thread).cloned();
-        if old.as_ref().is_some_and(|r| r.context == *context) {
+        if old
+            .as_ref()
+            .is_some_and(|r| r.context.same_request(context))
+        {
             return;
         }
         let op = self.relations.aux.next();
@@ -353,7 +358,11 @@ impl Machine {
                     ChildWaiter::Run { thread: root, .. } if ready => {
                         self.submit_stream(&root, actions)
                     }
-                    ChildWaiter::Discovery(id) => self.discovery_start_sources(id, actions),
+                    ChildWaiter::Discovery(id) => {
+                        // 屏障放行算一次进展：期限续到「现在加空闲期」，不超过硬上限。
+                        self.discovery_extend_deadline(id);
+                        self.discovery_start_sources(id, actions);
+                    }
                     _ => {}
                 }
             }
@@ -401,6 +410,8 @@ impl Machine {
                             .or_default()
                             .push("attachmentMissing".into());
                     }
+                    // 屏障到期也计入进展计时（attachmentMissing 照常记下）。
+                    self.discovery_extend_deadline(id);
                     self.discovery_start_sources(id, actions);
                 }
             }
@@ -465,7 +476,7 @@ impl Machine {
             }
             return;
         }
-        if released.context != *context {
+        if !released.context.same_request(context) {
             self.relations.aux.ignored_subscription_reply = true;
             return;
         }
@@ -486,6 +497,15 @@ impl Machine {
             }
             Some(Ok(value)) if value["status"] == "notSubscribed" => {
                 SubscriptionResult::NotSubscribed
+            }
+            Some(Err(_))
+                if released.resume
+                    && context.oversize == Some(crate::proto::UpstreamReply::Result)
+                    && self.oversize_result_target_known(context) =>
+            {
+                // 挂回判定不读正文；超限的结果回包已经足够证明挂回，只记该线程观察缺口。
+                self.invalidate_rollout_reads(Some(thread));
+                SubscriptionResult::Attached
             }
             _ => SubscriptionResult::Unknown,
         };

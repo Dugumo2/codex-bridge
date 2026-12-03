@@ -255,10 +255,23 @@ impl Machine {
             child.generation = state.next_page;
             child.pages += 1;
             live += 1;
-            actions.push(Action::Request(RequestContext { resume_retried: false, stream_id: None, review_id: None, client: None,
-                token: Some(read.token.claim.clone()), method: "thread/items/list".into(),
+            actions.push(Action::Request(RequestContext {
+                resume_retried: false,
+                stream_id: None,
+                review_id: None,
+                oversize: None,
+                sent_conn_epoch: None,
+                client: None,
+                token: Some(read.token.claim.clone()),
+                method: "thread/items/list".into(),
                 params: Some(json!({"threadId":child.item.locator.thread_id,"turnId":child.item.locator.turn_id,"cursor":child.cursor,"limit":PAGE_SIZE,"sortDirection":"asc"})),
-                operation: Operation::ChildResultRead { token: read.token.clone(), read_id: id, key: child.item.key.clone(), page_generation: child.generation } }));
+                operation: Operation::ChildResultRead {
+                    token: read.token.clone(),
+                    read_id: id,
+                    key: child.item.key.clone(),
+                    page_generation: child.generation,
+                },
+            }));
         }
     }
     pub fn child_result_reply(

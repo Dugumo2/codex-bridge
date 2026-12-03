@@ -1,6 +1,7 @@
 //! 整树停止：用户停止、名额让出、40 秒期限与 15 秒核实、多调用者、新成员纳入、--run 限定与冲突、
 //! 同步修改的忙判定与淘汰保护、所有内部停止来源升级为整树停止。
 use super::*;
+use crate::relations::TREE_DISCOVERY_HARD_MS;
 use crate::runs::{InterruptReason, RunState, RunStatus, StopOutcome};
 use crate::stop::tree::{TreePhase, TreeTrigger, FIRST_DELIVERY_MS, MAX_TREE_REQUESTS};
 
@@ -619,4 +620,196 @@ fn 直接停止树停止范围内的子线程_合并进树停止不误报已停�
     assert_eq!(reply["alreadyStopped"], false);
     assert_eq!(reply["stopOutcome"], "unconfirmed");
     assert_eq!(reply["threadId"], "子甲");
+}
+
+// 对应生命周期正常路径的另一侧：整树停止正常路径——发现如期完成、confirmed 恰好一次、
+// 发给上游的请求序列逐条相同、全程无告警。
+#[test]
+fn 整树停止_正常路径无误报() {
+    let mut s = Sim::new();
+    s.spawn_v1("子甲", "派生1", "子轮甲");
+    let start = s.log.len();
+    let (id, _) = stop(&mut s, OWNER, json!({"threadId": P}));
+    let actions = s.log[start..].to_vec();
+    super::lifecycle::assert_no_alarm(&actions);
+    // confirmed 恰好一次：答复交付一次且唯一。
+    let reply = s.response(&actions, id).expect("正常路径交付答复");
+    assert_eq!(reply["result"]["stopOutcome"], "confirmed");
+    assert_eq!(s.record().stop_outcome, Some(StopOutcome::Confirmed));
+    // 发现请求序列与旧行为逐条相同：两个分页来源、已加载清单、成员核实读。
+    let methods: Vec<&str> = actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Request(c)
+                if matches!(c.operation, crate::claim::Operation::Discovery { .. }) =>
+            {
+                Some(c.method.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "thread/list",
+            "thread/list",
+            "thread/loaded/list",
+            "thread/list",
+            "thread/list",
+            "thread/loaded/list"
+        ],
+        "发现请求序列逐条不变（两轮发现各三条）"
+    );
+}
+
+// 整树停止遇到慢上游——四个观察点分开断言。
+#[test]
+fn 整树停止_慢上游四观察点() {
+    let mut s = Sim::new();
+    s.spawn_v1("子甲", "派生1", "子轮甲");
+    // 子乙只能从分页发现：上游清单列出它且轮次绑定就绪（中断可授权），
+    // 但 broker 没有血缘与成员痕迹——发现完成才纳入范围。
+    s.mock.register("子乙", Some(P), "v1", false, false);
+    s.children.entry(P.into()).or_default().push("子乙".into());
+    s.m.relations.bindings.insert(
+        ("子乙".into(), "子轮乙".into()),
+        crate::relations::types::ActivityBinding {
+            thread_id: "子乙".into(),
+            turn_id: "子轮乙".into(),
+            run_id: R.into(),
+            parent_thread_id: P.into(),
+            evidence: crate::relations::types::BindingEvidence::V1Spawn,
+            operation: crate::relations::types::EvidenceKey {
+                parent_thread_id: P.into(),
+                parent_turn_id: T.into(),
+                item_id: "派生乙".into(),
+            },
+            status: crate::relations::types::BindingStatus::Bound,
+        },
+    );
+    s.turns
+        .insert("子乙".into(), vec![("子轮乙".into(), "inProgress".into())]);
+    s.hold.push(("thread/list".into(), String::new()));
+    s.hold.push(("thread/loaded/list".into(), String::new()));
+    let (id, actions) = stop(&mut s, OWNER, json!({"threadId": P}));
+    // 观察点 1：已知成员的中断在停止开始那一步就发出，不等发现。
+    assert_eq!(s.interrupts(&actions, "子甲"), 1, "已知成员立即中断");
+    assert_eq!(s.interrupts(&actions, "子乙"), 0, "分页成员此刻不中断");
+    // 慢上游但有进展：第 15 秒分页回包（续期），第 30 秒已加载清单回包，发现在这一步完成。
+    let mut early = s.advance(15_000);
+    early.extend(s.release("thread/list", ""));
+    early.extend(s.advance(15_000));
+    assert_eq!(s.interrupts(&s.log, "子乙"), 0, "发现完成前分页成员不中断");
+    // 观察点 2：分页成员的中断恰好在发现完成（晚于 20 秒）的那一步发出。
+    let step = s.release("thread/loaded/list", "");
+    assert_eq!(
+        s.interrupts(&step, "子乙"),
+        1,
+        "分页成员在第 30 秒发现完成那一步中断"
+    );
+    assert!(s.response(&early, id).is_none() && s.response(&step, id).is_none());
+    // 观察点 3：首次答复在第 40 秒给出 unconfirmed，不早不晚。
+    let before = s.advance(9_999);
+    assert!(s.response(&before, id).is_none(), "40 秒前不交付答复");
+    let at40 = s.advance(1);
+    let reply = s.response(&at40, id).expect("第 40 秒交付首次答复");
+    assert_eq!(reply["result"]["stopOutcome"], "unconfirmed");
+    // 观察点 4：成员落定后，后台最终写成 confirmed。
+    for _ in 0..40 {
+        if s.record().stop_outcome == Some(StopOutcome::Confirmed) {
+            break;
+        }
+        s.advance(5_000);
+    }
+    assert_eq!(
+        s.record().stop_outcome,
+        Some(StopOutcome::Confirmed),
+        "发现完整、成员落定后写成 confirmed"
+    );
+}
+
+// 整树停止发现慢上游——各观察点仍按进展续期，收不齐时 120 秒硬上限判 timeout。
+#[test]
+fn 整树停止_慢上游一百二十秒硬上限() {
+    let mut s = Sim::new();
+    s.spawn_v1("子甲", "派生1", "子轮甲");
+    // 来源请求扣住不回，发现永远收不齐；另发合成回包模拟上游慢但有进展。
+    s.hold.push(("thread/list".into(), String::new()));
+    s.hold.push(("thread/loaded/list".into(), String::new()));
+    s.hold.push(("thread/loaded/list".into(), String::new()));
+    let (_id, _) = stop(&mut s, OWNER, json!({"threadId": P}));
+    let tree = s.tree_op().unwrap();
+    let op =
+        *s.m.relations
+            .discoveries
+            .iter()
+            .find(|(_, d)| {
+                matches!(d.caller, crate::relations::DiscoveryCaller::TreeStop { tree_op, .. }
+                if tree_op == tree)
+            })
+            .map(|(op, _)| op)
+            .expect("整树停止登记了发现");
+    let t0 = s.m.clock.mono_ms;
+    let reply = |s: &mut Sim| {
+        let generation = s.m.relations.discoveries[&op].generation;
+        s.apply(Event::Reply {
+            context: crate::claim::RequestContext {
+                resume_retried: false,
+                stream_id: None,
+                review_id: None,
+                oversize: None,
+                sent_conn_epoch: None,
+                client: None,
+                token: None,
+                operation: crate::claim::Operation::Discovery {
+                    op_id: op,
+                    generation,
+                },
+                method: "thread/read".into(),
+                params: Some(json!({"threadId": "子甲"})),
+            },
+            result: Ok(json!({"thread": {"id": "子甲", "status": {"type": "idle"}}})),
+        })
+    };
+    // 观察点 1：19 秒，无回包未到期。
+    s.advance(19_000);
+    assert!(s.m.discovery_outcome(op).is_none(), "期限内不判超时");
+    // 观察点 2—4：慢上游持续给回包，期限续期但不超过硬上限。
+    let mut last_deadline = s.m.relations.discoveries[&op].deadline_ms;
+    for _ in 0..3 {
+        reply(&mut s);
+        let deadline = s.m.relations.discoveries[&op].deadline_ms;
+        assert!(
+            deadline > last_deadline && deadline <= t0 + TREE_DISCOVERY_HARD_MS,
+            "期限续期不越界"
+        );
+        last_deadline = deadline;
+        assert!(s.m.discovery_outcome(op).is_none(), "续期内不判超时");
+        s.advance(15_000);
+    }
+    // 推进到 120 秒硬上限：判 timeout。
+    for _ in 0..16 {
+        if s.m.discovery_outcome(op).is_some() {
+            break;
+        }
+        let left =
+            s.m.relations
+                .discoveries
+                .get(&op)
+                .map(|d| d.deadline_ms.saturating_sub(s.m.clock.mono_ms))
+                .unwrap_or(1);
+        s.advance(left.max(1));
+        if !s.m.relations.discoveries.contains_key(&op) {
+            break;
+        }
+        reply(&mut s);
+    }
+    let outcome = s.m.discovery_outcome(op).expect("硬上限到期发现已结束");
+    assert!(
+        outcome
+            .state
+            .incomplete_reasons
+            .contains(&"timeout".to_owned()),
+        "120 秒硬上限判 timeout"
+    );
 }

@@ -385,11 +385,44 @@ pub struct RequestContext {
     pub stream_id: Option<u64>,
     /// 每个实际发出的审查请求有独立标识，普通回包与迟到收尾共用一次计数结算。
     pub review_id: Option<u64>,
+    /// 传输层在回包入口带来的超限类型身份；发出请求时一律为 `None`。
+    /// 业务判断只信这个字段，不从客户端可见的 JSON 错误对象反推。
+    pub oversize: Option<proto::UpstreamReply>,
+    /// 转发的 `thread/resume` 发出时的 app-server 连接代次；按请求随上下文携带，
+    /// 只有这个回包来自同一条连接时才凭超限结果记订阅事实。
+    pub sent_conn_epoch: Option<u64>,
     pub client: Option<ClientRequest>,
     pub token: Option<ClaimToken>,
     pub operation: Operation,
     pub method: String,
     pub params: Option<Value>,
+}
+
+impl RequestContext {
+    /// 是否为同一个已发出请求的回包；`oversize` 是回包入口补上的传输身份，不属于请求身份。
+    pub(crate) fn same_request(&self, other: &Self) -> bool {
+        let Self {
+            resume_retried,
+            stream_id,
+            review_id,
+            oversize: _,
+            sent_conn_epoch,
+            client,
+            token,
+            operation,
+            method,
+            params,
+        } = self;
+        resume_retried == &other.resume_retried
+            && stream_id == &other.stream_id
+            && review_id == &other.review_id
+            && sent_conn_epoch == &other.sent_conn_epoch
+            && client == &other.client
+            && token == &other.token
+            && operation == &other.operation
+            && method == &other.method
+            && params == &other.params
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -914,7 +947,15 @@ pub fn step(mut state: Machine, event: Event) -> (Machine, Vec<Action>) {
                 attempt,
             } = &context.operation
             {
-                state.lifecycle_reply(thread, operation, *attempt, Err(error), false, &mut actions);
+                state.lifecycle_reply(
+                    thread,
+                    operation,
+                    *attempt,
+                    Err(error),
+                    None,
+                    false,
+                    &mut actions,
+                );
             } else {
                 state.apply_reply(context, Err(error), &mut actions)
             }
@@ -1054,7 +1095,13 @@ pub fn step(mut state: Machine, event: Event) -> (Machine, Vec<Action>) {
             conn_epoch,
             result,
         } => state.rollout_read_done(id, &thread, conn_epoch, result, &mut actions),
-        Event::ObservationGap { thread } => state.invalidate_rollout_reads(thread.as_deref()),
+        Event::ObservationGap { thread } => {
+            // 没认领也没订阅的线程号按全局缺口处理，不为它建线程状态（已定事项 10）。
+            let thread = thread
+                .as_deref()
+                .filter(|t| state.claims.contains_key(*t) || state.records.contains_key(*t));
+            state.invalidate_rollout_reads(thread)
+        }
     }
     if let Some(thread) = settled_goal {
         state.abandoned_root_goal_settled(&thread, &mut actions);
@@ -1467,6 +1514,8 @@ impl Machine {
                     resume_retried: false,
                     stream_id: None,
                     review_id: None,
+                    oversize: None,
+                    sent_conn_epoch: None,
                     client: None,
                     token: self.token(&thread_id),
                     operation: Operation::ResumeBarrier,
@@ -1494,10 +1543,14 @@ impl Machine {
             }
         }
         let stream_id = ReqKind::from_method(&request.method).map(|_| self.reserve_stream_slot());
+        let sent_conn_epoch =
+            (request.method == "thread/resume").then_some(self.relations.conn_epoch);
         actions.push(Action::Request(RequestContext {
             resume_retried: false,
             stream_id,
             review_id: None,
+            oversize: None,
+            sent_conn_epoch,
             token: thread_id.as_deref().and_then(|t| self.token(t)),
             method: request.method.clone(),
             params: request.params.clone(),
@@ -1685,6 +1738,8 @@ impl Machine {
             resume_retried: false,
             stream_id,
             review_id: None,
+            oversize: None,
+            sent_conn_epoch: None,
             client: Some(request.clone()),
             token: Some(ClaimToken {
                 thread_id: thread_id.into(),
@@ -1729,14 +1784,22 @@ impl Machine {
             attempt,
         } = &context.operation
         {
-            self.lifecycle_reply(thread, operation, *attempt, result, true, actions);
+            self.lifecycle_reply(
+                thread,
+                operation,
+                *attempt,
+                result,
+                context.oversize,
+                true,
+                actions,
+            );
             return;
         }
         self.release_stream_slot(context.stream_id);
         if self.closing {
             if let Operation::ResultRead(read) = &context.operation {
                 if !self.runs_finalized {
-                    self.run_result_reply(read.clone(), result, actions);
+                    self.run_result_reply(read.clone(), result, context.oversize, actions);
                 }
             } else {
                 self.deliver(&context, result, actions);
@@ -1879,7 +1942,9 @@ impl Machine {
                 self.breaker_probe_reply(*generation, actions)
             }
             Operation::Lifecycle { .. } => unreachable!("生命周期回包已分派"),
-            Operation::ResultRead(read) => self.run_result_reply(read.clone(), result, actions),
+            Operation::ResultRead(read) => {
+                self.run_result_reply(read.clone(), result, context.oversize, actions)
+            }
             Operation::ContinueResume => self.continue_reply(&context, result, actions),
             Operation::ContinueRead(_) | Operation::GoalRestore(_) => {
                 unreachable!("续跑与目标恢复的读回包已在学习事实之前分派")
@@ -3211,7 +3276,15 @@ impl Machine {
         if self.closing {
             return;
         }
-        let Ok(value) = result else { return };
+        let value = match result {
+            Ok(value) => value,
+            Err(_) => {
+                if let Some(kind) = context.oversize {
+                    self.oversize_reply_state(context, kind, actions);
+                }
+                return;
+            }
+        };
         if matches!(
             context.method.as_str(),
             "thread/start" | "thread/resume" | "thread/fork"
@@ -3306,6 +3379,71 @@ impl Machine {
                 self.guard_goal(thread_id, None, loop_guard::GoalSource::Reply);
                 self.learn_goal(thread_id, false, actions);
             }
+        }
+    }
+
+    /// 超限结果回包是否确知作用于这个裸线程；转发请求还要求仍处在发出时的连接代次。
+    pub(crate) fn oversize_result_target_known(&self, context: &RequestContext) -> bool {
+        // 裸线程号：无 history，path 缺省或空串。
+        let bare = context.params.as_ref().is_some_and(|params| {
+            params.get("history").is_none()
+                && match params.get("path") {
+                    None | Some(Value::Null) => true,
+                    Some(Value::String(path)) => path.is_empty(),
+                    Some(_) => false,
+                }
+        });
+        bare && (!matches!(context.operation, Operation::Forward)
+            || context.sent_conn_epoch == Some(self.relations.conn_epoch))
+    }
+
+    /// 上游回包超过消息上限被丢弃时，broker 记什么、不记什么。
+    /// 只处理转发请求；broker 自己发的请求由 `apply_reply` 各自的失败分支处理。
+    fn oversize_reply_state(
+        &mut self,
+        context: &RequestContext,
+        kind: proto::UpstreamReply,
+        actions: &mut Vec<Action>,
+    ) {
+        if context.operation != Operation::Forward {
+            return;
+        }
+        let thread_id = thread_id(&context.params);
+        match context.method.as_str() {
+            "thread/resume" if kind == proto::UpstreamReply::Result => {
+                let Some(thread_id) = thread_id else {
+                    self.invalidate_rollout_reads(None);
+                    return;
+                };
+                if self.oversize_result_target_known(context) {
+                    // 订阅事实照记，索引字段不学，记该线程一次观察缺口。
+                    self.record(thread_id).subscribed = true;
+                    self.invalidate_rollout_reads(Some(thread_id));
+                } else {
+                    // 不记订阅、不学索引：记全局观察缺口并写一条带请求线程号的告警。
+                    self.invalidate_rollout_reads(None);
+                    actions.push(Action::Warn(format!(
+                        "thread/resume（线程 {thread_id}）的上游回包超过上限已丢弃，记一次全局观察缺口"
+                    )));
+                }
+            }
+            "thread/fork" => {
+                // 什么都不学；记全局观察缺口；结果回包附一条带源线程号的告警。
+                self.invalidate_rollout_reads(None);
+                if kind == proto::UpstreamReply::Result {
+                    actions.push(Action::Warn(format!(
+                        "thread/fork{}的上游回包超过上限已丢弃，记一次全局观察缺口",
+                        thread_id
+                            .map(|t| format!("（线程 {t}）"))
+                            .unwrap_or_default()
+                    )));
+                }
+            }
+            // 只读请求：不记任何状态。
+            "thread/read" | "thread/turns/list" | "thread/items/list" | "thread/goal/get" => {}
+            // 其他带线程号、有副作用的转发请求（含 thread/resume 的错误回包）：不学回包内容，
+            // 记该线程一次观察缺口；不带线程号的记全局缺口。
+            _ => self.invalidate_rollout_reads(thread_id),
         }
     }
 
@@ -3611,6 +3749,8 @@ impl Machine {
                         resume_retried: false,
                         stream_id: None,
                         review_id: None,
+                        oversize: None,
+                        sent_conn_epoch: None,
                         client: None,
                         params: Some(json!({"threadId": token.thread_id})),
                         token: Some(token),
@@ -3820,6 +3960,8 @@ impl Machine {
             resume_retried: false,
             stream_id: None,
             review_id: None,
+            oversize: None,
+            sent_conn_epoch: None,
             client: context.client.clone(),
             token: self.token(thread_id),
             operation: Operation::InterruptRetry {

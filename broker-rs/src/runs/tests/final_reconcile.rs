@@ -48,7 +48,7 @@ fn 旧分页补读在新汇总结束后只更新旧轮() {
     carrier(&mut m, &token, id, "新汇总");
     completed(&mut m, "新汇总", "completed", "最新输出");
     m.run_released(R, ReleaseKind::Natural, &mut vec![]);
-    m.run_result_reply(read, Ok(json!({"data":[{"turnId":"原轮","item":{"type":"agentMessage","text":"补读旧文本","phase":"final_answer"}}],"nextCursor":null})), &mut vec![]);
+    m.run_result_reply(read, Ok(json!({"data":[{"turnId":"原轮","item":{"type":"agentMessage","text":"补读旧文本","phase":"final_answer"}}],"nextCursor":null})), None, &mut vec![]);
     let r = &m.runs.runs[R];
     assert_eq!(
         r.turns.iter().find(|t| t.turn_id == "原轮").unwrap().output,
@@ -113,6 +113,7 @@ fn full与分页都先分类且同轮真实输入仍保留() {
                         &items,
                         None,
                     )),
+                    None,
                     &mut vec![],
                 );
             } else {
@@ -398,6 +399,7 @@ fn 首采样final早于client_id核实时完成壳隔离后补读() {
                 &items,
                 None,
             )),
+            None,
             &mut vec![],
         );
         m.run_released(R, ReleaseKind::Natural, &mut vec![]);
