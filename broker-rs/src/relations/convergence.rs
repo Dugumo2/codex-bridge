@@ -137,11 +137,33 @@ impl Machine {
         let super::facts::ParentRun::Own { run, .. } = self.parent_run(parent, parent_turn) else {
             return;
         };
-        let Some(states) = item
+        // v2 没有 agentsStates；subAgentActivity 的 completed 只表示父快照看到子代理完成，
+        // 与 v1 一样只登记核实提示，不直接结束子轮。
+        let mut fallback_states = serde_json::Map::new();
+        let states = if let Some(states) = item
             .get("agentsStates")
             .and_then(serde_json::Value::as_object)
-        else {
-            return;
+        {
+            states
+        } else {
+            let Some(agent_thread) = item
+                .get("agentThreadId")
+                .and_then(serde_json::Value::as_str)
+                .filter(|thread| !thread.is_empty())
+            else {
+                return;
+            };
+            if item.get("type").and_then(serde_json::Value::as_str) != Some("subAgentActivity")
+                || item.get("kind").and_then(serde_json::Value::as_str) != Some("completed")
+                || !item_completed
+            {
+                return;
+            }
+            fallback_states.insert(
+                agent_thread.into(),
+                serde_json::json!({"status":"completed"}),
+            );
+            &fallback_states
         };
         for (thread, state) in states {
             if !self
