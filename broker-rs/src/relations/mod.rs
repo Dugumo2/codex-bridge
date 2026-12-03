@@ -662,8 +662,8 @@ impl Machine {
 
     /// 证据仍可授予新绑定：未过期、父轮未结束、连接未换代、运行未撤权。
     pub(crate) fn evidence_valid(&self, op: &EvidenceOperation, now_ms: u64) -> bool {
-        !op.parent_ended
-            && now_ms < op.expires_at_ms
+        (!op.parent_ended || op.send_input_gate.is_some())
+            && (now_ms < op.expires_at_ms || op.send_input_gate.is_some())
             && op.conn_epoch == self.relations.conn_epoch
             && op.outcome == EvidenceOutcome::Pending
             && self

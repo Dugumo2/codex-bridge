@@ -519,6 +519,7 @@ impl Machine {
         if facts.discovery_covered_epoch != Some(facts.work_epoch)
             || !facts.discovery.complete
             || self.snapshot_hint_needs_verify(run)
+            || self.send_input_gate_needs_discovery(run)
         {
             self.convergence_discover(run, actions);
             return;
@@ -617,6 +618,13 @@ impl Machine {
             actions,
         );
         let generation = self.relations.discoveries[&op].generation;
+        for operation in self.relations.operations.values_mut() {
+            if operation.run_id == run {
+                if let Some(gate) = operation.send_input_gate.as_mut() {
+                    gate.discovery_needed = false;
+                }
+            }
+        }
         let hint_upper = self.convergences.ledgers[run].snapshot_hint_seq;
         let progress = self.convergences.progress.get_mut(run).expect("进度存在");
         progress.discovery = Some((op, epoch));
@@ -679,6 +687,7 @@ impl Machine {
         if !result.cancelled && result.state.complete && facts.work_epoch == work_epoch {
             (newer_hint, _) =
                 self.convergence_answer_snapshot_hints(run, &result.verified_threads, batch_upper);
+            self.resolve_send_input_gates_from_discovery(run, &result.verified_threads, actions);
         }
         let hint_pending = self.snapshot_hint_needs_verify(run);
         if !result.cancelled

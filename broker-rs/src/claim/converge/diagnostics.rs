@@ -487,6 +487,7 @@ mod tests {
                 expires_at_ms: 1,
                 parent_ended: true,
                 failure: Some(SENTINEL.into()),
+                send_input_gate: None,
             },
         );
         machine
