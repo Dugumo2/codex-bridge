@@ -1,6 +1,6 @@
 //! 没有 raw 的 v2 跟进：从会话文件（rollout jsonl）补开始记录与消费记录。
 //!
-//! 上游只有 thread/start 能打开 raw，跨重启 `--resume` 的线程没有 raw，原来只能宽松配对。
+//! 上游只有 thread/start 能为根线程打开 raw，子线程继承父线程的开关（0.169.1 起）；跨重启 `--resume` 的根线程及其新派生的子线程都没有 raw，原来只能宽松配对。
 //! Codex 把每个线程写进会话文件，路径在 thread/read 回包的 `thread.path`：
 //! - 父线程文件里有协作工具调用（`function_call`，`call_id` 等于 Interacted 的条目 id），
 //!   由此知道是 followup_task 还是 send_message，以及目标与正文摘要；
