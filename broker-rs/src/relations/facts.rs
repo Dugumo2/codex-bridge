@@ -667,10 +667,21 @@ impl Machine {
                 self.block_late_operation(&key, &owner, kind, &receivers, "已因容量淘汰", actions);
                 return;
             }
-            if !run_id.is_empty() && self.evicted_saturated(&run_id) {
+            if let Some(owner) = self.evicted_turn_owner(&key) {
                 self.block_late_operation(
                     &key,
-                    &run_id,
+                    &owner,
+                    kind,
+                    &receivers,
+                    "所属运行的淘汰标记已满、按父轮记过",
+                    actions,
+                );
+                return;
+            }
+            if let Some(owner) = self.evicted_saturated_owner(parent, &run_id) {
+                self.block_late_operation(
+                    &key,
+                    &owner,
                     kind,
                     &receivers,
                     "所属运行的淘汰标记已达上限",
@@ -2225,24 +2236,9 @@ impl Machine {
             .retain(|_, (_, at_epoch, at)| {
                 *at_epoch == epoch && now < at.saturating_add(GATE_MAX_MS)
             });
-        let floor = (
-            epoch,
-            EvidenceKey {
-                parent_thread_id: String::new(),
-                parent_turn_id: String::new(),
-                item_id: String::new(),
-            },
-        );
         self.relations.aux.evicted_runs.retain(|_, bucket| {
-            if bucket
-                .keys
-                .first()
-                .is_some_and(|(at_epoch, _)| *at_epoch != epoch)
-            {
-                bucket.keys = bucket.keys.split_off(&floor);
-            }
-            bucket.saturated = bucket.saturated.filter(|at_epoch| *at_epoch == epoch);
-            !bucket.keys.is_empty() || bucket.saturated.is_some()
+            bucket.keep_epoch(epoch);
+            !bucket.is_empty()
         });
         self.relations
             .aux
@@ -2323,12 +2319,7 @@ impl Machine {
                 .min_by_key(|(_, _, registered)| *registered);
             if let Some((key, child, _)) = oldest_gate {
                 self.expire_send_input_gate(&key, &child, actions);
-                let run_id = self
-                    .relations
-                    .operations
-                    .get(&key)
-                    .map(|op| op.run_id.clone())
-                    .unwrap_or_default();
+                let run_id = self.evicted_marker_run(&key);
                 self.relations.operations.remove(&key);
                 self.relations.aux.v2_receiver_paths.remove(&key);
                 self.note_evicted_operation(key, run_id);
@@ -2347,12 +2338,7 @@ impl Machine {
             let Some(oldest) = oldest else {
                 return false;
             };
-            let run_id = self
-                .relations
-                .operations
-                .get(&oldest)
-                .map(|op| op.run_id.clone())
-                .unwrap_or_default();
+            let run_id = self.evicted_marker_run(&oldest);
             self.relations.operations.remove(&oldest);
             self.relations.aux.v2_receiver_paths.remove(&oldest);
             self.note_evicted_operation(oldest, run_id);
@@ -2360,8 +2346,21 @@ impl Machine {
         true
     }
 
+    /// 被淘汰操作的标记记到哪个运行。判据前提是 Revoked 只由运行回收写入：运行回收
+    /// （prune_contexts）只把它的旧操作改成 Revoked、当场清掉整桶，此后再没有清理点；
+    /// 这些旧操作的标记不能重建桶，转入有界小桶照样挡。
+    fn evicted_marker_run(&self, key: &EvidenceKey) -> String {
+        self.relations
+            .operations
+            .get(key)
+            .filter(|op| op.outcome != EvidenceOutcome::Revoked)
+            .map(|op| op.run_id.clone())
+            .unwrap_or_default()
+    }
+
     /// 记下被容量淘汰的操作键，挡住同一键迟到通知重新开户。有所属运行的按运行精确保留，
-    /// 运行满 `MAX_EVICTED_PER_RUN` 后只记达到上限；运行号为空的进有界小桶，满了丢最早的。
+    /// 满 `MAX_EVICTED_PER_RUN` 后按父轮记，父轮也满了才记达到上限；写入前先截掉旧代际，
+    /// 换代后首次 facts_expire 之前旧键不能把新代际误标满额。运行号为空的进有界小桶，满了丢最早的。
     fn note_evicted_operation(&mut self, key: EvidenceKey, run_id: String) {
         let (epoch, now) = (self.relations.conn_epoch, self.clock.mono_ms);
         let aux = &mut self.relations.aux;
@@ -2382,11 +2381,17 @@ impl Machine {
             return;
         }
         let bucket = aux.evicted_runs.entry(run_id).or_default();
-        if bucket.keys.len() >= MAX_EVICTED_PER_RUN {
-            bucket.saturated = Some(epoch);
+        bucket.keep_epoch(epoch);
+        if bucket.keys.len() < MAX_EVICTED_PER_RUN {
+            bucket.keys.insert((epoch, key));
             return;
         }
-        bucket.keys.insert((epoch, key));
+        let turn = (epoch, key.parent_thread_id, key.parent_turn_id);
+        if bucket.turns.len() < MAX_EVICTED_TURNS_PER_RUN || bucket.turns.contains(&turn) {
+            bucket.turns.insert(turn);
+            return;
+        }
+        bucket.saturated = Some(epoch);
     }
 
     /// 同代际里记过这个淘汰键的所属运行；运行号为空的小桶命中时返回空串。
@@ -2406,12 +2411,36 @@ impl Machine {
             })
     }
 
-    fn evicted_saturated(&self, run: &str) -> bool {
+    /// 精确键满额后按父轮记过的运行：只按通知自己的父轮查，与当下父线程归哪个运行无关。
+    fn evicted_turn_owner(&self, key: &EvidenceKey) -> Option<String> {
+        let probe = (
+            self.relations.conn_epoch,
+            key.parent_thread_id.clone(),
+            key.parent_turn_id.clone(),
+        );
         self.relations
             .aux
             .evicted_runs
-            .get(run)
-            .is_some_and(|bucket| bucket.saturated == Some(self.relations.conn_epoch))
+            .iter()
+            .find(|(_, bucket)| bucket.turns.contains(&probe))
+            .map(|(run, _)| run.clone())
+    }
+
+    /// 达到上限的运行：当下归属就是它，或父线程是它的执行线程或成员。
+    fn evicted_saturated_owner(&self, parent: &str, run_id: &str) -> Option<String> {
+        let epoch = self.relations.conn_epoch;
+        self.relations
+            .aux
+            .evicted_runs
+            .iter()
+            .filter(|(_, bucket)| bucket.saturated == Some(epoch))
+            .find(|(run, _)| {
+                run.as_str() == run_id
+                    || self.relations.contexts.get(run.as_str()).is_some_and(|c| {
+                        c.identity.execution_thread_id == parent || c.members.contains_key(parent)
+                    })
+            })
+            .map(|(run, _)| run.clone())
     }
 
     /// 所属运行结束时清掉它的容量淘汰标记；连接换代由 facts_expire 按代际清。

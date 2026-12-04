@@ -1478,7 +1478,7 @@ fn 父轮认不出时淘汰键迟到通知记进标记里的运行() {
 }
 
 #[test]
-fn 运行淘汰标记达到上限后按单调规则挡且只影响该运行() {
+fn 运行淘汰标记达到上限后按父轮挡且只影响该运行() {
     let (mut m, _mock) = gate_setup();
     let epoch = m.relations.conn_epoch;
     let template = fill_table_with_gate(&mut m, R);
@@ -1513,7 +1513,13 @@ fn 运行淘汰标记达到上限后按单调规则挡且只影响该运行() {
         "前置：别的运行的操作也被淘汰"
     );
     let bucket = &m.relations.aux.evicted_runs[R];
-    assert_eq!(bucket.saturated, Some(epoch), "运行满额后记达到上限");
+    assert!(
+        bucket
+            .turns
+            .contains(&(epoch, P.to_string(), T.to_string())),
+        "精确键满额后按父轮记"
+    );
+    assert_eq!(bucket.saturated, None, "父轮没满，不记达到上限");
     assert_eq!(
         bucket.keys.len(),
         crate::relations::MAX_EVICTED_PER_RUN,
@@ -1525,7 +1531,7 @@ fn 运行淘汰标记达到上限后按单调规则挡且只影响该运行() {
     let actions = send_input_started(&mut m, "满额后的新调用");
     assert!(
         !m.relations.operations.contains_key(&key("满额后的新调用")),
-        "达到上限的运行，首次见到的通知一律不开户"
+        "按父轮记过的轮上，首次见到的通知一律不开户"
     );
     let rows = unconfirmed_rows(&actions, "满额后的新调用");
     assert_eq!(rows.len(), 1);
@@ -1623,5 +1629,221 @@ fn 运行号为空命中淘汰标记只告警不写未确认行() {
             .values()
             .any(|bucket| bucket.keys.iter().any(|(_, k)| k.item_id == "无主迟到")),
         "小桶命中不能记进任何运行"
+    );
+}
+
+#[test]
+fn revoked只由运行回收写入() {
+    let facts = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/relations/facts.rs"
+    ));
+    assert_eq!(
+        facts.matches("= EvidenceOutcome::Revoked;").count(),
+        1,
+        "Revoked 只应由运行回收写入；新增写入点必须重审淘汰标记归账"
+    );
+}
+
+/// 把运行 R 走完回收：认领、请求都已结清，运行已结束，上下文已撤权。
+fn reclaim_run(m: &mut Machine) {
+    m.claims.clear();
+    m.relations.requests.clear();
+    if let Some(run) = m.runs.runs.get_mut(R) {
+        run.ended_at = Some(0);
+    }
+    m.runs.tree_retained.remove(R);
+    let context = m.relations.contexts.get_mut(R).expect("运行上下文");
+    context.authority = crate::relations::Authority::Revoked;
+    context.cleanup = None;
+    m.prune_contexts();
+}
+
+#[test]
+fn 运行回收后再淘汰它的旧操作不重建该运行的桶() {
+    let (mut m, _mock) = gate_setup();
+    fill_table_with_gate(&mut m, R);
+    reclaim_run(&mut m);
+    assert!(!m.relations.contexts.contains_key(R), "前置：运行已回收");
+    assert_eq!(
+        op(&m, "跟进").outcome,
+        EvidenceOutcome::Revoked,
+        "前置：回收只把旧操作改成 Revoked，记录还在"
+    );
+    evict_storm(&mut m, 3);
+    assert!(
+        !m.relations.operations.contains_key(&key("跟进")),
+        "前置：回收运行的旧操作被容量淘汰"
+    );
+    assert!(
+        !m.relations.aux.evicted_runs.contains_key(R),
+        "已回收的运行不能重建淘汰标记桶，否则再没有清理点"
+    );
+    let actions = send_input_completed(&mut m, "跟进");
+    assert!(
+        !m.relations.operations.contains_key(&key("跟进")),
+        "回收运行被淘汰的旧键迟到时不能重新开户"
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, Action::Warn(warning) if warning.contains("跟进"))),
+        "被挡的迟到通知留 Warn"
+    );
+    assert!(
+        unconfirmed_rows(&actions, "跟进").is_empty(),
+        "运行已回收，没有运行可写未确认行"
+    );
+}
+
+#[test]
+fn 换代后首次清理前写入淘汰标记先清旧代际() {
+    let (mut m, _mock) = gate_setup();
+    let old = m.relations.conn_epoch;
+    fill_table_with_gate(&mut m, R);
+    {
+        let bucket = m.relations.aux.evicted_runs.entry(R.into()).or_default();
+        for i in 0..crate::relations::MAX_EVICTED_PER_RUN {
+            bucket.keys.insert((old, key(&format!("旧代{i}"))));
+        }
+        bucket.saturated = Some(old);
+    }
+    m.relations.conn_epoch += 1;
+    let epoch = m.relations.conn_epoch;
+    send_input_completed(&mut m, "后来的跟进");
+    assert!(
+        !m.relations.operations.contains_key(&key("跟进")),
+        "前置：门槛操作已被容量淘汰"
+    );
+    let bucket = &m.relations.aux.evicted_runs[R];
+    assert_eq!(bucket.keys.len(), 1, "写入前先清掉旧代际的键");
+    assert!(
+        bucket.keys.contains(&(epoch, key("跟进"))),
+        "新代际的淘汰键照常记下"
+    );
+    assert_eq!(bucket.saturated, None, "旧代际的达到上限不能带进新代际");
+    send_input_started(&mut m, "换代后的新调用");
+    assert!(
+        m.relations.operations.contains_key(&key("换代后的新调用")),
+        "新代际里该运行没有达到上限，新调用照常开户"
+    );
+}
+
+/// 把父线程的认领改成另一运行的定案中：此时 parent_run 不看父轮，一律给出这个运行。
+fn settle_parent_as(m: &mut Machine, run: &str) {
+    let claim = m.claims.get_mut(P).expect("父线程认领");
+    let owner = claim.owner().cloned().expect("认领方");
+    claim.run_id = Some(run.into());
+    claim.state = crate::claim::State::Starting {
+        owner,
+        req: crate::claim::ReqKind::TurnStart,
+        turn_id: None,
+        cont: None,
+        settling: true,
+        undecided: None,
+        submitted_at: 0,
+        held: vec![],
+    };
+}
+
+#[test]
+fn 运行淘汰标记满额后迟到通知在别的运行定案中仍按旧父轮挡() {
+    let (mut m, _mock) = gate_setup();
+    let epoch = m.relations.conn_epoch;
+    fill_table_with_gate(&mut m, R);
+    {
+        let bucket = m.relations.aux.evicted_runs.entry(R.into()).or_default();
+        for i in 0..crate::relations::MAX_EVICTED_PER_RUN {
+            bucket.keys.insert((epoch, key(&format!("满额{i}"))));
+        }
+    }
+    send_input_completed(&mut m, "后来的跟进");
+    assert!(
+        !m.relations.operations.contains_key(&key("跟进")),
+        "前置：门槛操作在运行满额后被淘汰"
+    );
+    settle_parent_as(&mut m, "乙运行");
+    assert_eq!(
+        format!("{:?}", m.parent_run(P, T)),
+        r#"Settling { claim_id: 1, run: "乙运行" }"#
+            .replace("1", &m.claims[P].claim_id.to_string()),
+        "前置：父线程已进入另一运行的定案"
+    );
+    let actions = send_input_completed(&mut m, "跟进");
+    assert!(
+        !m.relations.operations.contains_key(&key("跟进")),
+        "满额后被淘汰的旧键迟到时，不能以定案中的另一运行开户"
+    );
+    let rows = unconfirmed_rows(&actions, "跟进");
+    assert_eq!(rows.len(), 1, "被挡的迟到通知留一行归属未确认：{actions:?}");
+    assert_eq!(rows[0].0, R, "未确认行记进原运行");
+    let (started, _) = SubagentMock::v1_message("sendInput", P, "乙轮", "乙的跟进", C, false);
+    apply(&mut m, started);
+    assert_eq!(
+        m.relations
+            .operations
+            .get(&EvidenceKey {
+                parent_thread_id: P.into(),
+                parent_turn_id: "乙轮".into(),
+                item_id: "乙的跟进".into(),
+            })
+            .map(|op| op.run_id.as_str()),
+        Some("乙运行"),
+        "另一运行自己轮上的新调用照常开户"
+    );
+}
+
+#[test]
+fn 运行淘汰父轮也满额后按线程挡() {
+    let (mut m, _mock) = gate_setup();
+    let epoch = m.relations.conn_epoch;
+    fill_table_with_gate(&mut m, R);
+    {
+        let bucket = m.relations.aux.evicted_runs.entry(R.into()).or_default();
+        for i in 0..crate::relations::MAX_EVICTED_PER_RUN {
+            bucket.keys.insert((epoch, key(&format!("满额{i}"))));
+        }
+        for i in 0..crate::relations::MAX_EVICTED_TURNS_PER_RUN {
+            bucket.turns.insert((epoch, P.into(), format!("满额轮{i}")));
+        }
+    }
+    m.relations
+        .aux
+        .evicted_runs
+        .entry("别的运行".into())
+        .or_default()
+        .keys
+        .insert((epoch, key("别的运行操作")));
+    send_input_completed(&mut m, "后来的跟进");
+    assert_eq!(
+        m.relations.aux.evicted_runs["别的运行"].saturated, None,
+        "只有父轮也满的那个运行达到上限，别的运行不受影响"
+    );
+    let bucket = &m.relations.aux.evicted_runs[R];
+    assert_eq!(bucket.saturated, Some(epoch), "父轮也满了才记达到上限");
+    assert_eq!(
+        bucket.turns.len(),
+        crate::relations::MAX_EVICTED_TURNS_PER_RUN,
+        "父轮满额后不再增长"
+    );
+    settle_parent_as(&mut m, "乙运行");
+    let (started, _) = SubagentMock::v1_message("sendInput", P, "乙轮", "乙的跟进", C, false);
+    let actions = apply(&mut m, started);
+    assert!(
+        !m.relations.operations.contains_key(&EvidenceKey {
+            parent_thread_id: P.into(),
+            parent_turn_id: "乙轮".into(),
+            item_id: "乙的跟进".into(),
+        }),
+        "达到上限运行的线程上，首次见到的通知一律不开户，定案中的另一运行也挡"
+    );
+    let rows = unconfirmed_rows(&actions, "乙的跟进");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, R, "未确认行记进达到上限的运行");
+    m.relations.conn_epoch += 1;
+    m.facts_expire(&mut vec![]);
+    assert!(
+        !m.relations.aux.evicted_runs.contains_key(R),
+        "换代必须连父轮标记和达到上限一起清"
     );
 }
