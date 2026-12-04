@@ -652,12 +652,33 @@ impl Machine {
         self.lifecycle_sync_gates();
     }
 
+    /// 进入上游已完成的唯一入口；此后只走提交和排空，任何路径都不得退回。
+    fn lifecycle_upstream_done(&self, op: &mut Pending) {
+        op.record.phase = DiskPhase::UpstreamDone;
+        // 重试的意图写盘期间旧尝试成功：新尝试已登记但不会再发出，与发送前失败一样结清。
+        if let Some(a) = op.record.attempts.last_mut() {
+            if !op.sent.contains(&a.attempt) {
+                a.finished = true;
+                a.decided = Some(true);
+            }
+        }
+        // 写盘期间保存的发送前中止原因和本次重试都已作废，开轮门禁、写盘超时不再据此回退。
+        op.error = None;
+        op.retry = false;
+        op.phase = Phase::Persisting;
+        op.write = Some(WritePurpose::UpstreamDone);
+        op.deadline = self.clock.mono_ms + STORAGE_MS;
+    }
+
     fn lifecycle_pre_send_failure(
         &mut self,
         op: &mut Pending,
         error: Value,
         actions: &mut Vec<Action>,
     ) -> bool {
+        if op.record.phase == DiskPhase::UpstreamDone {
+            return false;
+        }
         if op.retry {
             if let Some(attempt) = op.record.attempts.last_mut() {
                 if !op.sent.contains(&attempt.attempt) {
@@ -706,6 +727,7 @@ impl Machine {
     }
 
     fn lifecycle_prepare_attempt(&self, op: &mut Pending) {
+        debug_assert_ne!(op.record.phase, DiskPhase::UpstreamDone);
         let attempt = op.record.attempts.last().map_or(1, |a| a.attempt + 1);
         op.record.phase = DiskPhase::Forwarded;
         op.record.attempts.push(Attempt {
@@ -824,17 +846,7 @@ impl Machine {
                 // 超限的结果回包证明上游已经返回结果，只是正文被丢弃；它不是“已完成”错误。
                 op.already_done = result.is_err() && !oversize_result;
                 op.result = Some(result);
-                op.record.phase = DiskPhase::UpstreamDone;
-                // 重试的意图写盘期间旧尝试成功：新尝试已登记但不会再发出，无论意图写盘成败都与发送前失败一样结清。
-                if let Some(a) = op.record.attempts.last_mut() {
-                    if !op.sent.contains(&a.attempt) {
-                        a.finished = true;
-                        a.decided = Some(true);
-                    }
-                }
-                op.phase = Phase::Persisting;
-                op.write = Some(WritePurpose::UpstreamDone);
-                op.deadline = self.clock.mono_ms + STORAGE_MS;
+                self.lifecycle_upstream_done(&mut op);
             }
         } else if op.record.phase != DiskPhase::UpstreamDone {
             if oversize_error {
@@ -1066,8 +1078,7 @@ impl Machine {
                             WritePurpose::Facts => {}
                             WritePurpose::Intent => {
                                 if op.record.phase == DiskPhase::UpstreamDone {
-                                    // 上游已完成先于写盘期间保存的发送前中止原因（如外部开轮）；op.error 留着不清，因为之后只走提交，不再读 error。
-                                    op.write = Some(WritePurpose::UpstreamDone);
+                                    // 上游已完成：已排好上游已完成写入，不再发送。
                                 } else if let Some(error) = op.error.take() {
                                     remove =
                                         self.lifecycle_pre_send_failure(&mut op, error, actions);
@@ -1112,15 +1123,7 @@ impl Machine {
                             remove = self.lifecycle_pre_send_failure(&mut op, error, actions);
                         } else {
                             // 失败时已排好的写入都至少与在途写入同样完整。
-                            op.write = Some(op.write.unwrap_or(
-                                if op.record.phase == DiskPhase::UpstreamDone
-                                    && writing.purpose == WritePurpose::Intent
-                                {
-                                    WritePurpose::UpstreamDone
-                                } else {
-                                    writing.purpose
-                                },
-                            ));
+                            op.write = Some(op.write.unwrap_or(writing.purpose));
                             op.deadline = self.clock.mono_ms + STORAGE_MS;
                         }
                     }
