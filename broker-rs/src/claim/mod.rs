@@ -492,6 +492,8 @@ pub enum TimerKind {
     },
 
     Lifecycle,
+    /// 排空迟到期限的单次定时器；按键替换旧的，不与 20ms 轮询共用标志。
+    LifecycleDrain,
     Unsubscribe,
     SettlementRetry {
         attempt: u8,
@@ -558,6 +560,7 @@ pub enum TimerKey {
     /// 线程上排队交接的等待期限。
     DetachDeadline(String),
     JoinedCheck(String),
+    LifecycleDrain,
 }
 
 impl TimerKind {
@@ -593,6 +596,7 @@ impl TimerKind {
             TimerKind::Stop(tag, kind) => {
                 Some(TimerKey::Stop(tag.id.clone(), tag.generation, kind.clone()))
             }
+            TimerKind::LifecycleDrain => Some(TimerKey::LifecycleDrain),
             TimerKind::StatusReadDeadline { read_id } => Some(TimerKey::StatusRead(*read_id)),
             TimerKind::LookupDeadline { op_id, .. } => Some(TimerKey::LookupDeadline(*op_id)),
             TimerKind::DiscoveryDeadline { op_id, .. } => Some(TimerKey::DiscoveryDeadline(*op_id)),
@@ -3697,6 +3701,8 @@ impl Machine {
                 self.tree_timer(kind, actions)
             }
             TimerKind::Lifecycle => self.lifecycle_tick(),
+            // 到期判断与重排都在事件后的 lifecycle_drive 里按 drain_timer_at 做。
+            TimerKind::LifecycleDrain => {}
             TimerKind::JoinedCheckRetry { attempt } => {
                 self.joined_check_retry(&token, attempt, actions)
             }

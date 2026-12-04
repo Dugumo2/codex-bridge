@@ -801,6 +801,9 @@ impl Machine {
             // 从第一次本地结果未知起算；之后的传输失败不能再把同一尝试的窗口向后推。
             let wire_end = self.clock.mono_ms + crate::stop::LATE_MS;
             op.wire_end_at.entry(attempt).or_insert(wire_end);
+        } else if known {
+            // 期限只为未结束的共享尝试保留，条目数 ≤ record.attempts.len()。
+            op.wire_end_at.remove(&attempt);
         }
         if !known {
             if op.record.phase != DiskPhase::UpstreamDone {
@@ -1059,6 +1062,13 @@ impl Machine {
                                     remove =
                                         self.lifecycle_pre_send_failure(&mut op, error, actions);
                                 } else if op.record.phase == DiskPhase::UpstreamDone {
+                                    // 写盘期间旧尝试已迟到成功，新尝试不会再发出：与发送前失败一样结清。
+                                    if let Some(a) = op.record.attempts.last_mut() {
+                                        if !op.sent.contains(&a.attempt) {
+                                            a.finished = true;
+                                            a.decided = Some(true);
+                                        }
+                                    }
                                     op.write = Some(WritePurpose::UpstreamDone);
                                 } else if op.retry && op.phase == Phase::OutcomeUnknown {
                                     if let Some(a) = op.record.attempts.last_mut() {
@@ -1206,6 +1216,9 @@ impl Machine {
                             .is_some_and(|due| now >= *due)
                     {
                         attempt.finished = true;
+                        // 旧记录可能没有 decided 字段，decided() 会退回 finished，必须显式写结果未知。
+                        attempt.decided = Some(false);
+                        op.wire_end_at.remove(&attempt.attempt);
                         expired = true;
                     }
                 }
@@ -1316,7 +1329,7 @@ impl Machine {
                         thread_id: String::new(),
                         claim_id: 0,
                     },
-                    kind: TimerKind::Lifecycle,
+                    kind: TimerKind::LifecycleDrain,
                     delay_ms: due.saturating_sub(self.clock.mono_ms),
                 });
             }
