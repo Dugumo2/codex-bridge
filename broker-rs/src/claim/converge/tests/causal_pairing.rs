@@ -448,6 +448,75 @@ fn 宽松配对诊断标明回退原因且严格操作不带原因() {
 }
 
 /// 正常成功路径不得出现缺口、陈旧、不完整、冲突、过期类提示，也不得发警告。
+/// 让门槛走到硬上限，并断言统一收尾：调用行带「归属未确认」、不写成记录缺口、
+/// 等待位清掉。返回扫描动作，供用例继续断言没有告警。
+pub(super) fn expire_gate_unconfirmed(m: &mut Machine, item: &str) -> Vec<Action> {
+    expire_gate_unconfirmed_for(m, item, P, T, C)
+}
+
+pub(super) fn expire_gate_unconfirmed_for(
+    m: &mut Machine,
+    item: &str,
+    parent: &str,
+    turn: &str,
+    receiver: &str,
+) -> Vec<Action> {
+    m.clock.mono_ms += crate::relations::GATE_MAX_MS + 1;
+    m.clock.now_ms += crate::relations::GATE_MAX_MS + 1;
+    let mut actions = vec![];
+    for _ in 0..8 {
+        let Some((at, generation)) = m.relations.aux.sweep else {
+            break;
+        };
+        if at > m.clock.mono_ms {
+            break;
+        }
+        actions.extend(apply(
+            m,
+            Event::Timer {
+                token: Machine::relation_token(),
+                kind: crate::claim::TimerKind::LookupDeadline {
+                    op_id: crate::relations::SWEEP_OP,
+                    generation,
+                },
+            },
+        ));
+    }
+    assert_eq!(
+        op(m, item).outcome,
+        EvidenceOutcome::Unproven,
+        "{item} 到期必须定案"
+    );
+    assert_eq!(op(m, item).failure.as_deref(), Some("归属未确认"));
+    assert!(op(m, item).proven_turns.is_empty(), "{item} 不能配任何轮");
+    assert!(!op(m, item).send_input_gate_open(), "{item} 门槛必须收尾");
+    assert!(
+        m.relations.aux.spawn_waits.get(receiver) != Some(&op(m, item).key),
+        "到期必须释放这次跟进的等待位"
+    );
+    let mut marked = false;
+    for action in &actions {
+        let Action::Store(crate::store::StoreOp::AppendLog { lines, .. }) = action else {
+            continue;
+        };
+        for line in lines {
+            let Some((header, payload)) = line.split_once("\t@cxb2 ") else {
+                continue;
+            };
+            let row: serde_json::Value = serde_json::from_str(payload).unwrap();
+            if row["attribution"] == "unconfirmed" && row["itemId"] == item {
+                marked = true;
+                assert_eq!(row["threadId"], parent, "标记必须落在调用所在父线程");
+                assert_eq!(row["turnId"], turn, "标记必须带调用所在父轮");
+                assert!(row.get("coverageIssue").is_none(), "未确认不是记录缺口");
+                assert_ne!(header.split_whitespace().nth(2), Some("记录缺口"));
+            }
+        }
+    }
+    assert!(marked, "到期必须给这次调用写归属未确认标记");
+    actions
+}
+
 pub(super) fn assert_no_alarm(actions: &[Action]) {
     for action in actions {
         match action {

@@ -2088,6 +2088,7 @@ fn gap_wu_卸载关闭及附着淘汰使旧读取失效() {
                 &json!({
                     "tool":"closeAgent","status":"completed","agentsStates":{C:{"status":status}}
                 }),
+                true,
                 &mut vec![],
             );
         }
