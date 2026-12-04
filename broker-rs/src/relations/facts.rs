@@ -117,7 +117,7 @@ impl Machine {
                 if let Some(id) = info.get("id").and_then(Value::as_str) {
                     self.online_activity_noted(id);
                     if !self.claims.contains_key(id) {
-                        self.attach(id, AttachmentSource::ThreadStarted);
+                        self.attach(id, AttachmentSource::ThreadStarted, actions);
                     }
                 }
                 if let Some(edge) = edge_from_thread(info, DiscoveredBy::Started) {
@@ -135,7 +135,7 @@ impl Machine {
         let claimed = self.claims.contains_key(thread);
         if !claimed {
             // 统一入口检查订阅责任：广播与旧订阅者快照中的事件都不能覆盖最后发出的操作。
-            self.attach(thread, AttachmentSource::ThreadEvent);
+            self.attach(thread, AttachmentSource::ThreadEvent, actions);
         }
         let thread = thread.to_owned();
         if matches!(
@@ -287,7 +287,12 @@ impl Machine {
     }
 
     /// 本连接确实收到了该线程的事件或请求：只证明当前 epoch 下被观察，不证明此前历史完整。
-    pub(crate) fn attach(&mut self, thread: &str, source: AttachmentSource) {
+    pub(crate) fn attach(
+        &mut self,
+        thread: &str,
+        source: AttachmentSource,
+        actions: &mut Vec<Action>,
+    ) {
         // 有释放责任时，只有匹配最后一个恢复操作的成功回包能建立附着证据。
         if self.relations.aux.released.get(thread).is_some_and(|r| {
             source != AttachmentSource::ExplicitResume
@@ -300,8 +305,7 @@ impl Machine {
             self.clock.mono_ms,
             self.relations.aux.version,
         );
-        let attachments = &mut self.relations.attachments;
-        if let Some(existing) = attachments.get_mut(thread) {
+        if let Some(existing) = self.relations.attachments.get_mut(thread) {
             existing.conn_epoch = epoch;
             existing.source = source;
             existing.observed_at_ms = now;
@@ -309,14 +313,41 @@ impl Machine {
             existing.valid = true;
             return;
         }
-        if attachments.len() >= MAX_ATTACHMENTS {
-            if let Some(oldest) = attachments
+        if self.relations.attachments.len() >= MAX_ATTACHMENTS {
+            // 失效与旧代际已由单调代际和 valid 证明无用；无关有效项用退订同一判据证明无需保留。
+            // 仍受管的条目不按当下安静程度淘汰：确认不了生命周期的证据必须保留。
+            let candidates: Vec<(String, u64, u8)> = self
+                .relations
+                .attachments
                 .iter()
-                .min_by_key(|(_, a)| a.observed_at_ms)
-                .map(|(t, _)| t.clone())
-            {
-                attachments.remove(&oldest);
-                self.invalidate_rollout_reads(Some(&oldest));
+                .map(|(candidate, evidence)| {
+                    let tier = if !evidence.valid || evidence.conn_epoch != epoch {
+                        0
+                    } else if self.relation_needs_subscription(candidate) {
+                        2
+                    } else {
+                        1
+                    };
+                    (candidate.clone(), evidence.observed_at_ms, tier)
+                })
+                .collect();
+            let victim = candidates
+                .iter()
+                .filter(|(_, _, tier)| *tier < 2)
+                .min_by_key(|(_, observed_at, tier)| (*tier, *observed_at))
+                .map(|(candidate, _, _)| candidate.clone());
+            if let Some(victim) = victim {
+                self.relations.attachments.remove(&victim);
+                self.invalidate_rollout_reads(Some(&victim));
+            } else {
+                // 已知残留：单工作区同时受管线程超过上限时，新线程要等表有空位后的下一个线程事件才有附着证据。
+                if self.relations.aux.attachment_capacity_warned != Some(epoch) {
+                    self.relations.aux.attachment_capacity_warned = Some(epoch);
+                    actions.push(Action::Warn(
+                        "附着表已满且现有条目仍受管，新线程附着未登记".into(),
+                    ));
+                }
+                return;
             }
         }
         self.relations.attachments.insert(

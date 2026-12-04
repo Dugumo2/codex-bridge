@@ -516,7 +516,7 @@ impl Machine {
             r.retry_at = 0;
             r.compensations = 0;
             r.compensation_at = 0;
-            self.attach(thread, AttachmentSource::ExplicitResume);
+            self.attach(thread, AttachmentSource::ExplicitResume, actions);
             self.child_resolved(thread, true, actions);
         } else if status == SubscriptionResult::Unknown {
             if released.resume {
