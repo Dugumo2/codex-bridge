@@ -2579,3 +2579,91 @@ fn 排空长定时器触发时不另起一条生命周期轮询() {
     let delays: Vec<u64> = pending.iter().map(|t| t.2).collect();
     assert_eq!(delays, vec![20], "同时在途的生命周期轮询只应有一条");
 }
+
+fn run_to_end(m: &mut Machine) -> Vec<Action> {
+    let mut all = vec![];
+    for _ in 0..8 {
+        if m.lifecycle.writing.is_some() {
+            all.extend(write(m));
+        }
+        m.threads_written(m.runs.index.version, None);
+        all.extend(tick(m));
+        m.clock.mono_ms += crate::stop::LATE_MS;
+        all.extend(tick(m));
+    }
+    all
+}
+
+#[test]
+fn 重试意图写盘失败期间旧尝试迟到成功后未发出的新尝试结清且排空收口() {
+    let mut stuck = vec![];
+    for shared in [true, false] {
+        let mut m = Machine::new(shared);
+        sent(&mut m);
+        timeout(&mut m, 1);
+        m.lifecycle_request(
+            request("broker/threads/archive", 2),
+            Kind::Archive,
+            false,
+            &mut vec![],
+        );
+        scan(&mut m, vec![]);
+        upstream(&mut m, 1, Ok(json!({})));
+        m.lifecycle
+            .writing
+            .as_ref()
+            .expect("意图写入在途")
+            .ticket
+            .finish(ResultValue::Failed("失败".into()));
+        tick(&mut m);
+        run_to_end(&mut m);
+        if !m.lifecycle.operations.is_empty() || !m.runs.lifecycle_gates.is_empty() {
+            stuck.push(format!("shared={shared}"));
+        }
+    }
+    assert_eq!(
+        stuck,
+        Vec::<String>::new(),
+        "写盘失败后未发出的新尝试也必须结清"
+    );
+}
+
+#[test]
+fn 重试意图写盘期间外部开轮与旧尝试迟到成功并存时按上游完成收口() {
+    let mut wrong = vec![];
+    for shared in [true, false] {
+        for observe_first in [true, false] {
+            let mut m = Machine::new(shared);
+            sent(&mut m);
+            timeout(&mut m, 1);
+            let mut all = vec![];
+            m.lifecycle_request(
+                request("broker/threads/archive", 2),
+                Kind::Archive,
+                false,
+                &mut all,
+            );
+            all.extend(scan(&mut m, vec![]));
+            assert_eq!(
+                m.lifecycle.writing.as_ref().map(|w| w.purpose),
+                Some(WritePurpose::Intent)
+            );
+            if observe_first {
+                m.lifecycle_observe("P", false, &mut all);
+            }
+            all.extend(upstream(&mut m, 1, Ok(json!({}))));
+            if !observe_first {
+                m.lifecycle_observe("P", false, &mut all);
+            }
+            all.extend(run_to_end(&mut m));
+            let case = format!("shared={shared} observe_first={observe_first}");
+            if !m.lifecycle.operations.is_empty() || !m.runs.lifecycle_gates.is_empty() {
+                wrong.push(format!("{case} 未收口"));
+            }
+            if reason(&all, "threadBusy") {
+                wrong.push(format!("{case} 答复线程忙"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new(), "上游已完成必须按完成收口");
+}
