@@ -521,6 +521,7 @@ fn evidence_to(
             expires_at_ms: 1,
             parent_ended: false,
             failure: None,
+            send_input_gate: None,
         },
     );
 }

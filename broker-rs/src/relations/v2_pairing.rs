@@ -143,6 +143,43 @@ pub(super) fn parse_call(item: &Value) -> Option<ParsedCall> {
     })
 }
 
+/// v1 `send_input` 的工具输出：取 (call_id, submission_id)。输出可能是 JSON 文本，也可能是
+/// 带 `content`/文本片段的结构；只认能解析出非空 `submission_id` 字符串的对象，其余（出错文本等）忽略。
+pub(super) fn parse_send_input_output(item: &Value) -> Option<(String, String)> {
+    if item.get("type").and_then(Value::as_str) != Some("function_call_output") {
+        return None;
+    }
+    let call_id = item
+        .get("call_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 256)?;
+    fn from_text(text: &str) -> Option<String> {
+        let value = serde_json::from_str::<Value>(text).ok()?;
+        from_value(&value)
+    }
+    fn from_value(value: &Value) -> Option<String> {
+        if let Some(id) = value.get("submission_id").and_then(Value::as_str) {
+            return Some(id.to_owned());
+        }
+        match value {
+            Value::String(text) => from_text(text),
+            Value::Array(parts) => parts.iter().find_map(|part| {
+                part.get("text")
+                    .and_then(Value::as_str)
+                    .and_then(from_text)
+                    .or_else(|| from_value(part))
+            }),
+            Value::Object(map) => map
+                .get("content")
+                .or_else(|| map.get("output"))
+                .and_then(from_value),
+            _ => None,
+        }
+    }
+    let submission = from_value(item.get("output")?).filter(|s| !s.is_empty() && s.len() <= 256)?;
+    Some((call_id.to_owned(), submission))
+}
+
 /// 子代理收到的一条消息：只留身份、类型与内容摘要。
 pub(super) struct ParsedDelivery {
     pub id: String,
@@ -261,6 +298,10 @@ impl Machine {
                     wall_ms,
                     actions,
                 )
+            }
+            // v1 send_input 的工具输出：给受门槛约束的跟进提供 submission_id。
+            Some("function_call_output") => {
+                self.send_input_gate_output(thread, turn, item, actions)
             }
             _ => false,
         }

@@ -748,6 +748,7 @@ impl Machine {
 
     /// 按运行撤权；排队回答尝试取消，已写出的回答按提交边界结算一次。
     pub(super) fn routing_revoke_run(&mut self, run: &str, actions: &mut Vec<Action>) {
+        self.forget_evicted_run(run);
         let keys: Vec<(u64, String)> = self
             .relations
             .requests

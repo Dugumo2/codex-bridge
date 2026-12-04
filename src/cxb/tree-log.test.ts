@@ -229,6 +229,24 @@ describe("show 静态树日志离线接口", () => {
     expect(ownLogLines(readRunLog(dir, "abcd1234")!)).toEqual([]);
     expect((await run("--log", "--full")).texts.join("")).not.toContain("原摘要-");
   });
+  test("跟进归属未确认单独成行，子代理未确认摘要仍折叠", async () => {
+    ledger(dir);
+    const child = (id: string) => line({
+      eventId: id, threadId: "乙", turnId: "子轮", shortId: null, sourceRole: "subagent",
+      parentThreadId: "thread-test", attribution: "unconfirmed", itemId: id, summary: `子摘要-${id}`,
+    }, "条目完成");
+    write(line({
+      eventId: "归属", threadId: "thread-test", turnId: "父轮", itemId: "调用",
+      attribution: "unconfirmed", sourceRole: "run", summary: "sendInput 归属未确认，接收方 乙",
+    }, "跟进归属") + child("一") + child("二"));
+    const t = context(dir, ["show", "abcd", "--log", "--tree"]);
+    expect(await show(t.ctx)).toBe(0);
+    const text = t.texts.join("");
+    expect(text).toContain("[归属未确认] 跟进归属 sendInput 归属未确认，接收方 乙");
+    expect(text).toContain("轮 子轮 观察到子代理活动，2 条摘要归属未确认，未计入本运行");
+    expect(text.match(/sendInput 归属未确认/g)).toHaveLength(1);
+    expect(text).not.toContain("轮 父轮 观察到子代理活动，1 条摘要归属未确认");
+  });
   test("普通结果的启动失败提示只读取本运行的行", async () => {
     ledger(dir, [runResult({ status: "failed", turns: [], turnsTotal: 0 })]);
     write(line({ summary: "本运行启动失败" }, "启动失败")
