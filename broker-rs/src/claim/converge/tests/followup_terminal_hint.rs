@@ -1219,101 +1219,10 @@ fn 容量淘汰标记过了门槛硬上限仍挡同键迟到通知() {
     );
 }
 
-fn force_marker_overflow(m: &mut Machine) {
-    let template = op(m, "跟进").clone();
-    for i in 0..crate::relations::MAX_OPERATIONS {
-        let key = EvidenceKey {
-            parent_thread_id: P.into(),
-            parent_turn_id: T.into(),
-            item_id: format!("容量占位{i}"),
-        };
-        let mut filler = template.clone();
-        filler.key = key.clone();
-        filler.send_input_gate = None;
-        filler.outcome = EvidenceOutcome::Proven;
-        filler.first_seen_ms = 0;
-        m.relations.operations.insert(key, filler);
-        let evicted_key = EvidenceKey {
-            parent_thread_id: P.into(),
-            parent_turn_id: T.into(),
-            item_id: format!("淘汰占位{i}"),
-        };
-        m.relations
-            .aux
-            .evicted_operations
-            .insert(evicted_key, (m.relations.conn_epoch, R.into(), i as u64));
-    }
-    send_input_completed(m, "触发挤出");
-    assert!(
-        m.relations.aux.evicted_overflow_runs.contains_key(R),
-        "前置：淘汰键表溢出必须记住所属运行"
-    );
-}
-
 #[test]
-fn 淘汰标记溢出后同运行迟到完成通知不开户() {
+fn 运行回收后淘汰标记清空() {
     let (mut m, _mock) = gate_setup();
-    force_marker_overflow(&mut m);
-    let actions = send_input_completed(&mut m, "溢出后的迟到");
-    let key = EvidenceKey {
-        parent_thread_id: P.into(),
-        parent_turn_id: T.into(),
-        item_id: "溢出后的迟到".into(),
-    };
-    assert!(
-        !m.relations.operations.contains_key(&key),
-        "溢出后的非 started 迟到通知不能重新开户"
-    );
-    let mut unconfirmed = false;
-    for action in &actions {
-        let Action::Store(crate::store::StoreOp::AppendLog { lines, .. }) = action else {
-            continue;
-        };
-        for line in lines {
-            let Some((header, payload)) = line.split_once("\t@cxb2 ") else {
-                continue;
-            };
-            let row: serde_json::Value = serde_json::from_str(payload).unwrap();
-            if row["itemId"] == "溢出后的迟到" && row["attribution"] == "unconfirmed" {
-                unconfirmed = true;
-                assert!(row.get("coverageIssue").is_none(), "不能触发记录缺口");
-                assert_ne!(header.split_whitespace().nth(2), Some("记录缺口"));
-            }
-        }
-    }
-    assert!(unconfirmed, "被挡的迟到通知必须留下归属未确认行");
-}
-
-#[test]
-fn 淘汰标记溢出后同运行新调用开始通知照常开户() {
-    let (mut m, _mock) = gate_setup();
-    force_marker_overflow(&mut m);
-    send_input_started(&mut m, "溢出后的新调用");
-    assert!(
-        m.relations
-            .operations
-            .values()
-            .any(|op| op.key.item_id == "溢出后的新调用"),
-        "溢出后的 started 形态是正常新操作，必须照常开户"
-    );
-}
-
-#[test]
-fn 运行回收后淘汰标记和溢出集合清空() {
-    let (mut m, _mock) = gate_setup();
-    let key = EvidenceKey {
-        parent_thread_id: P.into(),
-        parent_turn_id: T.into(),
-        item_id: "运行淘汰".into(),
-    };
-    m.relations
-        .aux
-        .evicted_operations
-        .insert(key, (m.relations.conn_epoch, R.into(), 0));
-    m.relations
-        .aux
-        .evicted_overflow_runs
-        .insert(R.into(), (m.relations.conn_epoch, 0));
+    seed_marker(&mut m, R, "运行淘汰");
     m.claims.clear();
     m.relations.requests.clear();
     if let Some(run) = m.runs.runs.get_mut(R) {
@@ -1325,12 +1234,8 @@ fn 运行回收后淘汰标记和溢出集合清空() {
     context.cleanup = None;
     m.prune_contexts();
     assert!(
-        m.relations.aux.evicted_operations.is_empty(),
-        "运行回收必须清淘汰标记"
-    );
-    assert!(
-        m.relations.aux.evicted_overflow_runs.is_empty(),
-        "运行回收必须清溢出集合"
+        !m.relations.aux.evicted_runs.contains_key(R),
+        "运行回收必须清它的淘汰标记和达到上限标志"
     );
 }
 
@@ -1356,29 +1261,13 @@ fn 暂存提交号过期后登记门槛不取用() {
 }
 
 #[test]
-fn 撤权后淘汰标记和溢出集合清空() {
+fn 撤权后淘汰标记清空() {
     let (mut m, _mock) = gate_setup();
-    let key = EvidenceKey {
-        parent_thread_id: P.into(),
-        parent_turn_id: T.into(),
-        item_id: "撤权淘汰".into(),
-    };
-    m.relations
-        .aux
-        .evicted_operations
-        .insert(key, (m.relations.conn_epoch, R.into(), 0));
-    m.relations
-        .aux
-        .evicted_overflow_runs
-        .insert(R.into(), (m.relations.conn_epoch, 0));
+    seed_marker(&mut m, R, "撤权淘汰");
     m.revoke_child_requests(R, &mut vec![]);
     assert!(
-        m.relations.aux.evicted_operations.is_empty(),
-        "撤权必须清淘汰标记"
-    );
-    assert!(
-        m.relations.aux.evicted_overflow_runs.is_empty(),
-        "撤权必须清溢出集合"
+        !m.relations.aux.evicted_runs.contains_key(R),
+        "撤权必须清它的淘汰标记和达到上限标志"
     );
 }
 
@@ -1444,4 +1333,295 @@ fn 子代理发起的跟进未确认行按子代理身份定位调用() {
         }
     }
     assert!(marked, "必须找到子代理调用的归属未确认行");
+}
+
+fn key(item: &str) -> EvidenceKey {
+    EvidenceKey {
+        parent_thread_id: P.into(),
+        parent_turn_id: T.into(),
+        item_id: item.into(),
+    }
+}
+
+/// 直接给运行放一条当前代际的淘汰标记，并置达到上限，供清理类用例用。
+fn seed_marker(m: &mut Machine, run: &str, item: &str) {
+    let epoch = m.relations.conn_epoch;
+    let bucket = m.relations.aux.evicted_runs.entry(run.into()).or_default();
+    bucket.keys.insert((epoch, key(item)));
+    bucket.saturated = Some(epoch);
+}
+
+/// 门槛操作“跟进”加 MAX-1 个可淘汰占位把操作表填满；`gate_run` 改写门槛操作的所属运行。
+fn fill_table_with_gate(m: &mut Machine, gate_run: &str) -> EvidenceOperation {
+    send_input_completed(m, "跟进");
+    let template = op(m, "跟进").clone();
+    m.relations.operations.clear();
+    let mut gate_op = template.clone();
+    gate_op.run_id = gate_run.into();
+    m.relations.operations.insert(key("跟进"), gate_op);
+    for i in 0..crate::relations::MAX_OPERATIONS - 1 {
+        let mut filler = template.clone();
+        filler.key = key(&format!("占位{i}"));
+        filler.send_input_gate = None;
+        filler.outcome = EvidenceOutcome::Proven;
+        filler.first_seen_ms = 0;
+        m.relations.operations.insert(filler.key.clone(), filler);
+    }
+    template
+}
+
+/// 真实走操作表淘汰 `n` 次：每次来一个新调用挤掉一个操作，新操作随即改成可淘汰。
+fn evict_storm(m: &mut Machine, n: usize) {
+    for i in 0..n {
+        m.clock.mono_ms += 1;
+        m.clock.now_ms += 1;
+        let item = format!("挤出{i}");
+        send_input_completed(m, &item);
+        let op = m
+            .relations
+            .operations
+            .get_mut(&key(&item))
+            .unwrap_or_else(|| panic!("第 {i} 次挤出没有开户"));
+        op.outcome = EvidenceOutcome::Proven;
+        op.send_input_gate = None;
+        op.first_seen_ms = 0;
+    }
+}
+
+fn unconfirmed_rows(actions: &[Action], item: &str) -> Vec<(String, serde_json::Value)> {
+    let mut rows = vec![];
+    for action in actions {
+        let Action::Store(crate::store::StoreOp::AppendLog { lines, .. }) = action else {
+            continue;
+        };
+        for line in lines {
+            let Some((header, payload)) = line.split_once("\t@cxb2 ") else {
+                continue;
+            };
+            let row: serde_json::Value = serde_json::from_str(payload).unwrap();
+            if row["itemId"] == item && row["attribution"] == "unconfirmed" {
+                assert!(row.get("coverageIssue").is_none(), "不能触发记录缺口");
+                assert_ne!(header.split_whitespace().nth(2), Some("记录缺口"));
+                let run = header
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_string();
+                rows.push((run, row));
+            }
+        }
+    }
+    rows
+}
+
+#[test]
+fn 淘汰超过1024条后同键迟到通知仍被挡() {
+    let (mut m, _mock) = gate_setup();
+    fill_table_with_gate(&mut m, R);
+    evict_storm(&mut m, crate::relations::MAX_OPERATIONS + 1);
+    assert!(
+        !m.relations.operations.contains_key(&key("跟进")),
+        "前置：门槛操作已被容量淘汰"
+    );
+    let started = send_input_started(&mut m, "跟进");
+    let completed = send_input_completed(&mut m, "跟进");
+    assert!(
+        !m.relations.operations.contains_key(&key("跟进")),
+        "淘汰超过 1024 条后，同键迟到的 started、completed 都不能重新开户"
+    );
+    let mut all = started;
+    all.extend(completed);
+    let rows = unconfirmed_rows(&all, "跟进");
+    assert_eq!(rows.len(), 2, "两条迟到通知各留一行归属未确认：{rows:?}");
+    assert!(rows.iter().all(|(run, _)| run == R));
+}
+
+#[test]
+fn 淘汰超过1024条后新键完成先到和开始都照常开户() {
+    let (mut m, _mock) = gate_setup();
+    fill_table_with_gate(&mut m, R);
+    evict_storm(&mut m, crate::relations::MAX_OPERATIONS + 1);
+    let actions = send_input_completed(&mut m, "全新完成先到");
+    assert!(
+        m.relations.operations.contains_key(&key("全新完成先到")),
+        "从没见过的新键 completed 先到，照旧开户"
+    );
+    assert!(unconfirmed_rows(&actions, "全新完成先到").is_empty());
+    send_input_started(&mut m, "全新开始");
+    assert!(
+        m.relations.operations.contains_key(&key("全新开始")),
+        "新的 started 正常开户"
+    );
+}
+
+#[test]
+fn 父轮认不出时淘汰键迟到通知记进标记里的运行() {
+    let (mut m, _mock) = gate_setup();
+    fill_table_with_gate(&mut m, R);
+    send_input_completed(&mut m, "后来的跟进");
+    assert!(
+        !m.relations.operations.contains_key(&key("跟进")),
+        "前置：门槛操作已被容量淘汰"
+    );
+    m.claims.remove(P);
+    m.relations.bindings.remove(&(P.to_string(), T.to_string()));
+    assert_eq!(
+        format!("{:?}", m.parent_run(P, T)),
+        "AwaitBinding",
+        "前置：父轮当下认不出"
+    );
+    let actions = send_input_completed(&mut m, "跟进");
+    assert!(!m.relations.operations.contains_key(&key("跟进")));
+    let rows = unconfirmed_rows(&actions, "跟进");
+    assert_eq!(rows.len(), 1, "未确认行不能因父轮认不出而丢弃：{actions:?}");
+    assert_eq!(rows[0].0, R, "未确认行记进标记里的所属运行");
+}
+
+#[test]
+fn 运行淘汰标记达到上限后按单调规则挡且只影响该运行() {
+    let (mut m, _mock) = gate_setup();
+    let epoch = m.relations.conn_epoch;
+    let template = fill_table_with_gate(&mut m, R);
+    {
+        let bucket = m.relations.aux.evicted_runs.entry(R.into()).or_default();
+        for i in 0..crate::relations::MAX_EVICTED_PER_RUN {
+            bucket.keys.insert((epoch, key(&format!("满额{i}"))));
+        }
+    }
+    let other = EvidenceKey {
+        parent_thread_id: "0别的线程".into(),
+        parent_turn_id: "别的轮".into(),
+        item_id: "别的运行操作".into(),
+    };
+    let mut other_op = template.clone();
+    other_op.key = other.clone();
+    other_op.run_id = "别的运行".into();
+    other_op.send_input_gate = None;
+    other_op.outcome = EvidenceOutcome::Proven;
+    other_op.first_seen_ms = 0;
+    m.relations.operations.remove(&key("占位0"));
+    m.relations.operations.insert(other.clone(), other_op);
+    // 先挤掉别的运行的操作，再挤掉本运行的占位：门槛操作改成较晚的已决操作。
+    let gate = m.relations.operations.get_mut(&key("跟进")).unwrap();
+    gate.send_input_gate = None;
+    gate.outcome = EvidenceOutcome::Proven;
+    gate.first_seen_ms = 5;
+    send_input_completed(&mut m, "后来的跟进");
+    send_input_completed(&mut m, "再来的跟进");
+    assert!(
+        !m.relations.operations.contains_key(&other),
+        "前置：别的运行的操作也被淘汰"
+    );
+    let bucket = &m.relations.aux.evicted_runs[R];
+    assert_eq!(bucket.saturated, Some(epoch), "运行满额后记达到上限");
+    assert_eq!(
+        bucket.keys.len(),
+        crate::relations::MAX_EVICTED_PER_RUN,
+        "满额后不再增长"
+    );
+    let other_bucket = &m.relations.aux.evicted_runs["别的运行"];
+    assert!(other_bucket.keys.contains(&(epoch, other.clone())));
+    assert_eq!(other_bucket.saturated, None, "别的运行不受影响");
+    let actions = send_input_started(&mut m, "满额后的新调用");
+    assert!(
+        !m.relations.operations.contains_key(&key("满额后的新调用")),
+        "达到上限的运行，首次见到的通知一律不开户"
+    );
+    let rows = unconfirmed_rows(&actions, "满额后的新调用");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, R);
+}
+
+#[test]
+fn 换代后淘汰标记清空() {
+    let (mut m, _mock) = gate_setup();
+    seed_marker(&mut m, R, "换代淘汰");
+    m.relations
+        .aux
+        .evicted_unowned
+        .insert(key("无主淘汰"), (m.relations.conn_epoch, 0));
+    m.relations.conn_epoch += 1;
+    m.facts_expire(&mut vec![]);
+    assert!(
+        m.relations.aux.evicted_runs.is_empty(),
+        "换代必须清按运行的淘汰标记"
+    );
+    assert!(
+        m.relations.aux.evicted_unowned.is_empty(),
+        "换代必须清运行号为空的淘汰标记"
+    );
+}
+
+#[test]
+fn 运行号为空的淘汰标记桶满后丢最早() {
+    let (mut m, _mock) = gate_setup();
+    let epoch = m.relations.conn_epoch;
+    fill_table_with_gate(&mut m, "");
+    for i in 0..crate::relations::MAX_EVICTED_UNOWNED {
+        m.relations
+            .aux
+            .evicted_unowned
+            .insert(key(&format!("无主{i}")), (epoch, i as u64));
+    }
+    m.clock.mono_ms += crate::relations::MAX_EVICTED_UNOWNED as u64;
+    send_input_completed(&mut m, "后来的跟进");
+    let unowned = &m.relations.aux.evicted_unowned;
+    assert_eq!(unowned.len(), crate::relations::MAX_EVICTED_UNOWNED);
+    assert!(!unowned.contains_key(&key("无主0")), "满了丢最早的");
+    assert!(unowned.contains_key(&key("跟进")), "新淘汰的无主键进小桶");
+    assert!(
+        !m.relations
+            .aux
+            .evicted_runs
+            .values()
+            .any(|b| b.keys.iter().any(|(_, k)| k.item_id == "跟进")),
+        "运行号为空的标记不记进任何运行"
+    );
+}
+
+#[test]
+fn 运行号为空命中淘汰标记只告警不写未确认行() {
+    let (mut m, _mock) = gate_setup();
+    m.relations
+        .aux
+        .evicted_unowned
+        .insert(key("无主迟到"), (m.relations.conn_epoch, 0));
+    let actions = send_input_completed(&mut m, "无主迟到");
+    assert!(
+        !m.relations.operations.contains_key(&key("无主迟到")),
+        "小桶命中的迟到通知不能重新开户"
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, Action::Warn(warning) if warning.contains("无主迟到"))),
+        "小桶命中必须留 Warn"
+    );
+    assert!(
+        unconfirmed_rows(&actions, "无主迟到").is_empty(),
+        "没有运行可写归属未确认行"
+    );
+    for action in &actions {
+        let Action::Store(crate::store::StoreOp::AppendLog { lines, .. }) = action else {
+            continue;
+        };
+        for line in lines {
+            let Some((header, payload)) = line.split_once("\t@cxb2 ") else {
+                continue;
+            };
+            let row: serde_json::Value = serde_json::from_str(payload).unwrap();
+            if row["itemId"] == "无主迟到" {
+                assert!(row.get("coverageIssue").is_none(), "不能触发记录缺口");
+                assert_ne!(header.split_whitespace().nth(2), Some("记录缺口"));
+            }
+        }
+    }
+    assert!(
+        !m.relations
+            .aux
+            .evicted_runs
+            .values()
+            .any(|bucket| bucket.keys.iter().any(|(_, k)| k.item_id == "无主迟到")),
+        "小桶命中不能记进任何运行"
+    );
 }

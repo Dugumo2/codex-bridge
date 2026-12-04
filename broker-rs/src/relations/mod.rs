@@ -59,6 +59,11 @@ pub const MAX_OBSERVED_TURNS: usize = 16;
 pub const MAX_OBSERVED_THREADS: usize = 1024;
 /// 证据操作记录上限；超出淘汰最早的已落定记录。
 pub const MAX_OPERATIONS: usize = 1024;
+/// 每个运行精确保留的淘汰标记上限；一条约 300–350 字节（三个 ID、代际与 BTreeSet 节点开销），
+/// 满额约 22 MB/运行。超过后该运行退回单调规则：首次见到的通知一律不开户。
+pub const MAX_EVICTED_PER_RUN: usize = 65_536;
+/// 运行号为空的淘汰标记上限。
+pub const MAX_EVICTED_UNOWNED: usize = 1024;
 /// 附着证据上限。
 pub const MAX_ATTACHMENTS: usize = 1024;
 /// 保留的发现结果上限（供树停止协调器按操作编号取回）。
@@ -137,6 +142,13 @@ pub struct PendingGuardian {
     pub deadline_ms: u64,
 }
 
+/// 一个运行的容量淘汰标记：(连接代际, 操作键)，以及达到上限的代际。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EvictedRun {
+    pub keys: BTreeSet<(u64, EvidenceKey)>,
+    pub saturated: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RelationsAux {
     /// 发现候选只记录分类与核实进度，不能授予绑定、回答或中断权。
@@ -172,12 +184,12 @@ pub struct RelationsAux {
     /// 早于门槛登记到达的 v1 `send_input` 工具输出：操作键 → (submission_id, 连接代际)；
     /// 登记门槛时只取同代际的，有上限。
     pub send_input_submissions: BTreeMap<EvidenceKey, (String, u64, u64)>,
-    /// 因操作表满被淘汰的证据操作键 → (连接代际, 所属运行, 淘汰时刻)。同一键的迟到通知不能重新开户，
-    /// 否则会在门槛条件已变时按现行规则误配。有上限；生命周期随所属运行与连接代际结束。
-    pub evicted_operations: BTreeMap<EvidenceKey, (u64, String, u64)>,
-    /// 淘汰键表满后有标记被挤出过的运行 → (连接代际, 首次溢出时刻)。此后该运行的非 started
-    /// 迟到通知不能重新开户；started 形态仍按正常新操作处理。
-    pub evicted_overflow_runs: BTreeMap<String, (u64, u64)>,
+    /// 因操作表满被淘汰的证据操作，按所属运行分桶精确保留：同一键的迟到通知不能重新开户，
+    /// 否则会在门槛条件已变时按现行规则误配。不设全局上限，只随运行回收、撤权与连接换代清。
+    pub evicted_runs: BTreeMap<String, EvictedRun>,
+    /// 运行号为空（父轮仍在等绑定）的淘汰键 → (连接代际, 淘汰时刻)，上限 `MAX_EVICTED_UNOWNED`，
+    /// 满了丢最早的。已知残留：被丢的键迟到时走等绑定路径，不直接记进任何运行。
+    pub evicted_unowned: BTreeMap<EvidenceKey, (u64, u64)>,
     /// 某连接代际里登记表满过、有线程没登记上：该代际里没登记的线程是否有 raw 未知（不是「没有」）。
     pub v2_raw_overflow: Option<u64>,
     /// 没有 raw 时从会话文件补证据：等文件的操作、跟随中的文件、读到的调用。
@@ -573,8 +585,8 @@ impl Machine {
         aux.lookup_queue.clear();
         aux.guardians.clear();
         aux.send_input_submissions.clear();
-        aux.evicted_operations.clear();
-        aux.evicted_overflow_runs.clear();
+        aux.evicted_runs.clear();
+        aux.evicted_unowned.clear();
         if aux.sweep.take().is_some() {
             actions.push(Action::Unschedule {
                 key: crate::claim::TimerKey::LookupDeadline(SWEEP_OP),
