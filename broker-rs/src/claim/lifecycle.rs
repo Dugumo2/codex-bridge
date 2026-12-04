@@ -825,6 +825,13 @@ impl Machine {
                 op.already_done = result.is_err() && !oversize_result;
                 op.result = Some(result);
                 op.record.phase = DiskPhase::UpstreamDone;
+                // 重试的意图写盘期间旧尝试成功：新尝试已登记但不会再发出，无论意图写盘成败都与发送前失败一样结清。
+                if let Some(a) = op.record.attempts.last_mut() {
+                    if !op.sent.contains(&a.attempt) {
+                        a.finished = true;
+                        a.decided = Some(true);
+                    }
+                }
                 op.phase = Phase::Persisting;
                 op.write = Some(WritePurpose::UpstreamDone);
                 op.deadline = self.clock.mono_ms + STORAGE_MS;
@@ -1058,18 +1065,12 @@ impl Machine {
                         match writing.purpose {
                             WritePurpose::Facts => {}
                             WritePurpose::Intent => {
-                                if let Some(error) = op.error.take() {
+                                if op.record.phase == DiskPhase::UpstreamDone {
+                                    // 上游已完成先于写盘期间保存的发送前中止原因（如外部开轮）；op.error 留着不清，因为之后只走提交，不再读 error。
+                                    op.write = Some(WritePurpose::UpstreamDone);
+                                } else if let Some(error) = op.error.take() {
                                     remove =
                                         self.lifecycle_pre_send_failure(&mut op, error, actions);
-                                } else if op.record.phase == DiskPhase::UpstreamDone {
-                                    // 写盘期间旧尝试已迟到成功，新尝试不会再发出：与发送前失败一样结清。
-                                    if let Some(a) = op.record.attempts.last_mut() {
-                                        if !op.sent.contains(&a.attempt) {
-                                            a.finished = true;
-                                            a.decided = Some(true);
-                                        }
-                                    }
-                                    op.write = Some(WritePurpose::UpstreamDone);
                                 } else if op.retry && op.phase == Phase::OutcomeUnknown {
                                     if let Some(a) = op.record.attempts.last_mut() {
                                         a.finished = true;
