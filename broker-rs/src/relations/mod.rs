@@ -60,8 +60,14 @@ pub const MAX_OBSERVED_THREADS: usize = 1024;
 /// 证据操作记录上限；超出淘汰最早的已落定记录。
 pub const MAX_OPERATIONS: usize = 1024;
 /// 每个运行精确保留的淘汰标记上限；一条约 300–350 字节（三个 ID、代际与 BTreeSet 节点开销），
-/// 满额约 22 MB/运行。超过后该运行退回单调规则：首次见到的通知一律不开户。
+/// 满额约 22 MB/运行。超过后该运行再被淘汰的键改按父轮记（见 `MAX_EVICTED_TURNS_PER_RUN`），
+/// 迟到通知按自己的父轮查，不看当下父线程归哪个运行。
 pub const MAX_EVICTED_PER_RUN: usize = 65_536;
+/// 精确键满额后按父轮记的淘汰标记上限；一条约 200 字节，满额约 0.8 MB/运行。再超过才置达到上限：
+/// 此后该运行的线程上首次见到的通知一律不开户，同一线程上别的运行（例如在定案中）也一并挡住，
+/// 直到该运行回收。已知残留：父线程已移出该运行成员表、又被别的运行认领并处定案中的那一支，
+/// 兜底查不到。
+pub const MAX_EVICTED_TURNS_PER_RUN: usize = 4096;
 /// 运行号为空的淘汰标记上限。
 pub const MAX_EVICTED_UNOWNED: usize = 1024;
 /// 附着证据上限。
@@ -142,11 +148,38 @@ pub struct PendingGuardian {
     pub deadline_ms: u64,
 }
 
-/// 一个运行的容量淘汰标记：(连接代际, 操作键)，以及达到上限的代际。
+/// 一个运行的容量淘汰标记：(连接代际, 操作键)；精确键满额后按 (连接代际, 父线程, 父轮) 记；
+/// 以及达到上限的代际。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EvictedRun {
     pub keys: BTreeSet<(u64, EvidenceKey)>,
+    pub turns: BTreeSet<(u64, String, String)>,
     pub saturated: Option<u64>,
+}
+
+impl EvictedRun {
+    /// 只留当前代际的标记；代际只增不减，按下界截掉旧代际，不扫全桶。
+    pub fn keep_epoch(&mut self, epoch: u64) {
+        if self.keys.first().is_some_and(|(at, _)| *at != epoch) {
+            let floor = (
+                epoch,
+                EvidenceKey {
+                    parent_thread_id: String::new(),
+                    parent_turn_id: String::new(),
+                    item_id: String::new(),
+                },
+            );
+            self.keys = self.keys.split_off(&floor);
+        }
+        if self.turns.first().is_some_and(|(at, _, _)| *at != epoch) {
+            self.turns = self.turns.split_off(&(epoch, String::new(), String::new()));
+        }
+        self.saturated = self.saturated.filter(|at| *at == epoch);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.turns.is_empty() && self.saturated.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
