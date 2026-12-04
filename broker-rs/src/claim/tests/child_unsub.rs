@@ -862,7 +862,11 @@ fn 名单满不淘汰旧责任也不新增退订() {
             discovered_by: DiscoveredBy::Started,
         },
     );
-    m.attach(child, crate::relations::AttachmentSource::ThreadStarted);
+    m.attach(
+        child,
+        crate::relations::AttachmentSource::ThreadStarted,
+        &mut vec![],
+    );
     let mut a = Vec::new();
     m.release_idle_children(Some(child), &mut a);
     assert!(!has_rpc(&a, "thread/unsubscribe", child));
@@ -1756,7 +1760,11 @@ fn 验收2b_两个延后项同一步解除保护_仅剩一个名额时逐个补�
     m.relations.edges.insert(other.into(), edge);
     let record = m.records[C].clone();
     *m.record(other) = record;
-    m.attach(other, crate::relations::AttachmentSource::ThreadStarted);
+    m.attach(
+        other,
+        crate::relations::AttachmentSource::ThreadStarted,
+        &mut vec![],
+    );
     for child in [C, other] {
         let a = apply(
             &mut m,

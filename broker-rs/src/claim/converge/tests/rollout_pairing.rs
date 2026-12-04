@@ -2071,9 +2071,16 @@ fn gap_wu_卸载关闭及附着淘汰使旧读取失效() {
         interacted_to(&mut m, "等待", C);
         let id = m.relations.aux.rollout.files[C].reading.unwrap();
         if event == "淘汰" {
-            m.relations.attachments.get_mut(C).unwrap().observed_at_ms = 0;
+            let stale_epoch = m.relations.conn_epoch.wrapping_sub(1);
+            let evidence = m.relations.attachments.get_mut(C).unwrap();
+            evidence.conn_epoch = stale_epoch;
+            evidence.observed_at_ms = 0;
             for i in 0..crate::relations::MAX_ATTACHMENTS {
-                m.attach(&format!("其他线程{i}"), AttachmentSource::ThreadEvent);
+                m.attach(
+                    &format!("其他线程{i}"),
+                    AttachmentSource::ThreadEvent,
+                    &mut vec![],
+                );
             }
             assert!(!m.relations.attachments.contains_key(C));
         } else {
@@ -3171,4 +3178,119 @@ fn gap_wu_缺可比正文的跟进先取子侧原因() {
             .clone();
         assert_eq!(row["fallbackReason"], reason);
     }
+}
+
+#[test]
+fn 附着表满额时淘汰无关项而保留仍受管的安静子线程() {
+    let (mut m, mut mock) = base();
+    assert!(m.relation_needs_subscription(C));
+    m.relations.attachments.get_mut(C).unwrap().observed_at_ms = 0;
+    for i in 0..crate::relations::MAX_ATTACHMENTS {
+        m.attach(
+            &format!("其他线程{i}"),
+            AttachmentSource::ThreadEvent,
+            &mut vec![],
+        );
+    }
+    let kept = &m.relations.attachments[C];
+    assert!(kept.valid && kept.conn_epoch == m.relations.conn_epoch);
+    assert_eq!(
+        m.relations.attachments.len(),
+        crate::relations::MAX_ATTACHMENTS
+    );
+    let mut all = complete(&mut m, &mut mock, C, "旧轮", "completed");
+    all.extend(finish(&mut m, &mut mock));
+    assert_no_alarm(&all);
+}
+
+#[test]
+fn 附着表满额时失效和旧代际先于无关有效项淘汰() {
+    for case in ["失效", "旧代际"] {
+        let (mut m, _) = base();
+        m.relations.attachments.clear();
+        m.attach(case, AttachmentSource::ThreadEvent, &mut vec![]);
+        let evidence = m.relations.attachments.get_mut(case).unwrap();
+        evidence.observed_at_ms = 1;
+        if case == "失效" {
+            evidence.valid = false;
+        } else {
+            evidence.conn_epoch = m.relations.conn_epoch.wrapping_sub(1);
+        }
+        for i in 0..crate::relations::MAX_ATTACHMENTS - 1 {
+            m.attach(
+                &format!("无关{i}"),
+                AttachmentSource::ThreadEvent,
+                &mut vec![],
+            );
+        }
+        assert_eq!(
+            m.relations.attachments.len(),
+            crate::relations::MAX_ATTACHMENTS
+        );
+        m.attach("新线程", AttachmentSource::ThreadEvent, &mut vec![]);
+        assert!(
+            !m.relations.attachments.contains_key(case),
+            "{case}应先淘汰"
+        );
+        assert!(
+            m.relations.attachments.contains_key("无关0"),
+            "{case}未淘汰前不能动无关有效项"
+        );
+        assert_eq!(
+            m.relations.attachments.len(),
+            crate::relations::MAX_ATTACHMENTS
+        );
+    }
+}
+
+#[test]
+fn 附着表全受管时新线程不登记且告警按连接代际去重() {
+    let (mut m, _) = base();
+    m.relations.attachments.clear();
+    let member = m.relations.contexts[R].members[C].clone();
+    for i in 0..crate::relations::MAX_ATTACHMENTS {
+        let thread = format!("受管{i}");
+        m.relations
+            .contexts
+            .get_mut(R)
+            .unwrap()
+            .members
+            .insert(thread.clone(), member.clone());
+        m.attach(&thread, AttachmentSource::ThreadEvent, &mut vec![]);
+    }
+    assert_eq!(
+        m.relations.attachments.len(),
+        crate::relations::MAX_ATTACHMENTS
+    );
+    let mut actions = vec![];
+    m.attach("新线程甲", AttachmentSource::ThreadEvent, &mut actions);
+    m.attach("新线程乙", AttachmentSource::ThreadEvent, &mut actions);
+    assert_eq!(
+        m.relations.attachments.len(),
+        crate::relations::MAX_ATTACHMENTS
+    );
+    assert!(!m.relations.attachments.contains_key("新线程甲"));
+    assert!(!m.relations.attachments.contains_key("新线程乙"));
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|a| matches!(a, Action::Warn(_)))
+            .count(),
+        1,
+        "同代际只告警一次"
+    );
+    m.relations.conn_epoch += 1;
+    let attached: Vec<String> = m.relations.attachments.keys().cloned().collect();
+    for thread in attached {
+        m.attach(&thread, AttachmentSource::ThreadEvent, &mut vec![]);
+    }
+    m.attach("新代际新线程", AttachmentSource::ThreadEvent, &mut actions);
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|a| matches!(a, Action::Warn(_)))
+            .count(),
+        2,
+        "连接换代后允许再告警一次"
+    );
 }

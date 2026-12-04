@@ -101,7 +101,7 @@ impl Machine {
             actions.push(Action::Debug(format!("重复的子线程请求 {}，丢弃", key.1)));
             return true;
         }
-        self.attach(&thread, AttachmentSource::ServerRequest);
+        self.attach(&thread, AttachmentSource::ServerRequest, actions);
         if let Some(turn) = &turn {
             self.observe_turn(&thread, turn, false, false, actions);
         }
