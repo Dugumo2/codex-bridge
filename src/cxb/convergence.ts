@@ -43,7 +43,9 @@ export function convergenceLines(run: ConvergenceSummary & Pick<Partial<RunResul
   lines.push(`收敛期限：${join.deadlineAt === 0 ? "尚未开始收敛计时" : new Date(join.deadlineAt).toISOString()}；工作批次 ${join.workEpoch}，已投递 ${join.deliveredEpoch}，已汇总 ${join.reconciledEpoch}`);
   if (join.resultCoverage) {
     const c = join.resultCoverage;
-    lines.push(`结果覆盖：批次 ${c.epoch}，共 ${c.total} 项，可用 ${c.available}，截断 ${c.truncated}，不可用 ${c.unavailable}，省略 ${c.omitted}`);
+    const unconfirmedCount = c.unconfirmed ?? 0;
+    const unconfirmed = c.unconfirmedIncomplete ? `至少 ${unconfirmedCount}` : `${unconfirmedCount}`;
+    lines.push(`结果覆盖：批次 ${c.epoch}，共 ${c.total} 项，可用 ${c.available}，截断 ${c.truncated}，不可用 ${c.unavailable}，省略 ${c.omitted}，归属未确认 ${unconfirmed}（列出 ${c.unconfirmedListed ?? 0}）`);
   }
   if (join.terminalReason) lines.push(`终态原因：${reasons[join.terminalReason]}（${join.terminalReason}）`);
   if (join.automaticControlRevoked) lines.push("自动汇总权限已撤销");

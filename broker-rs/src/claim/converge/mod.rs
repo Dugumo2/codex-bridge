@@ -251,6 +251,7 @@ impl Machine {
 
     pub fn on_run_finishing(&mut self, run: &str, kind: ReleaseKind, actions: &mut Vec<Action>) {
         if !self.convergences.runs.contains_key(run) {
+            self.settle_unconfirmed_logs(run, actions);
             self.convergences.ledgers.remove(run);
             return;
         }
@@ -278,6 +279,8 @@ impl Machine {
                 key: TimerKey::ConvergeRetry(run.into(), runtime.token.generation),
             });
         }
+        // 运行回收前把超出逐行上限的覆盖日志结算成一条汇总；账本随后删除或留待树回收。
+        self.settle_unconfirmed_logs(run, actions);
         // 普通 run_released 紧接此钩子计算终态，停止前快照由 step 末尾再回收。
         if self.tree_for_run(run).is_none() {
             self.convergences.ledgers.remove(run);
@@ -478,8 +481,10 @@ impl Machine {
     }
 
     pub(crate) fn drive_convergences(&mut self, actions: &mut Vec<Action>) {
+        self.convergence_detect_epoch_evidence_loss();
         let runs: Vec<_> = self.convergences.runs.keys().cloned().collect();
         for run in runs {
+            self.flush_unconfirmed_logs(&run, actions);
             if self.tree_abandoned(&run) {
                 if let Some(thread) = self
                     .convergences

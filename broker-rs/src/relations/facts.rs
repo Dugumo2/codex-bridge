@@ -2090,10 +2090,95 @@ impl Machine {
             return;
         }
         let now = self.clock.mono_ms;
+        let live_before: std::collections::BTreeSet<String> = self
+            .relations
+            .aux
+            .live_turn_starts
+            .keys()
+            .filter(|(live_thread, _)| live_thread == thread)
+            .map(|(_, turn)| turn.clone())
+            .collect();
+        let completed_before: std::collections::BTreeSet<String> = self
+            .relations
+            .aux
+            .observed
+            .get(thread)
+            .map(|turns| {
+                turns
+                    .iter()
+                    .filter(|o| o.completed)
+                    .map(|o| o.turn.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut registered_by_thread: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeSet<String>,
+        > = std::collections::BTreeMap::new();
+        for (live_thread, turn) in self
+            .convergences
+            .ledgers
+            .values()
+            .flat_map(|ledger| ledger.unconfirmed.keys())
+        {
+            registered_by_thread
+                .entry(live_thread.clone())
+                .or_default()
+                .insert(turn.clone());
+        }
+        let registered_before = registered_by_thread
+            .get(thread)
+            .cloned()
+            .unwrap_or_default();
+        let mut bound_by_thread: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeSet<String>,
+        > = std::collections::BTreeMap::new();
+        for ((live_thread, turn), binding) in &self.relations.bindings {
+            if binding.status == BindingStatus::Bound {
+                bound_by_thread
+                    .entry(live_thread.clone())
+                    .or_default()
+                    .insert(turn.clone());
+            }
+        }
+        let bound_before = bound_by_thread.get(thread).cloned().unwrap_or_default();
+        let mut evidence_lost = false;
+        let mut evidence_thread = thread.to_owned();
         let aux = &mut self.relations.aux;
         if !aux.observed.contains_key(thread) {
             if aux.observed.len() >= MAX_OBSERVED_THREADS {
                 if let Some(oldest) = aux.observed_order.pop_front() {
+                    let oldest_live: Vec<String> = aux
+                        .live_turn_starts
+                        .keys()
+                        .filter(|(live_thread, _)| live_thread == &oldest)
+                        .map(|(_, turn)| turn.clone())
+                        .collect();
+                    let oldest_completed: std::collections::BTreeSet<String> = aux
+                        .observed
+                        .get(&oldest)
+                        .map(|turns| {
+                            turns
+                                .iter()
+                                .filter(|o| o.completed)
+                                .map(|o| o.turn.clone())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let oldest_registered = registered_by_thread
+                        .get(&oldest)
+                        .cloned()
+                        .unwrap_or_default();
+                    let oldest_bound = bound_by_thread.get(&oldest).cloned().unwrap_or_default();
+                    if oldest_live.iter().any(|turn| {
+                        !oldest_bound.contains(turn)
+                            && (!oldest_completed.contains(turn)
+                                || !oldest_registered.contains(turn))
+                    }) {
+                        evidence_lost = true;
+                        evidence_thread = oldest.clone();
+                    }
                     aux.observed.remove(&oldest);
                     aux.live_turn_starts
                         .retain(|(thread, _), _| thread != &oldest);
@@ -2118,12 +2203,24 @@ impl Machine {
                 });
                 while list.len() > MAX_OBSERVED_TURNS {
                     if let Some(old) = list.pop_front() {
+                        if live_before.contains(&old.turn) {
+                            let completed = completed_before.contains(&old.turn);
+                            if !completed
+                                || (!registered_before.contains(&old.turn)
+                                    && !bound_before.contains(&old.turn))
+                            {
+                                evidence_lost = true;
+                            }
+                        }
                         aux.live_turn_starts.remove(&(thread.into(), old.turn));
                     }
                 }
                 (true, true)
             }
         };
+        if evidence_lost {
+            self.convergence_evidence_lost(&evidence_thread);
+        }
         self.send_input_gate_observe_turn(thread, turn, completed, actions);
         // 配对重试必须先于事件标志去重：发现回查已恢复有效观察，但 started/completed 可能均未变化。
         self.retry_v2_pairing(thread, actions);
@@ -2575,6 +2672,9 @@ impl Machine {
             activity: self.member_activity(run, thread),
             pending_requests: self.member_pending(run, thread),
             active_goal: self.records.get(thread).map(|r| r.goal_active),
+            joined_seq: old
+                .as_ref()
+                .map_or(self.relations.aux.observation_seq, |m| m.joined_seq),
         };
         if old.as_ref() == Some(&member) {
             return;

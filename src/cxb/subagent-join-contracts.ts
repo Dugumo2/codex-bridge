@@ -19,6 +19,7 @@ export interface ResultLocator { threadId: string; turnId?: string; resultVersio
 export interface ResultLimits { totalBytes: number; activityBytes: number; readTimeoutMs: number; maxConcurrentReads: number }
 export interface ResultCoverage {
   epoch: number; total: number; available: number; truncated: number; unavailable: number; omitted: number;
+  unconfirmed: number; unconfirmedListed: number; unconfirmedIncomplete: boolean;
 }
 export interface ReconcileItem {
   key: ActivityKey; parentThreadId: string;
