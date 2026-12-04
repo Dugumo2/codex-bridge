@@ -90,8 +90,11 @@ fn 续修_共享结果未知和排空无票据时停止自调度() {
     m.threads_written(m.runs.index.version, None);
     let a = tick(&mut m);
     assert_eq!(
-        lifecycle_schedule_delays(&a),
-        vec![crate::stop::LATE_MS],
+        lifecycle_timers(&a)
+            .into_iter()
+            .map(|t| (t.1, t.2))
+            .collect::<Vec<_>>(),
+        vec![(TimerKind::LifecycleDrain, crate::stop::LATE_MS)],
         "排空仅剩旧尝试时只按剩余迟到期限调度一次，不做 20ms 轮询"
     );
     assert_eq!(m.lifecycle.operations["P"].phase, Phase::Draining);
@@ -2417,4 +2420,162 @@ fn 共享连接本地超时后迟到回包一直不来时排空在迟到期限�
     write(&mut m);
     assert!(m.lifecycle.operations.is_empty());
     assert!(m.runs.lifecycle_gates.is_empty());
+}
+
+#[test]
+fn 重试意图写盘期间旧尝试迟到成功后未发出的新尝试结清且排空收口() {
+    for shared in [true, false] {
+        let mut m = Machine::new(shared);
+        sent(&mut m);
+        timeout(&mut m, 1);
+        m.lifecycle_request(
+            request("broker/threads/archive", 2),
+            Kind::Archive,
+            false,
+            &mut vec![],
+        );
+        scan(&mut m, vec![]);
+        assert_eq!(
+            m.lifecycle.writing.as_ref().map(|w| w.purpose),
+            Some(WritePurpose::Intent)
+        );
+        upstream(&mut m, 1, Ok(json!({})));
+        write(&mut m);
+        assert_eq!(
+            m.lifecycle.writing.as_ref().map(|w| w.purpose),
+            Some(WritePurpose::UpstreamDone),
+            "shared={shared}"
+        );
+        write(&mut m);
+        m.threads_written(m.runs.index.version, None);
+        tick(&mut m);
+        m.clock.mono_ms += crate::stop::LATE_MS;
+        tick(&mut m);
+        if m.lifecycle.writing.is_some() {
+            write(&mut m);
+        }
+        assert!(
+            m.lifecycle.operations.is_empty(),
+            "shared={shared}：未发出的新尝试必须结清，排空才能收口"
+        );
+        assert!(m.runs.lifecycle_gates.is_empty(), "shared={shared}");
+    }
+}
+
+#[test]
+fn 共享连接旧记录无结果确定字段时迟到期限收口仍按结果未知() {
+    let mut source = Machine::new(true);
+    sent(&mut source);
+    timeout(&mut source, 1);
+    retry(&mut source);
+    upstream(&mut source, 2, Ok(json!({})));
+    write(&mut source);
+    let mut file = source.lifecycle.file.clone();
+    file.records.get_mut("P").unwrap().attempts[0].decided = None;
+
+    let mut m = Machine::new(true);
+    m.lifecycle_restore(Ok(file));
+    tick(&mut m);
+    write(&mut m);
+    m.threads_written(m.runs.index.version, None);
+    tick(&mut m);
+    assert_eq!(m.lifecycle.operations["P"].phase, Phase::Draining);
+    m.clock.mono_ms += crate::stop::LATE_MS;
+    tick(&mut m);
+    let old = &m.lifecycle.operations["P"].record.attempts[0];
+    assert!(old.finished);
+    assert_eq!(old.decided, Some(false), "到期收口须显式写结果未知");
+    assert!(m.lifecycle.operations["P"].wire_end_at.is_empty());
+}
+
+#[test]
+fn 共享尝试结束后不再保留迟到期限() {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    timeout(&mut m, 1);
+    retry(&mut m);
+    timeout(&mut m, 2);
+    upstream(&mut m, 1, Ok(json!({})));
+    let op = &m.lifecycle.operations["P"];
+    let unfinished: Vec<u64> = op
+        .record
+        .attempts
+        .iter()
+        .filter(|a| !a.finished)
+        .map(|a| a.attempt)
+        .collect();
+    assert_eq!(unfinished, vec![2]);
+    assert_eq!(
+        op.wire_end_at.keys().copied().collect::<Vec<_>>(),
+        unfinished,
+        "迟到期限只为仍未结束的共享尝试保留"
+    );
+}
+
+fn lifecycle_timers(a: &[Action]) -> Vec<(ClaimToken, TimerKind, u64)> {
+    a.iter()
+        .filter_map(|a| match a {
+            Action::Schedule {
+                token,
+                kind,
+                delay_ms,
+            } if format!("{kind:?}").starts_with("Lifecycle") => {
+                Some((token.clone(), kind.clone(), *delay_ms))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn fire(m: &mut Machine, timer: (ClaimToken, TimerKind, u64)) -> Vec<(ClaimToken, TimerKind, u64)> {
+    let mut a = vec![];
+    m.timer(timer.0, timer.1, &mut a);
+    m.lifecycle_drive(&mut a);
+    lifecycle_timers(&a)
+}
+
+#[test]
+fn 排空长定时器触发时不另起一条生命周期轮询() {
+    let mut m = Machine::new(true);
+    sent(&mut m);
+    timeout(&mut m, 1);
+    retry(&mut m);
+    upstream(&mut m, 2, Ok(json!({})));
+    write(&mut m);
+    m.threads_written(m.runs.index.version, None);
+    let long = lifecycle_timers(&tick(&mut m));
+    assert_eq!(long.len(), 1);
+    assert_eq!(long[0].2, crate::stop::LATE_MS);
+    assert!(
+        long[0].1.key(&long[0].0).is_some(),
+        "排空定时器按键替换，重排不留旧定时器"
+    );
+    m.clock.mono_ms += crate::stop::LATE_MS - 10;
+    let mut a = vec![];
+    m.lifecycle_request(
+        ClientRequest {
+            conn: 1,
+            id: json!(9),
+            method: "broker/threads/archive".into(),
+            params: Some(json!({"threadId":"Q"})),
+        },
+        Kind::Archive,
+        false,
+        &mut a,
+    );
+    m.lifecycle_drive(&mut a);
+    let mut pending = lifecycle_timers(&a);
+    assert_eq!(pending.len(), 1, "Q 扫描期间有一条轮询");
+    m.clock.mono_ms += 10;
+    pending.extend(fire(&mut m, long[0].clone()));
+    assert!(m.lifecycle.writing.is_some(), "P 到期开始清记录写入");
+    for _ in 0..3 {
+        let mut next = vec![];
+        for timer in pending {
+            next.extend(fire(&mut m, timer));
+        }
+        pending = next;
+    }
+    let delays: Vec<u64> = pending.iter().map(|t| t.2).collect();
+    assert_eq!(delays, vec![20], "同时在途的生命周期轮询只应有一条");
 }
