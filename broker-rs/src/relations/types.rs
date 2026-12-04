@@ -97,7 +97,7 @@ pub enum EvidenceOutcome {
 /// v2 跟进为什么只能宽松配对；在 Interacted 首次到达时按当时已知事实判定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V2FallbackReason {
-    /// 本连接内还没收到过父线程的任何 raw 事件；典型是跨重启 `--resume` 的线程，上游只有 thread/start 有 raw 开关。
+    /// 本连接内还没收到过父线程的任何 raw 事件；典型是跨重启 `--resume` 的线程：上游只有 thread/start 能打开根线程的 raw，子线程继承父线程的开关。
     ParentWithoutRaw,
     /// 父线程送过 raw，但这次调用的开始记录没有先于 Interacted 到达（迟到或因上限未登记）。
     StartMissing,

@@ -252,6 +252,8 @@ pub struct RelationsAux {
     /// 普通退订因活动保护或容量不足延后，保留原认领代号，每步复查并随记录淘汰。
     pub deferred_child_unsubscribes: BTreeMap<String, ClaimToken>,
     pub release_capacity_warned: bool,
+    /// 附着表全受管而无法收录新线程的告警所在连接代际；同代际只告警一次。
+    pub attachment_capacity_warned: Option<u64>,
     /// 仅在当前事件内使用：旧订阅回包不得绕过责任表更新普通认领事实。
     pub ignored_subscription_reply: bool,
 }
