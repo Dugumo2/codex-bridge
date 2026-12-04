@@ -71,6 +71,8 @@ struct Pending {
     write: Option<WritePurpose>,
     sent: BTreeSet<u64>,
     deleted: bool,
+    /// 共享尝试按单调时钟收口的最晚时刻；只在内存中保留，重启恢复时重新起算。
+    wire_end_at: BTreeMap<u64, u64>,
     result: Option<Result<Value, Value>>,
     already_done: bool,
     local_absent: bool,
@@ -108,6 +110,7 @@ pub struct Lifecycle {
     next_version: u64,
     next_operation: u64,
     timer: bool,
+    drain_timer_at: Option<u64>,
     history: Vec<HistoryStop>,
 }
 
@@ -255,6 +258,12 @@ impl Machine {
         self.lifecycle_observe_blocker(parent, false, Some(blocker.clone()), actions);
         self.lifecycle_observe_blocker(child, false, Some(blocker), actions);
     }
+    // 实例退出不证明请求已被上游执行，只证明旧实例上的副作用已停在某个状态、之后不会再变。
+    // 重试打在新实例上，看到的是包含旧尝试效果的当前状态：已执行时按 0.173.0 会得到上游“已完成”形态
+    // （归档以 include_archived:false 读不到，thread_processor.rs:1897-1912 经同文件 thread_store_mutation_error:6866-6874
+    // 得到 `failed to archive session: thread {id} not found`，thread-store/src/error.rs:26；删除不存在在 thread_delete.rs:152-153 得到 `thread not found: {id}`），
+    // `already_done` 靠这些上游报错文案识别；没执行时重试正常执行。因此之后的普通拒绝反映当前真实状态，可判上游拒绝。
+    // 共享连接的本地超时不同：旧请求可能在重试回包之后才执行，状态还会变，那里 `decided` 必须保持 false。
     pub(crate) fn lifecycle_instance_exited(&mut self, instance: &disk::Instance) {
         for op in self.lifecycle.operations.values_mut() {
             for attempt in &mut op.record.attempts {
@@ -283,6 +292,13 @@ impl Machine {
             let write =
                 (record.phase == DiskPhase::UpstreamDone).then_some(WritePurpose::UpstreamDone);
             let sent = record.attempts.iter().map(|a| a.attempt).collect();
+            // 恢复后旧连接已断，未结束的共享尝试从恢复时刻重新计算迟到窗口。
+            let wire_end_at = record
+                .attempts
+                .iter()
+                .filter(|a| !a.finished && a.server_kind == "shared")
+                .map(|a| (a.attempt, self.clock.mono_ms + crate::stop::LATE_MS))
+                .collect();
             self.lifecycle.operations.insert(
                 thread.clone(),
                 Pending {
@@ -297,6 +313,7 @@ impl Machine {
                     write,
                     sent,
                     deleted: false,
+                    wire_end_at,
                     result: None,
                     already_done: false,
                     local_absent: false,
@@ -621,6 +638,7 @@ impl Machine {
             write: None,
             sent: BTreeSet::new(),
             deleted: false,
+            wire_end_at: BTreeMap::new(),
             result: None,
             already_done: false,
             local_absent: index.is_none(),
@@ -769,6 +787,7 @@ impl Machine {
             self.lifecycle.operations.insert(thread.into(), op);
             return;
         }
+        let mut shared_wire_unknown = false;
         if let Some(a) = op.record.attempts.iter_mut().find(|a| a.attempt == attempt) {
             if a.finished {
                 self.lifecycle.operations.insert(thread.into(), op);
@@ -776,6 +795,12 @@ impl Machine {
             }
             a.finished = known;
             a.decided = Some(known && !oversize_error);
+            shared_wire_unknown = !known && a.server_kind == "shared";
+        }
+        if shared_wire_unknown {
+            // 从第一次本地结果未知起算；之后的传输失败不能再把同一尝试的窗口向后推。
+            let wire_end = self.clock.mono_ms + crate::stop::LATE_MS;
+            op.wire_end_at.entry(attempt).or_insert(wire_end);
         }
         if !known {
             if op.record.phase != DiskPhase::UpstreamDone {
@@ -1167,6 +1192,29 @@ impl Machine {
                     op.write = None;
                 }
             }
+            if op.phase == Phase::Draining {
+                // 只在排空阶段按迟到窗口收口：此时操作结果已由另一尝试确定，旧尝试只影响门禁解绑。
+                // `decided` 必须保持 false：共享连接的旧请求可能在重试成功后才被上游执行，结果仍未知。
+                // 已知残留：收口后用户又反向操作，而旧请求在本地超时 10 分钟后才被上游执行，之后仍会按旧请求改变线程状态。
+                let now = self.clock.mono_ms;
+                let mut expired = false;
+                for attempt in &mut op.record.attempts {
+                    if !attempt.finished
+                        && op
+                            .wire_end_at
+                            .get(&attempt.attempt)
+                            .is_some_and(|due| now >= *due)
+                    {
+                        attempt.finished = true;
+                        expired = true;
+                    }
+                }
+                if expired {
+                    actions.push(Action::Warn(
+                        "共享连接生命周期请求超过迟到窗口仍无回包，按线上结束、结果未知收口".into(),
+                    ));
+                }
+            }
             if op.phase == Phase::Draining
                 && op.record.attempts.iter().all(|a| a.finished)
                 && op.write.is_none()
@@ -1260,6 +1308,21 @@ impl Machine {
                 None => self.lifecycle.history.push(pending),
             }
         }
+        if let Some(due) = self.lifecycle_drain_due() {
+            if self.lifecycle.drain_timer_at != Some(due) {
+                self.lifecycle.drain_timer_at = Some(due);
+                actions.push(Action::Schedule {
+                    token: ClaimToken {
+                        thread_id: String::new(),
+                        claim_id: 0,
+                    },
+                    kind: TimerKind::Lifecycle,
+                    delay_ms: due.saturating_sub(self.clock.mono_ms),
+                });
+            }
+        } else {
+            self.lifecycle.drain_timer_at = None;
+        }
         if self.lifecycle_needs_timer() && !self.lifecycle.timer {
             self.lifecycle.timer = true;
             actions.push(Action::Schedule {
@@ -1275,6 +1338,24 @@ impl Machine {
 
     pub(crate) fn lifecycle_tick(&mut self) {
         self.lifecycle.timer = false;
+    }
+
+    fn lifecycle_drain_due(&self) -> Option<u64> {
+        let mut earliest = None;
+        for op in self.lifecycle.operations.values() {
+            if op.phase != Phase::Draining {
+                continue;
+            }
+            for attempt in &op.record.attempts {
+                if attempt.finished {
+                    continue;
+                }
+                if let Some(due) = op.wire_end_at.get(&attempt.attempt) {
+                    earliest = Some(earliest.map_or(*due, |at: u64| at.min(*due)));
+                }
+            }
+        }
+        earliest
     }
 
     fn lifecycle_needs_timer(&self) -> bool {
