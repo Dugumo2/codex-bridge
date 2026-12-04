@@ -659,49 +659,25 @@ impl Machine {
         };
         // 没有可用的实时开始记录时，允许读文件或使用已经识别的文件调用。
         let mut consider_file_call = false;
-        if first
-            && self
-                .relations
-                .aux
-                .evicted_operations
-                .get(&key)
-                .is_some_and(|(epoch, _, _)| *epoch == self.relations.conn_epoch)
-        {
-            // 同一操作已因容量被淘汰：迟到的通知不能重新开户，否则会在条件已变时按现行规则误配。
-            self.block_late_operation(&key, &run_id, kind, &receivers, "已因容量淘汰", actions);
-            return;
-        }
-        let overflow = (first && !run_id.is_empty())
-            .then(|| {
-                self.relations
-                    .aux
-                    .evicted_overflow_runs
-                    .get(&run_id)
-                    .copied()
-                    .filter(|(epoch, _)| *epoch == self.relations.conn_epoch)
-            })
-            .flatten();
-        // started 形态是正常新操作；completed 若有溢出后登记的 started 记录，也按同一次正常新操作处理。
-        let started_shape = !completed
-            || overflow.is_some_and(|(epoch, since)| {
-                self.relations
-                    .aux
-                    .followup_starts
-                    .get(&key)
-                    .is_some_and(|start| {
-                        start.epoch == epoch && start.run == run_id && start.at >= since
-                    })
-            });
-        if overflow.is_some() && !started_shape {
-            self.block_late_operation(
-                &key,
-                &run_id,
-                kind,
-                &receivers,
-                "所属运行的淘汰标记已溢出",
-                actions,
-            );
-            return;
+        if first {
+            if let Some(owner) = self.evicted_owner(&key) {
+                // 同一操作已因容量被淘汰：迟到的通知不能重新开户，否则会在条件已变时按现行规则误配。
+                // 未确认行记进标记里的所属运行，不看当下父轮归属；运行号为空的小桶命中照样挡，
+                // 但没有运行可写未确认行，只留 Warn，不触发记录缺口。
+                self.block_late_operation(&key, &owner, kind, &receivers, "已因容量淘汰", actions);
+                return;
+            }
+            if !run_id.is_empty() && self.evicted_saturated(&run_id) {
+                self.block_late_operation(
+                    &key,
+                    &run_id,
+                    kind,
+                    &receivers,
+                    "所属运行的淘汰标记已达上限",
+                    actions,
+                );
+                return;
+            }
         }
         if first {
             if !self.reserve_operation(actions) {
@@ -2249,13 +2225,28 @@ impl Machine {
             .retain(|_, (_, at_epoch, at)| {
                 *at_epoch == epoch && now < at.saturating_add(GATE_MAX_MS)
             });
+        let floor = (
+            epoch,
+            EvidenceKey {
+                parent_thread_id: String::new(),
+                parent_turn_id: String::new(),
+                item_id: String::new(),
+            },
+        );
+        self.relations.aux.evicted_runs.retain(|_, bucket| {
+            if bucket
+                .keys
+                .first()
+                .is_some_and(|(at_epoch, _)| *at_epoch != epoch)
+            {
+                bucket.keys = bucket.keys.split_off(&floor);
+            }
+            bucket.saturated = bucket.saturated.filter(|at_epoch| *at_epoch == epoch);
+            !bucket.keys.is_empty() || bucket.saturated.is_some()
+        });
         self.relations
             .aux
-            .evicted_operations
-            .retain(|_, (at_epoch, _, _)| *at_epoch == epoch);
-        self.relations
-            .aux
-            .evicted_overflow_runs
+            .evicted_unowned
             .retain(|_, (at_epoch, _)| *at_epoch == epoch);
         let expired: Vec<EvidenceKey> = self
             .relations
@@ -2369,44 +2360,63 @@ impl Machine {
         true
     }
 
-    /// 记下被容量淘汰的操作键，挡住同一键迟到通知重新开户；标记表自身满时，
-    /// 被挤出标记的所属运行进入溢出集合，之后非 started 的迟到通知一律不开户。
+    /// 记下被容量淘汰的操作键，挡住同一键迟到通知重新开户。有所属运行的按运行精确保留，
+    /// 运行满 `MAX_EVICTED_PER_RUN` 后只记达到上限；运行号为空的进有界小桶，满了丢最早的。
     fn note_evicted_operation(&mut self, key: EvidenceKey, run_id: String) {
         let (epoch, now) = (self.relations.conn_epoch, self.clock.mono_ms);
-        if self.relations.aux.evicted_operations.len() >= MAX_OPERATIONS
-            && !self.relations.aux.evicted_operations.contains_key(&key)
-        {
-            if let Some((oldest, oldest_run)) = self
-                .relations
-                .aux
-                .evicted_operations
-                .iter()
-                .min_by_key(|(_, (_, _, at))| *at)
-                .map(|(k, (_, run, _))| (k.clone(), run.clone()))
+        let aux = &mut self.relations.aux;
+        if run_id.is_empty() {
+            if aux.evicted_unowned.len() >= MAX_EVICTED_UNOWNED
+                && !aux.evicted_unowned.contains_key(&key)
             {
-                self.relations.aux.evicted_operations.remove(&oldest);
-                if !oldest_run.is_empty() {
-                    self.relations
-                        .aux
-                        .evicted_overflow_runs
-                        .entry(oldest_run)
-                        .or_insert((epoch, now));
+                if let Some(oldest) = aux
+                    .evicted_unowned
+                    .iter()
+                    .min_by_key(|(_, (_, at))| *at)
+                    .map(|(k, _)| k.clone())
+                {
+                    aux.evicted_unowned.remove(&oldest);
                 }
             }
+            aux.evicted_unowned.insert(key, (epoch, now));
+            return;
         }
-        self.relations
-            .aux
-            .evicted_operations
-            .insert(key, (epoch, run_id, now));
+        let bucket = aux.evicted_runs.entry(run_id).or_default();
+        if bucket.keys.len() >= MAX_EVICTED_PER_RUN {
+            bucket.saturated = Some(epoch);
+            return;
+        }
+        bucket.keys.insert((epoch, key));
     }
 
-    /// 所属运行结束时清掉容量淘汰标记与溢出标志；连接换代由 facts_expire 按代际清。
-    pub(crate) fn forget_evicted_run(&mut self, run: &str) {
+    /// 同代际里记过这个淘汰键的所属运行；运行号为空的小桶命中时返回空串。
+    fn evicted_owner(&self, key: &EvidenceKey) -> Option<String> {
+        let epoch = self.relations.conn_epoch;
+        let probe = (epoch, key.clone());
+        let aux = &self.relations.aux;
+        aux.evicted_runs
+            .iter()
+            .find(|(_, bucket)| bucket.keys.contains(&probe))
+            .map(|(run, _)| run.clone())
+            .or_else(|| {
+                aux.evicted_unowned
+                    .get(key)
+                    .filter(|(at_epoch, _)| *at_epoch == epoch)
+                    .map(|_| String::new())
+            })
+    }
+
+    fn evicted_saturated(&self, run: &str) -> bool {
         self.relations
             .aux
-            .evicted_operations
-            .retain(|_, (_, owner, _)| owner != run);
-        self.relations.aux.evicted_overflow_runs.remove(run);
+            .evicted_runs
+            .get(run)
+            .is_some_and(|bucket| bucket.saturated == Some(self.relations.conn_epoch))
+    }
+
+    /// 所属运行结束时清掉它的容量淘汰标记；连接换代由 facts_expire 按代际清。
+    pub(crate) fn forget_evicted_run(&mut self, run: &str) {
+        self.relations.aux.evicted_runs.remove(run);
     }
 
     /// 运行已结束且请求、清理屏障均结算后，回收上下文及其附属记录。
