@@ -170,6 +170,24 @@ impl FollowupRejection {
 /// v1 completed 的代理状态不等于发送成功；v2 双通知只登记一次。
 /// 证据最迟于父轮结束、授权撤销、连接换代失效；已绑定轮次保留历史。
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowupGate {
+    pub receiver: String,
+    pub turn: String,
+    pub registered_ms: u64,
+    /// Tk 完成证据第一次出现的时刻；重复完成通知不重新起算。
+    pub completed_ms: Option<u64>,
+    /// 登记或 Tk 完成后还没有发起过一次发现；发现启动时清掉。
+    pub discovery_needed: bool,
+    /// 已按 submission_id 精确定案，或按归属未确认收尾；收尾后不再受门槛约束。
+    pub resolved: bool,
+    /// 已按 submission_id 精确定案；保留它只为让 pair_first_turn 只认定案轮。
+    pub exact_turn: bool,
+    /// 父线程 raw 里 `send_input` 工具输出的 `submission_id`。上游开新轮时它等于新轮轮号，
+    /// 并入活动轮时是不会成为任何轮号的随机值；门槛只按它精确定案，不再按「出现新轮」推断。
+    pub submission: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceOperation {
     pub key: EvidenceKey,
     pub run_id: String,
@@ -205,6 +223,17 @@ pub struct EvidenceOperation {
     pub expires_at_ms: u64,
     pub parent_ended: bool,
     pub failure: Option<String>,
+    /// v1 sendInput 的独立小门槛；只在登记时有未答复终态提示才存在。
+    pub send_input_gate: Option<FollowupGate>,
+}
+
+impl EvidenceOperation {
+    /// 门槛还没按 submission_id 精确定案或未确认收尾；exact_turn 是精确定案后的配对例外。
+    pub(crate) fn send_input_gate_open(&self) -> bool {
+        self.send_input_gate
+            .as_ref()
+            .is_some_and(|gate| !gate.resolved)
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -355,6 +384,8 @@ pub struct DiscoveryResult {
     pub members: BTreeMap<String, RelationEdge>,
     pub state: DiscoveryState,
     pub attachments: BTreeMap<String, AttachmentEvidence>,
+    /// 本批轮次回读核实通过的成员线程及其轮号状态；仅供快照提示按批次答复。
+    pub verified_threads: BTreeMap<String, Vec<(String, String)>>,
     pub cancelled: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]

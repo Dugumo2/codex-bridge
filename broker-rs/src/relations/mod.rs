@@ -32,6 +32,8 @@ pub use types::*;
 
 /// 派生证据有效期：首次观察起最多 30 秒，父轮结束、撤权、连接换代时提前失效。
 pub const EVIDENCE_TTL_MS: u64 = 30_000;
+/// sendInput 跟进门槛从登记起算的独立硬上限：宁可缺记录，也不能无限占住操作表。
+pub const GATE_MAX_MS: u64 = 5 * 60 * 1_000;
 /// 回查队列：总期限、并发、全局与每线程上限、总载荷、重试次数与首次退避。
 pub const LOOKUP_DEADLINE_MS: u64 = 30_000;
 pub const LOOKUP_CONCURRENCY: usize = 8;
@@ -57,6 +59,18 @@ pub const MAX_OBSERVED_TURNS: usize = 16;
 pub const MAX_OBSERVED_THREADS: usize = 1024;
 /// 证据操作记录上限；超出淘汰最早的已落定记录。
 pub const MAX_OPERATIONS: usize = 1024;
+/// 每个运行精确保留的淘汰标记上限；一条约 300–350 字节（三个 ID、代际与 BTreeSet 节点开销），
+/// 满额约 22 MB/运行。超过后该运行再被淘汰的键改按父轮记（见 `MAX_EVICTED_TURNS_PER_RUN`），
+/// 迟到通知按自己的父轮查，不看当下父线程归哪个运行。已知残留：按父轮粗挡时，同一父轮上真正的
+/// 新调用也会被挡，被挡的新派生可能等到总期限。
+pub const MAX_EVICTED_PER_RUN: usize = 65_536;
+/// 精确键满额后按父轮记的淘汰标记上限；一条约 200 字节，满额约 0.8 MB/运行。再超过才置达到上限：
+/// 此后该运行的线程上首次见到的通知一律不开户，同一线程上别的运行（例如在定案中）也一并挡住，
+/// 直到该运行回收。已知残留：父线程已移出该运行成员表、又被别的运行认领并处定案中的那一支，
+/// 兜底查不到。
+pub const MAX_EVICTED_TURNS_PER_RUN: usize = 4096;
+/// 运行号为空的淘汰标记上限。
+pub const MAX_EVICTED_UNOWNED: usize = 1024;
 /// 附着证据上限。
 pub const MAX_ATTACHMENTS: usize = 1024;
 /// 保留的发现结果上限（供树停止协调器按操作编号取回）。
@@ -135,6 +149,40 @@ pub struct PendingGuardian {
     pub deadline_ms: u64,
 }
 
+/// 一个运行的容量淘汰标记：(连接代际, 操作键)；精确键满额后按 (连接代际, 父线程, 父轮) 记；
+/// 以及达到上限的代际。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EvictedRun {
+    pub keys: BTreeSet<(u64, EvidenceKey)>,
+    pub turns: BTreeSet<(u64, String, String)>,
+    pub saturated: Option<u64>,
+}
+
+impl EvictedRun {
+    /// 只留当前代际的标记；代际只增不减，按下界截掉旧代际，不扫全桶。
+    pub fn keep_epoch(&mut self, epoch: u64) {
+        if self.keys.first().is_some_and(|(at, _)| *at != epoch) {
+            let floor = (
+                epoch,
+                EvidenceKey {
+                    parent_thread_id: String::new(),
+                    parent_turn_id: String::new(),
+                    item_id: String::new(),
+                },
+            );
+            self.keys = self.keys.split_off(&floor);
+        }
+        if self.turns.first().is_some_and(|(at, _, _)| *at != epoch) {
+            self.turns = self.turns.split_off(&(epoch, String::new(), String::new()));
+        }
+        self.saturated = self.saturated.filter(|at| *at == epoch);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.turns.is_empty() && self.saturated.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RelationsAux {
     /// 发现候选只记录分类与核实进度，不能授予绑定、回答或中断权。
@@ -167,6 +215,15 @@ pub struct RelationsAux {
     pub v2_index: v2_pairing::V2Index,
     /// 送来过 raw 事件的线程及其连接代际；用于诊断宽松配对的原因，也决定是否改用会话文件。
     pub v2_raw_threads: BTreeMap<String, u64>,
+    /// 早于门槛登记到达的 v1 `send_input` 工具输出：操作键 → (submission_id, 连接代际)；
+    /// 登记门槛时只取同代际的，有上限。
+    pub send_input_submissions: BTreeMap<EvidenceKey, (String, u64, u64)>,
+    /// 因操作表满被淘汰的证据操作，按所属运行分桶精确保留：同一键的迟到通知不能重新开户，
+    /// 否则会在门槛条件已变时按现行规则误配。不设全局上限，只随运行回收、撤权与连接换代清。
+    pub evicted_runs: BTreeMap<String, EvictedRun>,
+    /// 运行号为空（父轮仍在等绑定）或所属运行已没有上下文的淘汰键 → (连接代际, 淘汰时刻)，上限 `MAX_EVICTED_UNOWNED`，
+    /// 满了丢最早的。已知残留：被丢的键迟到时走等绑定路径，不直接记进任何运行。
+    pub evicted_unowned: BTreeMap<EvidenceKey, (u64, u64)>,
     /// 某连接代际里登记表满过、有线程没登记上：该代际里没登记的线程是否有 raw 未知（不是「没有」）。
     pub v2_raw_overflow: Option<u64>,
     /// 没有 raw 时从会话文件补证据：等文件的操作、跟随中的文件、读到的调用。
@@ -561,6 +618,9 @@ impl Machine {
         aux.lookups.clear();
         aux.lookup_queue.clear();
         aux.guardians.clear();
+        aux.send_input_submissions.clear();
+        aux.evicted_runs.clear();
+        aux.evicted_unowned.clear();
         if aux.sweep.take().is_some() {
             actions.push(Action::Unschedule {
                 key: crate::claim::TimerKey::LookupDeadline(SWEEP_OP),
@@ -662,8 +722,8 @@ impl Machine {
 
     /// 证据仍可授予新绑定：未过期、父轮未结束、连接未换代、运行未撤权。
     pub(crate) fn evidence_valid(&self, op: &EvidenceOperation, now_ms: u64) -> bool {
-        !op.parent_ended
-            && now_ms < op.expires_at_ms
+        (!op.parent_ended || op.send_input_gate.is_some())
+            && (now_ms < op.expires_at_ms || op.send_input_gate.is_some())
             && op.conn_epoch == self.relations.conn_epoch
             && op.outcome == EvidenceOutcome::Pending
             && self
@@ -730,6 +790,9 @@ impl Machine {
         for op in self.relations.operations.values() {
             if self.evidence_expirable(op) {
                 consider(op.expires_at_ms);
+            }
+            if let Some(gate) = op.send_input_gate.as_ref().filter(|gate| !gate.resolved) {
+                consider(gate.registered_ms.saturating_add(GATE_MAX_MS));
             }
         }
         for g in &self.relations.aux.guardians {

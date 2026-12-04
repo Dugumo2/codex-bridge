@@ -140,13 +140,13 @@ export function showTreeLog(ctx: CommandContext, ref: ThreadRef): 0 {
   const counts = new Map<string, number>();
   const fold = !tail && !ctx.parsed.options.full;
   if (fold) {
-    for (const item of items) if (item.attribution === "unconfirmed") {
+    for (const item of items) if (item.attribution === "unconfirmed" && item.kind !== "跟进归属") {
       const key = group(item);
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
   }
   for (const item of items) {
-    if (fold && item.attribution === "unconfirmed") {
+    if (fold && item.attribution === "unconfirmed" && item.kind !== "跟进归属") {
       const key = group(item);
       const count = counts.get(key);
       if (count === undefined) continue;
