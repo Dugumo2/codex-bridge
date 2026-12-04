@@ -1501,6 +1501,12 @@ fn 运行淘汰标记达到上限后按父轮挡且只影响该运行() {
     other_op.first_seen_ms = 0;
     m.relations.operations.remove(&key("占位0"));
     m.relations.operations.insert(other.clone(), other_op);
+    // 别的运行仍在：有上下文才建淘汰标记桶。
+    let mut other_context = m.relations.contexts[R].clone();
+    other_context.identity.execution_thread_id = "0别的线程".into();
+    m.relations
+        .contexts
+        .insert("别的运行".into(), other_context);
     // 先挤掉别的运行的操作，再挤掉本运行的占位：门槛操作改成较晚的已决操作。
     let gate = m.relations.operations.get_mut(&key("跟进")).unwrap();
     gate.send_input_gate = None;
@@ -1629,19 +1635,6 @@ fn 运行号为空命中淘汰标记只告警不写未确认行() {
             .values()
             .any(|bucket| bucket.keys.iter().any(|(_, k)| k.item_id == "无主迟到")),
         "小桶命中不能记进任何运行"
-    );
-}
-
-#[test]
-fn revoked只由运行回收写入() {
-    let facts = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/relations/facts.rs"
-    ));
-    assert_eq!(
-        facts.matches("= EvidenceOutcome::Revoked;").count(),
-        1,
-        "Revoked 只应由运行回收写入；新增写入点必须重审淘汰标记归账"
     );
 }
 
@@ -1846,4 +1839,144 @@ fn 运行淘汰父轮也满额后按线程挡() {
         !m.relations.aux.evicted_runs.contains_key(R),
         "换代必须连父轮标记和达到上限一起清"
     );
+}
+
+fn assert_buckets_have_contexts(m: &Machine) {
+    for run in m.relations.aux.evicted_runs.keys() {
+        assert!(
+            m.relations.contexts.contains_key(run),
+            "有淘汰标记桶的运行一定有上下文：{run}"
+        );
+    }
+}
+
+#[test]
+fn 运行回收后失败完成改写旧操作再淘汰也不重建该运行的桶() {
+    let (mut m, _mock) = gate_setup();
+    let epoch = m.relations.conn_epoch;
+    fill_table_with_gate(&mut m, R);
+    m.relations
+        .operations
+        .get_mut(&key("跟进"))
+        .expect("门槛操作")
+        .completed_seen = false;
+    reclaim_run(&mut m);
+    assert_eq!(
+        op(&m, "跟进").outcome,
+        EvidenceOutcome::Revoked,
+        "前置：回收把只见过开始的旧操作改成 Revoked"
+    );
+    let (_, failed) = SubagentMock::v1_message("sendInput", P, T, "跟进", C, true);
+    apply(&mut m, failed);
+    assert_eq!(
+        op(&m, "跟进").outcome,
+        EvidenceOutcome::Failed,
+        "前置：迟到的失败完成把 Revoked 改成 Failed"
+    );
+    evict_storm(&mut m, 3);
+    assert!(
+        !m.relations.operations.contains_key(&key("跟进")),
+        "前置：旧操作被容量淘汰"
+    );
+    assert!(
+        !m.relations.aux.evicted_runs.contains_key(R),
+        "上下文已回收的运行不能重建淘汰标记桶"
+    );
+    assert_buckets_have_contexts(&m);
+    assert!(
+        m.relations
+            .aux
+            .evicted_unowned
+            .get(&key("跟进"))
+            .is_some_and(|(at_epoch, _)| *at_epoch == epoch),
+        "标记转入小桶"
+    );
+    let actions = send_input_completed(&mut m, "跟进");
+    assert!(
+        !m.relations.operations.contains_key(&key("跟进")),
+        "迟到通知被小桶挡，不重新开户"
+    );
+    assert!(unconfirmed_rows(&actions, "跟进").is_empty());
+}
+
+#[test]
+fn 定案判非自有且从没建过上下文的运行淘汰时不建桶() {
+    let (mut m, _mock) = gate_setup();
+    let epoch = m.relations.conn_epoch;
+    fill_table_with_gate(&mut m, R);
+    settle_parent_as(&mut m, "乙运行");
+    let claim_id = m.claims[P].claim_id;
+    send_input_started(&mut m, "乙的跟进");
+    let b = key("乙的跟进");
+    assert_eq!(
+        m.relations.operations[&b].run_id, "乙运行",
+        "前置：定案中开户记下定案中的运行号"
+    );
+    assert!(
+        !m.relations.contexts.contains_key("乙运行"),
+        "前置：定案中开户不建上下文"
+    );
+    let mut actions = vec![];
+    m.on_claim_settled(P, claim_id, false, &mut actions);
+    let op_b = m.relations.operations.get_mut(&b).expect("乙的操作");
+    assert_eq!(
+        op_b.outcome,
+        EvidenceOutcome::Unproven,
+        "前置：定案判非自有转未证明"
+    );
+    assert_eq!(op_b.run_id, "乙运行", "前置：运行号仍在");
+    op_b.send_input_gate = None;
+    op_b.first_seen_ms = 0;
+    for (k, op) in m.relations.operations.iter_mut() {
+        if *k != b {
+            op.first_seen_ms = 1;
+        }
+    }
+    evict_storm(&mut m, 1);
+    assert!(
+        !m.relations.operations.contains_key(&b),
+        "前置：乙的操作被容量淘汰"
+    );
+    assert!(!m.relations.contexts.contains_key("乙运行"));
+    assert!(
+        !m.relations.aux.evicted_runs.contains_key("乙运行"),
+        "从没建过上下文的运行不能建淘汰标记桶，否则没有回收点"
+    );
+    assert_buckets_have_contexts(&m);
+    assert!(
+        m.relations
+            .aux
+            .evicted_unowned
+            .get(&b)
+            .is_some_and(|(at_epoch, _)| *at_epoch == epoch),
+        "标记转入小桶"
+    );
+}
+
+#[test]
+fn 上下文还在的运行淘汰时照常建桶且未确认行记进该运行() {
+    let (mut m, _mock) = gate_setup();
+    let epoch = m.relations.conn_epoch;
+    fill_table_with_gate(&mut m, R);
+    assert!(m.relations.contexts.contains_key(R), "前置：运行上下文还在");
+    evict_storm(&mut m, 3);
+    assert!(
+        !m.relations.operations.contains_key(&key("跟进")),
+        "前置：门槛操作被容量淘汰"
+    );
+    assert!(
+        m.relations
+            .aux
+            .evicted_runs
+            .get(R)
+            .is_some_and(|bucket| bucket.keys.contains(&(epoch, key("跟进")))),
+        "上下文还在的运行照常建桶"
+    );
+    assert!(!m.relations.aux.evicted_unowned.contains_key(&key("跟进")));
+    assert_buckets_have_contexts(&m);
+    let actions = send_input_completed(&mut m, "跟进");
+    assert!(!m.relations.operations.contains_key(&key("跟进")));
+    let rows = unconfirmed_rows(&actions, "跟进");
+    assert_eq!(rows.len(), 1, "被挡的迟到通知留一行归属未确认：{actions:?}");
+    assert_eq!(rows[0].0, R, "未确认行记进这个运行");
 }

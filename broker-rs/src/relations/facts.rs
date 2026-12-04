@@ -2346,25 +2346,30 @@ impl Machine {
         true
     }
 
-    /// 被淘汰操作的标记记到哪个运行。判据前提是 Revoked 只由运行回收写入：运行回收
-    /// （prune_contexts）只把它的旧操作改成 Revoked、当场清掉整桶，此后再没有清理点；
-    /// 这些旧操作的标记不能重建桶，转入有界小桶照样挡。
+    /// 被淘汰操作上记的运行号；这个运行还有没有上下文由 `note_evicted_operation` 判。
     fn evicted_marker_run(&self, key: &EvidenceKey) -> String {
         self.relations
             .operations
             .get(key)
-            .filter(|op| op.outcome != EvidenceOutcome::Revoked)
             .map(|op| op.run_id.clone())
             .unwrap_or_default()
     }
 
     /// 记下被容量淘汰的操作键，挡住同一键迟到通知重新开户。有所属运行的按运行精确保留，
     /// 满 `MAX_EVICTED_PER_RUN` 后按父轮记，父轮也满了才记达到上限；写入前先截掉旧代际，
-    /// 换代后首次 facts_expire 之前旧键不能把新代际误标满额。运行号为空的进有界小桶，满了丢最早的。
+    /// 换代后首次 facts_expire 之前旧键不能把新代际误标满额。运行号为空、或这个运行已没有上下文的
+    /// 进有界小桶，满了丢最早的。
+    ///
+    /// 不变式：有桶的运行一定有上下文。上下文只在 prune_contexts 删（同时删桶），ensure_context
+    /// 要求仍有这个运行的认领，回收后不会重建；所以桶最晚随上下文回收清掉。判据不看操作状态：
+    /// 回收后迟到的失败完成会把 Revoked 改成 Failed，定案中开户、判非自有的操作从没建过上下文。
+    /// 已知残留：上下文在、但操作其实不属于这个运行（定案判非自有）时，标记照样记进这个运行的桶，
+    /// 迟到通知的未确认行写进这个运行的日志；不泄漏、不开户，随这个运行回收清掉。
     fn note_evicted_operation(&mut self, key: EvidenceKey, run_id: String) {
         let (epoch, now) = (self.relations.conn_epoch, self.clock.mono_ms);
+        let owned = !run_id.is_empty() && self.relations.contexts.contains_key(&run_id);
         let aux = &mut self.relations.aux;
-        if run_id.is_empty() {
+        if !owned {
             if aux.evicted_unowned.len() >= MAX_EVICTED_UNOWNED
                 && !aux.evicted_unowned.contains_key(&key)
             {
