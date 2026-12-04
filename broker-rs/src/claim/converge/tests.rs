@@ -22,6 +22,7 @@ mod parent_snapshot_hint;
 mod placeholder;
 mod rollout_pairing;
 mod unbound_turn;
+mod unconfirmed_coverage;
 
 fn ready() -> ConvergenceReadiness {
     ConvergenceReadiness {
@@ -762,7 +763,11 @@ fn batch(m: &Machine) -> ReconcileBatch {
             unavailable: facts.activities.len(),
             truncated: 0,
             omitted: 0,
+            unconfirmed: 0,
+            unconfirmed_listed: 0,
+            unconfirmed_incomplete: false,
         },
+        unconfirmed: Default::default(),
     }
 }
 fn confirm_parent(m: &mut Machine) -> ConvergeToken {

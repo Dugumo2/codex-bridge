@@ -6,6 +6,8 @@ use std::hash::{Hash, Hasher};
 
 /// 一条提示最多记住 8 个来源；槽满后整条记录只再给一次溢出序号。
 pub(crate) const SNAPSHOT_HINT_SOURCE_SLOTS: usize = 8;
+pub(crate) const UNCONFIRMED_LIMIT: usize = 1024;
+pub(crate) const UNCONFIRMED_LOG_LIMIT: usize = 32;
 
 /// 父快照要求回读核实的提示。序号只表示核实先后顺序，不代表这一轮已结束。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +41,68 @@ pub struct ConvergenceLedger {
     /// (子线程, 轮号) → 待回读核实的父快照提示；每个成员线程至多一条。
     pub snapshot_hints: BTreeMap<(String, String), SnapshotHint>,
     pub snapshot_hint_seq: u64,
+    /// 入册后实时开始、已结束且尚无归属的轮；只统计和披露，不进入活动账本。
+    pub unconfirmed: BTreeMap<UnconfirmedKey, UnconfirmedTurn>,
+    /// 表满或开轮证据已知丢失后只增不减；不估算漏掉的条数。
+    pub unconfirmed_incomplete: bool,
+    /// 仅由容量拒收置上：本运行之后不再登记新行，腾位也不补录；证据丢失不使用它。
+    pub unconfirmed_rejected: bool,
+    /// 本运行已承诺单独写出的覆盖日志行数；即使原轮后来升级也不回收名额。
+    pub unconfirmed_log_lines: usize,
+    /// 超出单独日志上限后只累计、回收时汇总结算的条数。
+    pub unconfirmed_unlogged: u64,
+}
+
+impl ConvergenceLedger {
+    pub(crate) fn unconfirmed_snapshot(&self) -> UnconfirmedCoverage {
+        UnconfirmedCoverage {
+            rows: self
+                .unconfirmed
+                .iter()
+                .map(|(key, row)| (key.clone(), row.factual()))
+                .collect(),
+            incomplete: self.unconfirmed_incomplete,
+        }
+    }
+
+    pub(crate) fn queue_unconfirmed_log(&mut self, key: &UnconfirmedKey) {
+        let Some(row) = self.unconfirmed.get_mut(key) else {
+            return;
+        };
+        if row.logged || row.log_pending {
+            return;
+        }
+        if self.unconfirmed_log_lines < UNCONFIRMED_LOG_LIMIT {
+            self.unconfirmed_log_lines += 1;
+            row.log_pending = true;
+        } else {
+            self.unconfirmed_unlogged = self.unconfirmed_unlogged.saturating_add(1);
+            row.logged = true;
+        }
+    }
+
+    fn register_unconfirmed(
+        &mut self,
+        key: UnconfirmedKey,
+        parent: String,
+        status: ActivityResultStatus,
+        log_now: bool,
+    ) -> bool {
+        if self.unconfirmed.contains_key(&key) || self.unconfirmed_rejected {
+            return false;
+        }
+        if self.unconfirmed.len() >= UNCONFIRMED_LIMIT {
+            self.unconfirmed_incomplete = true;
+            self.unconfirmed_rejected = true;
+            return false;
+        }
+        self.unconfirmed
+            .insert(key.clone(), UnconfirmedTurn::new(parent, status));
+        if log_now {
+            self.queue_unconfirmed_log(&key);
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -485,6 +549,146 @@ impl Machine {
         );
     }
 
+    /// 成员线程的开轮证据已知丢失：只把覆盖标为不完整，不估算漏数。
+    pub(crate) fn convergence_evidence_lost(&mut self, thread: &str) {
+        if !self.convergence_enabled() {
+            return;
+        }
+        let runs: Vec<String> =
+            self.relations
+                .contexts
+                .iter()
+                .filter(|(_, context)| {
+                    context.members.get(thread).is_some_and(|member| {
+                        member.kind == crate::relations::RelationKind::Subagent
+                    })
+                })
+                .map(|(run, _)| run.clone())
+                .collect();
+        for run in runs {
+            self.convergences
+                .ledgers
+                .entry(run)
+                .or_default()
+                .unconfirmed_incomplete = true;
+        }
+    }
+
+    /// 连接换代后，旧代实时开轮仍未结束的成员线程存在已知证据缺口。
+    /// 换代本身在 core 外层发生，这里按账本观察结果集中识别，不依赖私有调用点。
+    pub(crate) fn convergence_detect_epoch_evidence_loss(&mut self) {
+        if !self.convergence_enabled() {
+            return;
+        }
+        let current = self.relations.conn_epoch;
+        let threads: Vec<String> = self
+            .relations
+            .aux
+            .live_turn_starts
+            .iter()
+            .filter(|((thread, turn), (epoch, _))| {
+                *epoch != current
+                    && self
+                        .relations
+                        .aux
+                        .observed
+                        .get(thread)
+                        .and_then(|turns| turns.iter().find(|o| &o.turn == turn))
+                        .is_some_and(|o| !o.completed)
+            })
+            .map(|((thread, _), _)| thread.clone())
+            .collect();
+        for thread in threads {
+            self.convergence_evidence_lost(&thread);
+        }
+    }
+
+    /// 投递后新登记的覆盖行在 step 内落日志；`logged` 与限额在登记或投递差集时已经结算。
+    pub(crate) fn flush_unconfirmed_logs(&mut self, run: &str, actions: &mut Vec<Action>) {
+        let keys: Vec<UnconfirmedKey> = self
+            .convergences
+            .ledgers
+            .get(run)
+            .map(|ledger| {
+                ledger
+                    .unconfirmed
+                    .iter()
+                    .filter(|(_, row)| row.log_pending)
+                    .map(|(key, _)| key.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for key in keys {
+            let Some((parent, status)) = self
+                .convergences
+                .ledgers
+                .get_mut(run)
+                .and_then(|ledger| ledger.unconfirmed.get_mut(&key))
+                .map(|row| {
+                    row.log_pending = false;
+                    row.logged = true;
+                    (row.parent.clone(), row.result_status)
+                })
+            else {
+                continue;
+            };
+            let _ = status;
+            self.runs.log_source(
+                run,
+                &key.0,
+                Some(&parent),
+                "subagent",
+                Some(&key.1),
+                None,
+                self.clock.now_ms,
+                "归属未确认",
+                "汇总后出现、未计入",
+                false,
+                false,
+                Some(crate::runs::event_log::LogNote::Unconfirmed),
+                None,
+                actions,
+            );
+        }
+    }
+
+    /// 运行回收前结算超出单独日志上限的条数；清零保证同一账本只结算一次。
+    pub(crate) fn settle_unconfirmed_logs(&mut self, run: &str, actions: &mut Vec<Action>) {
+        let count = self
+            .convergences
+            .ledgers
+            .get_mut(run)
+            .map(|ledger| std::mem::take(&mut ledger.unconfirmed_unlogged))
+            .unwrap_or(0);
+        if count == 0 {
+            return;
+        }
+        let Some(root) = self
+            .runs
+            .runs
+            .get(run)
+            .map(|record| record.thread_id.clone())
+        else {
+            return;
+        };
+        self.runs.log_source(
+            run,
+            &root,
+            None,
+            "run",
+            None,
+            None,
+            self.clock.now_ms,
+            "归属未确认",
+            &format!("另有 {count} 条归属未确认的轮未单独记录"),
+            false,
+            false,
+            Some(crate::runs::event_log::LogNote::Unconfirmed),
+            None,
+            actions,
+        );
+    }
+
     pub(crate) fn convergence_sync_facts(&mut self, run: &str) {
         self.prune_snapshot_hints();
         let Some(context) = self.relations.contexts.get(run).cloned() else {
@@ -496,7 +700,53 @@ impl Machine {
             .filter(|t| self.current_management_evidence(run, t))
             .cloned()
             .collect();
+        let delivered = self
+            .runs
+            .runs
+            .get(run)
+            .and_then(|record| record.subagent_join.as_ref())
+            .is_some_and(|join| join.delivered_epoch != 0);
+        let mut upgrades = Vec::new();
+        let mut candidates = Vec::new();
+        for (thread, member) in &context.members {
+            if member.kind != RelationKind::Subagent {
+                continue;
+            }
+            for turn in &member.bindings {
+                upgrades.push((thread.clone(), turn.clone()));
+            }
+            let Some(observed) = self.relations.aux.observed.get(thread) else {
+                continue;
+            };
+            for observation in observed.iter().filter(|o| o.completed) {
+                let key = (thread.clone(), observation.turn.clone());
+                if member.bindings.contains(&observation.turn) {
+                    continue;
+                }
+                let Some((epoch, seq)) = self.relations.aux.live_turn_starts.get(&key) else {
+                    continue;
+                };
+                if *epoch != self.relations.conn_epoch || *seq <= member.joined_seq {
+                    continue;
+                }
+                let Some(status) = self
+                    .convergences
+                    .observations
+                    .get(&key)
+                    .and_then(|fact| fact.result)
+                else {
+                    continue;
+                };
+                candidates.push((key, member.parent.clone(), status));
+            }
+        }
         let ledger = self.convergences.ledgers.entry(run.into()).or_default();
+        for key in upgrades {
+            ledger.unconfirmed.remove(&key);
+        }
+        for (key, parent, status) in candidates {
+            ledger.register_unconfirmed(key, parent, status, delivered);
+        }
         let before = ledger.work_epoch;
         let previous = ledger.activities.len();
         ledger.activities.retain(|a| {
@@ -785,6 +1035,28 @@ impl Machine {
                 .map(|fact| fact.key.clone())
                 .collect();
             if !ended_unbound.is_empty() {
+                // 入口 (a)：活动行移出账本时先按实时开轮证据登记；入口 (b) 的同步扫描按同一键去重。
+                for fact_key in &ended_unbound {
+                    let Some(turn) = fact_key.turn_id.clone() else {
+                        continue;
+                    };
+                    let key = (thread.clone(), turn);
+                    let Some((epoch, seq)) = self.relations.aux.live_turn_starts.get(&key) else {
+                        continue;
+                    };
+                    if *epoch != self.relations.conn_epoch || *seq <= member.joined_seq {
+                        continue;
+                    }
+                    let Some(status) = self
+                        .convergences
+                        .observations
+                        .get(&key)
+                        .and_then(|fact| fact.result)
+                    else {
+                        continue;
+                    };
+                    ledger.register_unconfirmed(key, member.parent.clone(), status, delivered);
+                }
                 ledger
                     .activities
                     .retain(|fact| !ended_unbound.contains(&fact.key));
@@ -895,6 +1167,7 @@ impl Machine {
                 .count(),
             conflicts,
             result_refs: ledger.results.clone(),
+            unconfirmed: ledger.unconfirmed_snapshot(),
         })
     }
 }
