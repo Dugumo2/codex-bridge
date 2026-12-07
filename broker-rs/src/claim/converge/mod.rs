@@ -250,6 +250,9 @@ impl Machine {
     }
 
     pub fn on_run_finishing(&mut self, run: &str, kind: ReleaseKind, actions: &mut Vec<Action>) {
+        if let Some(ledger) = self.convergences.ledgers.get_mut(run) {
+            ledger.finalize_suspect_gaps(run, &self.relations.bindings);
+        }
         if !self.convergences.runs.contains_key(run) {
             self.settle_unconfirmed_logs(run, actions);
             self.convergences.ledgers.remove(run);
