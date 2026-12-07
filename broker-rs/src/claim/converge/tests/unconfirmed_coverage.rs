@@ -1276,3 +1276,242 @@ fn 疑似缺口随运行回收删除且不带进同线程的新运行() {
             .incomplete
     );
 }
+
+#[derive(Clone, Copy, Debug)]
+enum Exit {
+    Summary,
+    Deadline,
+    Abnormal,
+    Stop,
+    Reclaim,
+}
+
+/// 最后一次汇总快照：覆盖完整、无未确认。
+fn last_snapshot(m: &mut Machine) {
+    m.runs
+        .runs
+        .get_mut(R)
+        .unwrap()
+        .subagent_join
+        .as_mut()
+        .unwrap()
+        .result_coverage = Some(crate::subagent_join::ResultCoverage {
+        epoch: 1,
+        total: 1,
+        available: 1,
+        ..Default::default()
+    });
+}
+
+/// 从真实收尾出口走到运行定案；`snapshot` 时先有完整快照，`gap` 时快照之后才出现真缺口。
+fn run_exit(exit: Exit, snapshot: bool, gap: bool) -> (Machine, Vec<Action>) {
+    let (mut m, mut mock) = fixture();
+    let mut all = vec![];
+    let lost = |m: &mut Machine| {
+        if gap {
+            m.convergence_evidence_lost(C, "快照后缺口", None);
+        }
+    };
+    if !matches!(exit, Exit::Reclaim) {
+        let a = complete(&mut m, &mut mock, P, T, "completed");
+        all.extend(replies(&mut m, &mock, a));
+    }
+    if snapshot {
+        last_snapshot(&mut m);
+    }
+    match exit {
+        Exit::Summary => {
+            for _ in 0..8 {
+                let p = &m.convergences.progress[R];
+                if p.reading.is_some() || p.retry_at.is_none() {
+                    break;
+                }
+                let a = retry(&mut m);
+                all.extend(replies(&mut m, &mock, a));
+            }
+            assert!(
+                m.convergences.progress[R].reading.is_some(),
+                "前置：进入汇总"
+            );
+            lost(&mut m);
+            confirm_parent_with_actions(&mut m, &mut all);
+            let a = complete(&mut m, &mut mock, P, "汇总轮", "completed");
+            all.extend(replies(&mut m, &mock, a));
+            assert_eq!(m.runs.runs[R].status, Some(RunStatus::Completed));
+        }
+        Exit::Deadline => {
+            lost(&mut m);
+            let token = m.convergences.runs[R].token.clone();
+            m.clock.mono_ms = m.convergences.runs[R].deadline_mono_ms;
+            m.convergence_timer(TimerKind::ConvergeDeadline { token }, &mut all);
+            let a = std::mem::take(&mut all);
+            all.extend(replies(&mut m, &mock, a));
+            assert!(m.runs.runs[R]
+                .subagent_join
+                .as_ref()
+                .unwrap()
+                .terminal_reason
+                .is_some());
+            // 整树停止确认后由认领释放进入运行回收。
+            m.run_released(R, ReleaseKind::StopConfirmed, &mut all);
+        }
+        Exit::Abnormal => {
+            lost(&mut m);
+            m.convergence_fail(R, TerminalReason::ParentFailed, &mut all);
+            let a = std::mem::take(&mut all);
+            all.extend(replies(&mut m, &mock, a));
+            assert_eq!(
+                m.runs.runs[R]
+                    .subagent_join
+                    .as_ref()
+                    .unwrap()
+                    .terminal_reason,
+                Some(TerminalReason::ParentFailed)
+            );
+            m.run_released(R, ReleaseKind::StopConfirmed, &mut all);
+        }
+        Exit::Stop => {
+            lost(&mut m);
+            m.convergence_cancel_for_thread(P, ReconcileCancel::Stop, &mut all);
+            m.release_with_kind(P, ReleaseKind::StopConfirmed, &mut all);
+        }
+        Exit::Reclaim => {
+            lost(&mut m);
+            m.convergences.runs.remove(R);
+            m.release_with_kind(P, ReleaseKind::Natural, &mut all);
+        }
+    }
+    assert_eq!(
+        m.runs.runs[R].state,
+        RunState::Ended,
+        "{exit:?}：前置：运行已定案"
+    );
+    (m, all)
+}
+
+/// 用户可见：最后落盘的运行记录 resultCoverage（cxb show/wait --json 读它）和带来源的日志行。
+fn visible(actions: &[Action]) -> (Option<bool>, Vec<String>) {
+    let coverage = actions
+        .iter()
+        .rev()
+        .find_map(|a| match a {
+            Action::Store(StoreOp::PutRun(r)) if r.run_id == R => Some(
+                r.subagent_join
+                    .as_ref()
+                    .and_then(|j| j.result_coverage.as_ref())
+                    .map(|c| c.unconfirmed_incomplete),
+            ),
+            _ => None,
+        })
+        .expect("运行记录已落盘");
+    let logs = log_lines(actions)
+        .into_iter()
+        .filter(|l| l.contains("统计不完整"))
+        .collect();
+    (coverage, logs)
+}
+
+fn assert_exit_visible(exit: Exit) {
+    for snapshot in [false, true] {
+        for gap in [false, true] {
+            let ctx = format!("{exit:?} 快照={snapshot} 缺口={gap}");
+            let (_, actions) = run_exit(exit, snapshot, gap);
+            let (coverage, logs) = visible(&actions);
+            assert_eq!(
+                coverage,
+                snapshot.then_some(gap),
+                "{ctx}：终态 resultCoverage.unconfirmedIncomplete"
+            );
+            assert_eq!(
+                logs.len(),
+                usize::from(gap),
+                "{ctx}：统计不完整日志 {logs:?}"
+            );
+            for line in &logs {
+                assert!(line.contains("归属未确认"), "{ctx}：日志类别 {line}");
+                assert!(
+                    line.contains("\"sourceRole\":\"run\""),
+                    "{ctx}：日志来源 {line}"
+                );
+                assert!(
+                    line.contains("\"attribution\":\"unconfirmed\""),
+                    "{ctx}：覆盖日志标注 {line}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn 正常汇总后才出现的缺口在终态记录可见() {
+    assert_exit_visible(Exit::Summary);
+}
+
+#[test]
+fn 期限收尾时快照后缺口在终态记录可见() {
+    assert_exit_visible(Exit::Deadline);
+}
+
+#[test]
+fn 异常收尾时快照后缺口在终态记录可见() {
+    assert_exit_visible(Exit::Abnormal);
+}
+
+#[test]
+fn 停止收尾时快照后缺口在终态记录可见() {
+    assert_exit_visible(Exit::Stop);
+}
+
+#[test]
+fn 无收敛运行时的回收缺口在终态记录可见() {
+    assert_exit_visible(Exit::Reclaim);
+}
+
+#[test]
+fn 树回收留存账本时统计不完整只写一次() {
+    let (mut m, _) = fixture();
+    notify(
+        &mut m,
+        "thread/goal/updated",
+        json!({"threadId":P,"goal":{"status":"paused"}}),
+    );
+    assert!(m.tree_for_run(R).is_some(), "前置：账本留待树回收");
+    m.convergence_evidence_lost(C, "留存缺口", None);
+    let mut actions = vec![];
+    m.on_run_finishing(R, ReleaseKind::Natural, &mut actions);
+    m.on_run_finishing(R, ReleaseKind::Natural, &mut actions);
+    assert_eq!(
+        log_lines(&actions)
+            .iter()
+            .filter(|l| l.contains("统计不完整"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn 快照已报不完整时回收不重复写日志() {
+    let (mut m, _) = fixture();
+    last_snapshot(&mut m);
+    m.runs
+        .runs
+        .get_mut(R)
+        .unwrap()
+        .subagent_join
+        .as_mut()
+        .unwrap()
+        .result_coverage
+        .as_mut()
+        .unwrap()
+        .unconfirmed_incomplete = true;
+    m.convergences
+        .ledgers
+        .get_mut(R)
+        .unwrap()
+        .unconfirmed_incomplete = true;
+    let mut actions = vec![];
+    m.on_run_finishing(R, ReleaseKind::Natural, &mut actions);
+    assert!(log_lines(&actions)
+        .iter()
+        .all(|l| !l.contains("统计不完整")));
+}
