@@ -202,13 +202,14 @@ impl Machine {
         }) {
             return;
         }
-        if let Some(join) = self
-            .runs
-            .runs
-            .get_mut(&token.run_id)
-            .and_then(|r| r.subagent_join.as_mut())
-        {
-            join.result_coverage = Some(batch.coverage.clone());
+        if let Some(record) = self.runs.runs.get_mut(&token.run_id) {
+            // 运行级已确定的不完整只增不减，新批次合并确定位。
+            let sticky = record.unconfirmed_incomplete.is_some();
+            if let Some(join) = record.subagent_join.as_mut() {
+                let mut coverage = batch.coverage.clone();
+                coverage.unconfirmed_incomplete |= sticky;
+                join.result_coverage = Some(coverage);
+            }
         }
         self.runs
             .reconciliation

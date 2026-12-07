@@ -1,5 +1,5 @@
 import type { BrokerRpc, RunResult } from "./contracts";
-import type { ConvergenceSummary, JoinPhase, TerminalReason } from "./subagent-join-contracts";
+import type { ConvergenceSummary, JoinPhase, TerminalReason, UnconfirmedIncompleteReason } from "./subagent-join-contracts";
 import { convergenceFields } from "./run-result";
 
 const phases: Record<JoinPhase, string> = { running: "运行中", waitingSubtree: "等待子代理", preparingReconcile: "准备汇总",
@@ -30,6 +30,12 @@ const reasons: Record<TerminalReason, string> = {
   stallTimeout: "无进展超时", upstreamAccessError: "上游访问报错即停",
 };
 
+const incompleteReasons: Record<UnconfirmedIncompleteReason, string> = {
+  coverageFull: "覆盖表满，后续轮未计入",
+  suspectGapsFull: "疑似缺口表满，后续缺口未逐轮核实",
+  unresolvedGaps: "定稿时仍有轮未绑定或登记",
+};
+
 /** 协调状态是运行的附加说明，不另造生命周期或停止成功结论。 */
 export function convergenceLines(run: ConvergenceSummary & Pick<Partial<RunResult>, "convergenceConfig" | "children">, pending = 0): string[] {
   const lines: string[] = [];
@@ -41,11 +47,15 @@ export function convergenceLines(run: ConvergenceSummary & Pick<Partial<RunResul
     lines.push(`正在等待：${gates[run.convergenceDiagnostic.gate] ?? "收敛条件核实"}`);
   }
   lines.push(`收敛期限：${join.deadlineAt === 0 ? "尚未开始收敛计时" : new Date(join.deadlineAt).toISOString()}；工作批次 ${join.workEpoch}，已投递 ${join.deliveredEpoch}，已汇总 ${join.reconciledEpoch}`);
+  const sticky = run.unconfirmedIncomplete ? incompleteReasons[run.unconfirmedIncomplete] : undefined;
   if (join.resultCoverage) {
     const c = join.resultCoverage;
+    const incomplete = c.unconfirmedIncomplete || sticky !== undefined;
     const unconfirmedCount = c.unconfirmed ?? 0;
-    const unconfirmed = c.unconfirmedIncomplete ? `至少 ${unconfirmedCount}` : `${unconfirmedCount}`;
-    lines.push(`结果覆盖：批次 ${c.epoch}，共 ${c.total} 项，可用 ${c.available}，截断 ${c.truncated}，不可用 ${c.unavailable}，省略 ${c.omitted}，归属未确认 ${unconfirmed}（列出 ${c.unconfirmedListed ?? 0}）${c.unconfirmedIncomplete ? "；统计不完整" : ""}`);
+    const unconfirmed = incomplete ? `至少 ${unconfirmedCount}` : `${unconfirmedCount}`;
+    lines.push(`结果覆盖：批次 ${c.epoch}，共 ${c.total} 项，可用 ${c.available}，截断 ${c.truncated}，不可用 ${c.unavailable}，省略 ${c.omitted}，归属未确认 ${unconfirmed}（列出 ${c.unconfirmedListed ?? 0}）${incomplete ? "；统计不完整" : ""}${sticky ? `（${sticky}）` : ""}`);
+  } else if (sticky) {
+    lines.push(`结果覆盖：首次汇总前已确定统计不完整（${sticky}）`);
   }
   if (join.terminalReason) lines.push(`终态原因：${reasons[join.terminalReason]}（${join.terminalReason}）`);
   if (join.automaticControlRevoked) lines.push("自动汇总权限已撤销");

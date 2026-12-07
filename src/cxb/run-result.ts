@@ -55,6 +55,7 @@ export function convergenceFields(run: Partial<RunResult>) {
   return {
     ...(run.finalTurnId !== undefined ? { finalTurnId: run.finalTurnId } : {}),
     ...(active ? { subagentJoin: run.subagentJoin } : {}),
+    ...(active && run.unconfirmedIncomplete !== undefined ? { unconfirmedIncomplete: run.unconfirmedIncomplete } : {}),
     ...(run.runBudget !== undefined ? { runBudget: run.runBudget } : {}),
     ...(run.autoTurnsStarted !== undefined ? { autoTurnsStarted: run.autoTurnsStarted } : {}),
     ...(run.convergenceDiagnostic !== undefined ? {

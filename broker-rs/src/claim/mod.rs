@@ -1139,6 +1139,7 @@ pub fn step(mut state: Machine, event: Event) -> (Machine, Vec<Action>) {
     state.lifecycle_drive(&mut actions);
     state.prune_goal_versions();
     state.prune_contexts();
+    state.flush_unconfirmed_incomplete(&mut actions);
     state.convergence_prune();
     // 本步里运行结束、停止或换代后，不再需要的文件立即停止跟随与轮询。
     state.drive_rollout(&mut actions);

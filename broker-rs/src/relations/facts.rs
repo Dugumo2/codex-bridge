@@ -2508,6 +2508,7 @@ impl Machine {
             .map(|(r, _)| r.clone())
             .collect();
         for run in stale {
+            self.finalize_unconfirmed_ledger(&run);
             self.relations.contexts.remove(&run);
             self.forget_evicted_run(&run);
             self.relations

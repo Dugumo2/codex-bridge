@@ -55,11 +55,16 @@ pub struct ConvergenceLedger {
     pub unconfirmed_unlogged: u64,
     /// 开轮证据可能丢失的 (线程, 轮)；之后绑定到本运行或登记进覆盖表即撤销，定稿时仍未着落才算不完整。
     pub suspect_gaps: BTreeSet<UnconfirmedKey>,
-    /// 收尾定稿的不完整已写进终态记录与日志，留存账本再次回收时不重复写。
-    pub incomplete_published: bool,
+    /// 首次确定不完整的原因，随 `unconfirmed_incomplete` 一起只增不减。
+    pub incomplete_reason: Option<crate::subagent_join::IncompleteReason>,
 }
 
 impl ConvergenceLedger {
+    pub(crate) fn mark_incomplete(&mut self, reason: crate::subagent_join::IncompleteReason) {
+        self.unconfirmed_incomplete = true;
+        self.incomplete_reason.get_or_insert(reason);
+    }
+
     pub(crate) fn unconfirmed_snapshot(
         &self,
         run: &str,
@@ -103,7 +108,7 @@ impl ConvergenceLedger {
             return;
         }
         if self.suspect_gaps.len() >= SUSPECT_GAP_LIMIT {
-            self.unconfirmed_incomplete = true;
+            self.mark_incomplete(crate::subagent_join::IncompleteReason::SuspectGapsFull);
             return;
         }
         self.suspect_gaps.insert(key);
@@ -116,7 +121,7 @@ impl ConvergenceLedger {
         bindings: &BTreeMap<(String, String), ActivityBinding>,
     ) {
         if self.has_open_gap(run, bindings) {
-            self.unconfirmed_incomplete = true;
+            self.mark_incomplete(crate::subagent_join::IncompleteReason::UnresolvedGaps);
         }
         self.suspect_gaps.clear();
     }
@@ -148,7 +153,7 @@ impl ConvergenceLedger {
             return false;
         }
         if self.unconfirmed.len() >= UNCONFIRMED_LIMIT {
-            self.unconfirmed_incomplete = true;
+            self.mark_incomplete(crate::subagent_join::IncompleteReason::CoverageFull);
             self.unconfirmed_rejected = true;
             return false;
         }
@@ -715,30 +720,34 @@ impl Machine {
         }
     }
 
-    /// 运行回收前结算超出单独日志上限的条数；清零保证同一账本只结算一次。
-    /// 收尾定稿的不完整须在删账本前落到用户可见处：终态 resultCoverage 与一条带来源日志。
+    /// 不完整一经确定即写进运行记录：运行级原因，已有批次时同置覆盖位；每运行至多一条带来源日志。
+    /// 以运行记录为去重依据，取不到记录时不算已发布。
     pub(crate) fn publish_unconfirmed_incomplete(&mut self, run: &str, actions: &mut Vec<Action>) {
-        let Some(ledger) = self.convergences.ledgers.get_mut(run) else {
+        let Some(ledger) = self.convergences.ledgers.get(run) else {
             return;
         };
-        if !ledger.unconfirmed_incomplete || ledger.incomplete_published {
+        let Some(reason) = ledger.incomplete_reason else {
             return;
-        }
-        ledger.incomplete_published = true;
+        };
         let count = ledger.unconfirmed.len();
         let Some(record) = self.runs.runs.get_mut(run) else {
             return;
         };
+        if record.unconfirmed_incomplete.is_some() {
+            return;
+        }
+        record.unconfirmed_incomplete = Some(reason);
         let root = record.thread_id.clone();
-        if let Some(coverage) = record
+        let coverage = record
             .subagent_join
             .as_mut()
-            .and_then(|j| j.result_coverage.as_mut())
-        {
-            if coverage.unconfirmed_incomplete {
-                return;
-            }
-            coverage.unconfirmed_incomplete = true;
+            .and_then(|j| j.result_coverage.as_mut());
+        let before_summary = coverage.is_none();
+        let reported =
+            coverage.is_some_and(|c| std::mem::replace(&mut c.unconfirmed_incomplete, true));
+        self.runs.put(run, actions);
+        if reported {
+            return;
         }
         self.runs.log_source(
             run,
@@ -750,7 +759,13 @@ impl Machine {
             self.clock.now_ms,
             "归属未确认",
             &format!(
-                "统计不完整：最后一次汇总之后仍有子代理轮的开轮证据丢失，归属未确认至少 {count} 条"
+                "统计不完整{}：{}；已登记归属未确认 {count} 条",
+                if before_summary {
+                    "（首次汇总前）"
+                } else {
+                    ""
+                },
+                reason.text()
             ),
             false,
             false,
@@ -760,6 +775,28 @@ impl Machine {
         );
     }
 
+    /// 在绑定清除前定稿账本的疑似缺口；删账本的各条路径都先经过这里。
+    pub(crate) fn finalize_unconfirmed_ledger(&mut self, run: &str) {
+        if let Some(ledger) = self.convergences.ledgers.get_mut(run) {
+            ledger.finalize_suspect_gaps(run, &self.relations.bindings);
+        }
+    }
+
+    /// 步末统一落盘：运行中已确定的不完整（两表满）与上下文回收前定稿的留存账本。
+    pub(crate) fn flush_unconfirmed_incomplete(&mut self, actions: &mut Vec<Action>) {
+        let runs: Vec<String> = self
+            .convergences
+            .ledgers
+            .iter()
+            .filter(|(_, ledger)| ledger.incomplete_reason.is_some())
+            .map(|(run, _)| run.clone())
+            .collect();
+        for run in runs {
+            self.publish_unconfirmed_incomplete(&run, actions);
+        }
+    }
+
+    /// 运行回收前结算超出单独日志上限的条数；清零保证同一账本只结算一次。
     pub(crate) fn settle_unconfirmed_logs(&mut self, run: &str, actions: &mut Vec<Action>) {
         let count = self
             .convergences
