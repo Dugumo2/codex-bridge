@@ -1,5 +1,5 @@
 //! 归属未确认覆盖：登记、排除、升级、批次披露、证据缺口和补日志。
-use super::causal_pairing::{base, C};
+use super::causal_pairing::{base, delivery, interacted, raw, C};
 use super::placeholder::{replies, replies_within};
 use super::*;
 use crate::claim::subagent_reconcile::evidence;
@@ -447,7 +447,11 @@ fn 请求先留下观察真实开轮后标记证据不完整() {
         });
     let actions = apply(&mut m, mock.turn_started(C, "先观察轮"));
     replies(&mut m, &mock, actions);
-    assert!(incomplete(&m));
+    assert!(!incomplete(&m), "触发当刻只记疑似缺口");
+    assert!(
+        final_incomplete(&m),
+        "未绑定未登记的疑似缺口在汇总快照里定稿为不完整"
+    );
 }
 
 #[test]
@@ -467,7 +471,11 @@ fn 成员线程容量淘汰实时未收尾轮标记证据不完整() {
     }
     m.observe_turn("压出线程", "压出轮", true, false, &mut actions);
     assert!(!m.relations.aux.observed.contains_key(C));
-    assert!(incomplete(&m));
+    assert!(!incomplete(&m), "触发当刻只记疑似缺口");
+    assert!(
+        final_incomplete(&m),
+        "未绑定未登记的疑似缺口在汇总快照里定稿为不完整"
+    );
 }
 #[test]
 fn 线程内第十七轮淘汰未登记首轮标记证据不完整() {
@@ -518,7 +526,12 @@ fn 线程内第十七轮淘汰未登记首轮标记证据不完整() {
             m.observe_turn(C, &format!("后续{i}"), true, false, &mut actions);
         }
         assert!(!m.relations.aux.observed[C].iter().any(|o| o.turn == "首轮"));
-        assert_eq!(incomplete(&m), protection == 0, "protection={protection}");
+        assert!(!incomplete(&m));
+        assert_eq!(
+            final_incomplete(&m),
+            protection == 0,
+            "protection={protection}"
+        );
     }
 }
 #[test]
@@ -541,7 +554,11 @@ fn 连接换代时仍有未结束实时轮标记证据不完整() {
         });
     m.relations.conn_epoch += 1;
     m.drive_convergences(&mut vec![]);
-    assert!(incomplete(&m));
+    assert!(!incomplete(&m), "触发当刻只记疑似缺口");
+    assert!(
+        final_incomplete(&m),
+        "未绑定未登记的疑似缺口在汇总快照里定稿为不完整"
+    );
 }
 fn pending_reconcile(op: &ReconcileOperation, batch: ReconcileBatch) -> Pending {
     Pending {
@@ -744,7 +761,7 @@ fn 父派子轮请求先于开轮到达且已绑定不标不完整() {
         m.relations.contexts[R].members.contains_key("新子"),
         "前置：派生子线程已入册"
     );
-    assert!(!incomplete(&m), "正常成功路径不得置不完整");
+    assert!(!final_incomplete(&m), "正常成功路径不得置不完整");
 }
 
 #[test]
@@ -766,7 +783,7 @@ fn 入册前已结束的未绑定轮被线程内挤出不标不完整() {
     assert!(!m.relations.aux.observed[C]
         .iter()
         .any(|o| o.turn == "入册前轮"));
-    assert!(!incomplete(&m), "入册前的轮不属于覆盖范围");
+    assert!(!final_incomplete(&m), "入册前的轮不属于覆盖范围");
 }
 
 #[test]
@@ -787,7 +804,7 @@ fn 入册前已结束的未绑定轮随线程淘汰不标不完整() {
     }
     m.observe_turn("压出线程", "压出轮", true, false, &mut actions);
     assert!(!m.relations.aux.observed.contains_key(C));
-    assert!(!incomplete(&m), "入册前的轮不属于覆盖范围");
+    assert!(!final_incomplete(&m), "入册前的轮不属于覆盖范围");
 }
 
 #[test]
@@ -821,7 +838,7 @@ fn 换代后才入册的成员不因旧代未结束轮标不完整() {
         .unwrap()
         .joined_seq = after;
     m.drive_convergences(&mut vec![]);
-    assert!(!incomplete(&m), "换代后入册的成员不承担旧代证据缺口");
+    assert!(!final_incomplete(&m), "换代后入册的成员不承担旧代证据缺口");
 }
 
 #[test]
@@ -865,4 +882,331 @@ fn 开轮乱序且回读终态排在保留队首前时由结束入口登记() {
             .contains_key(&key("甲轮")),
         "只有结束入口能登记这一轮"
     );
+}
+
+/// 定稿口径：汇总快照会给出的不完整标记。
+fn final_incomplete(m: &Machine) -> bool {
+    m.convergences
+        .ledgers
+        .get(R)
+        .is_some_and(|l| l.unconfirmed_snapshot(R, &m.relations.bindings).incomplete)
+}
+
+#[test]
+fn 已入册子轮请求开轮与消费记录任意先后都不标不完整() {
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Request,
+        Start,
+        Evidence,
+    }
+    use Step::*;
+    let orders = [
+        [Request, Start, Evidence],
+        [Request, Evidence, Start],
+        [Start, Request, Evidence],
+        [Start, Evidence, Request],
+        [Evidence, Request, Start],
+        [Evidence, Start, Request],
+    ];
+    let mut wrong = vec![];
+    for order in orders {
+        let (mut m, mut mock) = fixture();
+        for step in order {
+            match step {
+                Request => {
+                    let (_, request) = mock.request(
+                        C,
+                        Some("跟进轮"),
+                        None,
+                        "item/commandExecution/requestApproval",
+                    );
+                    let actions = apply(&mut m, request);
+                    replies(&mut m, &mock, actions);
+                }
+                Start => {
+                    let actions = apply(&mut m, mock.turn_started(C, "跟进轮"));
+                    replies(&mut m, &mock, actions);
+                }
+                Evidence => {
+                    delivery(&mut m, "跟进轮", "入站", "跟进正文", false);
+                    raw(&mut m, "跟进", "跟进正文");
+                    interacted(&mut m, "跟进");
+                }
+            }
+        }
+        let actions = complete(&mut m, &mut mock, C, "跟进轮", "completed");
+        replies(&mut m, &mock, actions);
+        assert!(
+            m.relations
+                .bindings
+                .get(&key("跟进轮"))
+                .is_some_and(|b| b.run_id == R && b.status == BindingStatus::Bound),
+            "前置：{order:?} 跟进轮凭消费记录绑定"
+        );
+        if final_incomplete(&m) {
+            wrong.push(format!("{order:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "正常成功路径不得置不完整：{wrong:?}");
+}
+
+/// C 上一条入册后实时开始、本地轮表仍未见 completed 的轮：已登记进覆盖表，或已绑定。
+fn accounted_running(m: &mut Machine, turn: &str, bound: bool) {
+    let seq = joined(m) + 1;
+    let epoch = m.relations.conn_epoch;
+    let aux = &mut m.relations.aux;
+    aux.observed.insert(C.into(), Default::default());
+    aux.live_turn_starts.retain(|(thread, _), _| thread != C);
+    aux.live_turn_starts.insert(key(turn), (epoch, seq));
+    aux.observed.get_mut(C).unwrap().push_back(TurnObservation {
+        turn: turn.into(),
+        started: true,
+        completed: false,
+        seen_ms: m.clock.mono_ms,
+    });
+    if bound {
+        m.relations.bindings.insert(
+            key(turn),
+            ActivityBinding {
+                thread_id: C.into(),
+                turn_id: turn.into(),
+                run_id: R.into(),
+                parent_thread_id: P.into(),
+                evidence: BindingEvidence::V1Spawn,
+                operation: EvidenceKey {
+                    parent_thread_id: P.into(),
+                    parent_turn_id: T.into(),
+                    item_id: "已绑定".into(),
+                },
+                status: BindingStatus::Bound,
+            },
+        );
+    } else {
+        m.convergences
+            .ledgers
+            .get_mut(R)
+            .unwrap()
+            .unconfirmed
+            .insert(
+                key(turn),
+                UnconfirmedTurn::new(P.into(), ActivityResultStatus::Completed),
+            );
+    }
+}
+
+#[test]
+fn 已登记或已绑定的轮之后被淘汰或换代都不标不完整() {
+    let mut wrong = vec![];
+    for bound in [false, true] {
+        for loss in ["线程内挤出", "整线程淘汰", "连接换代"] {
+            let (mut m, _) = fixture();
+            accounted_running(&mut m, "着落轮", bound);
+            let mut actions = vec![];
+            match loss {
+                "线程内挤出" => {
+                    for i in 1..=crate::relations::MAX_OBSERVED_TURNS {
+                        m.observe_turn(C, &format!("后续{i}"), false, false, &mut actions);
+                    }
+                    assert!(!m.relations.aux.observed[C]
+                        .iter()
+                        .any(|o| o.turn == "着落轮"));
+                }
+                "整线程淘汰" => {
+                    m.relations.aux.observed_order.retain(|t| t != C);
+                    m.relations.aux.observed_order.push_front(C.into());
+                    while m.relations.aux.observed.len() < crate::relations::MAX_OBSERVED_THREADS {
+                        let filler = format!("填充线程{}", m.relations.aux.observed.len());
+                        m.observe_turn(&filler, "填充轮", true, false, &mut actions);
+                    }
+                    m.observe_turn("压出线程", "压出轮", true, false, &mut actions);
+                    assert!(!m.relations.aux.observed.contains_key(C));
+                }
+                _ => {
+                    m.relations.conn_epoch += 1;
+                    m.drive_convergences(&mut actions);
+                }
+            }
+            if final_incomplete(&m) {
+                wrong.push(format!("bound={bound} {loss}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "已有着落的轮不是证据缺口：{wrong:?}");
+}
+
+#[test]
+fn 恢复的整棵树跟进孙代理的正常路径不标不完整() {
+    use super::rollout_pairing::{
+        bind_child, followup_child_then_call_grandchild, grandchild_turn, resumed_tree, wrap_up,
+    };
+    let (mut m, mut mock) = resumed_tree(true);
+    followup_child_then_call_grandchild(&mut m, &mock, "followup_task", "跟进孙", "孙任务");
+    assert!(!final_incomplete(&m));
+    bind_child(&mut m, &mut mock);
+    assert!(!final_incomplete(&m));
+    grandchild_turn(&mut m, &mut mock);
+    assert!(
+        !final_incomplete(&m),
+        "重启恢复后 --resume 的正常路径不得置不完整"
+    );
+    wrap_up(&mut m, &mut mock, true);
+}
+
+#[test]
+fn 无raw父线程宽松配对和成员刷新的正常路径不标不完整() {
+    let (mut m, mut mock) = fixture();
+    interacted(&mut m, "无raw跟进");
+    let actions = apply(&mut m, mock.turn_started(C, "宽松轮"));
+    replies(&mut m, &mock, actions);
+    m.refresh_member(R, C, MemberChange::Discovery, &mut vec![]);
+    let actions = complete(&mut m, &mut mock, C, "宽松轮", "completed");
+    replies(&mut m, &mock, actions);
+    m.refresh_member(R, C, MemberChange::Discovery, &mut vec![]);
+    assert!(
+        m.relations
+            .bindings
+            .get(&key("宽松轮"))
+            .is_some_and(|b| b.status == BindingStatus::Bound),
+        "前置：宽松配对绑定新轮"
+    );
+    assert!(!final_incomplete(&m));
+}
+
+fn suspects(m: &Machine) -> &std::collections::BTreeSet<(String, String)> {
+    &m.convergences.ledgers[R].suspect_gaps
+}
+
+fn bind_to_run(m: &mut Machine, turn: &str) {
+    m.relations.bindings.insert(
+        key(turn),
+        ActivityBinding {
+            thread_id: C.into(),
+            turn_id: turn.into(),
+            run_id: R.into(),
+            parent_thread_id: P.into(),
+            evidence: BindingEvidence::V1Spawn,
+            operation: EvidenceKey {
+                parent_thread_id: P.into(),
+                parent_turn_id: T.into(),
+                item_id: format!("迟到绑定{turn}"),
+            },
+            status: BindingStatus::Bound,
+        },
+    );
+}
+
+/// C 上一条入册后实时开始的未绑定轮被线程内第十七轮挤出。
+fn evict_unaccounted(m: &mut Machine, turn: &str) {
+    let seq = joined(m) + 1;
+    let epoch = m.relations.conn_epoch;
+    let aux = &mut m.relations.aux;
+    aux.observed.insert(C.into(), Default::default());
+    aux.live_turn_starts.retain(|(thread, _), _| thread != C);
+    aux.live_turn_starts.insert(key(turn), (epoch, seq));
+    let mut actions = vec![];
+    m.observe_turn(C, turn, true, false, &mut actions);
+    for i in 1..=crate::relations::MAX_OBSERVED_TURNS {
+        m.observe_turn(C, &format!("挤出{i}"), false, false, &mut actions);
+    }
+    assert!(!m.relations.aux.observed[C].iter().any(|o| o.turn == turn));
+}
+
+#[test]
+fn 疑似缺口之后绑定即撤销() {
+    let (mut m, _) = fixture();
+    evict_unaccounted(&mut m, "迟绑轮");
+    assert!(suspects(&m).contains(&key("迟绑轮")));
+    assert!(final_incomplete(&m));
+    bind_to_run(&mut m, "迟绑轮");
+    assert!(!final_incomplete(&m));
+    sync(&mut m);
+    assert!(suspects(&m).is_empty(), "有着落的疑似缺口在同步时撤销");
+    assert!(!final_incomplete(&m));
+}
+
+#[test]
+fn 绑定到其他运行不算本运行的着落() {
+    let (mut m, _) = fixture();
+    evict_unaccounted(&mut m, "他运行轮");
+    bind_to_run(&mut m, "他运行轮");
+    m.relations
+        .bindings
+        .get_mut(&key("他运行轮"))
+        .unwrap()
+        .run_id = "别的运行".into();
+    sync(&mut m);
+    assert!(suspects(&m).contains(&key("他运行轮")));
+    assert!(final_incomplete(&m));
+}
+
+#[test]
+fn 疑似缺口回收定稿时未着落才标不完整() {
+    for resolve in [false, true] {
+        let (mut m, _) = fixture();
+        notify(
+            &mut m,
+            "thread/goal/updated",
+            json!({"threadId":P,"goal":{"status":"paused"}}),
+        );
+        assert!(m.tree_for_run(R).is_some(), "前置：账本留待树回收");
+        evict_unaccounted(&mut m, "回收定稿轮");
+        assert!(!incomplete(&m));
+        if resolve {
+            bind_to_run(&mut m, "回收定稿轮");
+        }
+        let mut actions = vec![];
+        m.on_run_finishing(R, ReleaseKind::Natural, &mut actions);
+        assert_eq!(incomplete(&m), !resolve, "resolve={resolve}");
+        assert!(suspects(&m).is_empty(), "回收定稿后清空疑似缺口表");
+    }
+}
+
+#[test]
+fn 运行回收删除疑似缺口表() {
+    for remove_runtime in [false, true] {
+        let (mut m, _) = fixture();
+        evict_unaccounted(&mut m, "回收轮");
+        assert_eq!(suspects(&m).len(), 1);
+        if remove_runtime {
+            m.convergences.runs.remove(R);
+        }
+        let mut actions = vec![];
+        m.on_run_finishing(R, ReleaseKind::Natural, &mut actions);
+        assert!(!m.convergences.ledgers.contains_key(R));
+    }
+}
+
+#[test]
+fn 疑似缺口表满时直接标不完整() {
+    use crate::relations::convergence::SUSPECT_GAP_LIMIT;
+    let (mut m, _) = fixture();
+    for i in 0..SUSPECT_GAP_LIMIT {
+        m.convergence_evidence_lost(C, &format!("缺口{i}"), None);
+    }
+    assert_eq!(suspects(&m).len(), SUSPECT_GAP_LIMIT);
+    assert!(!incomplete(&m), "未满不直接置标");
+    m.convergence_evidence_lost(C, "缺口0", None);
+    assert!(!incomplete(&m), "同一轮重复记不占名额");
+    m.convergence_evidence_lost(C, "溢出缺口", None);
+    assert!(incomplete(&m), "满了直接置不完整");
+    assert_eq!(suspects(&m).len(), SUSPECT_GAP_LIMIT);
+}
+
+#[test]
+fn 已有着落的轮不占疑似缺口名额() {
+    let (mut m, _) = fixture();
+    bind_to_run(&mut m, "已绑轮");
+    m.convergences
+        .ledgers
+        .get_mut(R)
+        .unwrap()
+        .unconfirmed
+        .insert(
+            key("已登记轮"),
+            UnconfirmedTurn::new(P.into(), ActivityResultStatus::Completed),
+        );
+    m.convergence_evidence_lost(C, "已绑轮", None);
+    m.convergence_evidence_lost(C, "已登记轮", None);
+    assert!(suspects(&m).is_empty());
 }

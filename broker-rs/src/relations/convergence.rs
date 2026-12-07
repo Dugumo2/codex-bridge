@@ -8,6 +8,8 @@ use std::hash::{Hash, Hasher};
 pub(crate) const SNAPSHOT_HINT_SOURCE_SLOTS: usize = 8;
 pub(crate) const UNCONFIRMED_LIMIT: usize = 1024;
 pub(crate) const UNCONFIRMED_LOG_LIMIT: usize = 32;
+/// 每个运行最多记的疑似缺口轮数；满了直接置不完整。
+pub(crate) const SUSPECT_GAP_LIMIT: usize = 1024;
 
 /// 父快照要求回读核实的提示。序号只表示核实先后顺序，不代表这一轮已结束。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,7 +45,7 @@ pub struct ConvergenceLedger {
     pub snapshot_hint_seq: u64,
     /// 入册后实时开始、已结束且尚无归属的轮；只统计和披露，不进入活动账本。
     pub unconfirmed: BTreeMap<UnconfirmedKey, UnconfirmedTurn>,
-    /// 表满或开轮证据已知丢失后只增不减；不估算漏掉的条数。
+    /// 表满、疑似缺口表满或回收定稿时仍有未着落的疑似缺口后只增不减；不估算漏掉的条数。
     pub unconfirmed_incomplete: bool,
     /// 仅由容量拒收置上：本运行之后不再登记新行，腾位也不补录；证据丢失不使用它。
     pub unconfirmed_rejected: bool,
@@ -51,18 +53,70 @@ pub struct ConvergenceLedger {
     pub unconfirmed_log_lines: usize,
     /// 超出单独日志上限后只累计、回收时汇总结算的条数。
     pub unconfirmed_unlogged: u64,
+    /// 开轮证据可能丢失的 (线程, 轮)；之后绑定到本运行或登记进覆盖表即撤销，定稿时仍未着落才算不完整。
+    pub suspect_gaps: BTreeSet<UnconfirmedKey>,
 }
 
 impl ConvergenceLedger {
-    pub(crate) fn unconfirmed_snapshot(&self) -> UnconfirmedCoverage {
+    pub(crate) fn unconfirmed_snapshot(
+        &self,
+        run: &str,
+        bindings: &BTreeMap<(String, String), ActivityBinding>,
+    ) -> UnconfirmedCoverage {
         UnconfirmedCoverage {
             rows: self
                 .unconfirmed
                 .iter()
                 .map(|(key, row)| (key.clone(), row.factual()))
                 .collect(),
-            incomplete: self.unconfirmed_incomplete,
+            incomplete: self.unconfirmed_incomplete || self.has_open_gap(run, bindings),
         }
+    }
+
+    /// 疑似缺口已有着落：绑定到本运行，或已登记进覆盖表。
+    pub(crate) fn gap_resolved(
+        &self,
+        run: &str,
+        bindings: &BTreeMap<(String, String), ActivityBinding>,
+        key: &UnconfirmedKey,
+    ) -> bool {
+        self.unconfirmed.contains_key(key)
+            || bindings
+                .get(key)
+                .is_some_and(|b| b.run_id == run && b.status == BindingStatus::Bound)
+    }
+
+    fn has_open_gap(
+        &self,
+        run: &str,
+        bindings: &BTreeMap<(String, String), ActivityBinding>,
+    ) -> bool {
+        self.suspect_gaps
+            .iter()
+            .any(|key| !self.gap_resolved(run, bindings, key))
+    }
+
+    fn note_suspect_gap(&mut self, key: UnconfirmedKey) {
+        if self.suspect_gaps.contains(&key) {
+            return;
+        }
+        if self.suspect_gaps.len() >= SUSPECT_GAP_LIMIT {
+            self.unconfirmed_incomplete = true;
+            return;
+        }
+        self.suspect_gaps.insert(key);
+    }
+
+    /// 运行回收时定稿：仍未着落的疑似缺口置不完整，表随之清空。
+    pub(crate) fn finalize_suspect_gaps(
+        &mut self,
+        run: &str,
+        bindings: &BTreeMap<(String, String), ActivityBinding>,
+    ) {
+        if self.has_open_gap(run, bindings) {
+            self.unconfirmed_incomplete = true;
+        }
+        self.suspect_gaps.clear();
     }
 
     pub(crate) fn queue_unconfirmed_log(&mut self, key: &UnconfirmedKey) {
@@ -549,9 +603,14 @@ impl Machine {
         );
     }
 
-    /// 成员线程的开轮证据已知丢失：只把覆盖标为不完整，不估算漏数。
+    /// 成员线程某一轮的开轮证据可能丢失：只记疑似缺口，已有着落的轮不记，不估算漏数。
     /// 给出实时开轮序号时只算成员入册之后开始的轮，和登记条件一致。
-    pub(crate) fn convergence_evidence_lost(&mut self, thread: &str, started_seq: Option<u64>) {
+    pub(crate) fn convergence_evidence_lost(
+        &mut self,
+        thread: &str,
+        turn: &str,
+        started_seq: Option<u64>,
+    ) {
         if !self.convergence_enabled() {
             return;
         }
@@ -567,12 +626,12 @@ impl Machine {
             })
             .map(|(run, _)| run.clone())
             .collect();
+        let key = (thread.to_owned(), turn.to_owned());
         for run in runs {
-            self.convergences
-                .ledgers
-                .entry(run)
-                .or_default()
-                .unconfirmed_incomplete = true;
+            let ledger = self.convergences.ledgers.entry(run.clone()).or_default();
+            if !ledger.gap_resolved(&run, &self.relations.bindings, &key) {
+                ledger.note_suspect_gap(key.clone());
+            }
         }
     }
 
@@ -583,7 +642,7 @@ impl Machine {
             return;
         }
         let current = self.relations.conn_epoch;
-        let lost: Vec<(String, u64)> = self
+        let lost: Vec<(String, String, u64)> = self
             .relations
             .aux
             .live_turn_starts
@@ -598,10 +657,10 @@ impl Machine {
                         .and_then(|turns| turns.iter().find(|o| &o.turn == turn))
                         .is_some_and(|o| !o.completed)
             })
-            .map(|((thread, _), (_, seq))| (thread.clone(), *seq))
+            .map(|((thread, turn), (_, seq))| (thread.clone(), turn.clone(), *seq))
             .collect();
-        for (thread, seq) in lost {
-            self.convergence_evidence_lost(&thread, Some(seq));
+        for (thread, turn, seq) in lost {
+            self.convergence_evidence_lost(&thread, &turn, Some(seq));
         }
     }
 
@@ -748,6 +807,15 @@ impl Machine {
         }
         for (key, parent, status) in candidates {
             ledger.register_unconfirmed(key, parent, status, delivered);
+        }
+        let resolved: Vec<UnconfirmedKey> = ledger
+            .suspect_gaps
+            .iter()
+            .filter(|key| ledger.gap_resolved(run, &self.relations.bindings, key))
+            .cloned()
+            .collect();
+        for key in resolved {
+            ledger.suspect_gaps.remove(&key);
         }
         let before = ledger.work_epoch;
         let previous = ledger.activities.len();
@@ -1169,7 +1237,7 @@ impl Machine {
                 .count(),
             conflicts,
             result_refs: ledger.results.clone(),
-            unconfirmed: ledger.unconfirmed_snapshot(),
+            unconfirmed: ledger.unconfirmed_snapshot(run_id, &self.relations.bindings),
         })
     }
 }
