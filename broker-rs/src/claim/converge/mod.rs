@@ -250,10 +250,8 @@ impl Machine {
     }
 
     pub fn on_run_finishing(&mut self, run: &str, kind: ReleaseKind, actions: &mut Vec<Action>) {
-        if let Some(ledger) = self.convergences.ledgers.get_mut(run) {
-            ledger.finalize_suspect_gaps(run, &self.relations.bindings);
-        }
         if !self.convergences.runs.contains_key(run) {
+            self.finalize_unconfirmed_ledger(run);
             self.publish_unconfirmed_incomplete(run, actions);
             self.settle_unconfirmed_logs(run, actions);
             self.convergences.ledgers.remove(run);
@@ -283,11 +281,16 @@ impl Machine {
                 key: TimerKey::ConvergeRetry(run.into(), runtime.token.generation),
             });
         }
+        // 留待树回收的账本继续收证，到上下文回收前（绑定尚在）再定稿。
+        let retained = self.tree_for_run(run).is_some();
+        if !retained {
+            self.finalize_unconfirmed_ledger(run);
+        }
         self.publish_unconfirmed_incomplete(run, actions);
         // 运行回收前把超出逐行上限的覆盖日志结算成一条汇总；账本随后删除或留待树回收。
         self.settle_unconfirmed_logs(run, actions);
         // 普通 run_released 紧接此钩子计算终态，停止前快照由 step 末尾再回收。
-        if self.tree_for_run(run).is_none() {
+        if !retained {
             self.convergences.ledgers.remove(run);
         }
     }
@@ -404,6 +407,12 @@ impl Machine {
 
     pub fn convergence_shutdown(&mut self, actions: &mut Vec<Action>) {
         self.convergences.enabled = false;
+        // 关闭前（运行层仍可写日志、绑定尚在）定稿全部账本，确定的不完整写进运行记录。
+        let ledgers: Vec<String> = self.convergences.ledgers.keys().cloned().collect();
+        for run in ledgers {
+            self.finalize_unconfirmed_ledger(&run);
+            self.publish_unconfirmed_incomplete(&run, actions);
+        }
         let runs: Vec<_> = self.convergences.runs.keys().cloned().collect();
         for run in runs {
             self.convergence_revoke(&run, ReconcileCancel::Shutdown, actions);

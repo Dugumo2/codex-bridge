@@ -1157,6 +1157,8 @@ fn 疑似缺口回收定稿时未着落才标不完整() {
         }
         let mut actions = vec![];
         m.on_run_finishing(R, ReleaseKind::Natural, &mut actions);
+        assert!(!incomplete(&m), "留树时暂不定稿，resolve={resolve}");
+        m.finalize_unconfirmed_ledger(R);
         assert_eq!(incomplete(&m), !resolve, "resolve={resolve}");
         assert!(suspects(&m).is_empty(), "回收定稿后清空疑似缺口表");
     }
@@ -1352,8 +1354,9 @@ fn run_exit(exit: Exit, snapshot: bool, gap: bool) -> (Machine, Vec<Action>) {
                 .unwrap()
                 .terminal_reason
                 .is_some());
-            // 整树停止确认后由认领释放进入运行回收。
+            // 整树停止确认后由认领释放进入运行回收；账本留到树回收再定稿。
             m.run_released(R, ReleaseKind::StopConfirmed, &mut all);
+            all.extend(finish_tree(&mut m));
         }
         Exit::Abnormal => {
             lost(&mut m);
@@ -1369,6 +1372,7 @@ fn run_exit(exit: Exit, snapshot: bool, gap: bool) -> (Machine, Vec<Action>) {
                 Some(TerminalReason::ParentFailed)
             );
             m.run_released(R, ReleaseKind::StopConfirmed, &mut all);
+            all.extend(finish_tree(&mut m));
         }
         Exit::Stop => {
             lost(&mut m);
@@ -1508,10 +1512,362 @@ fn 快照已报不完整时回收不重复写日志() {
         .ledgers
         .get_mut(R)
         .unwrap()
-        .unconfirmed_incomplete = true;
+        .mark_incomplete(crate::subagent_join::IncompleteReason::UnresolvedGaps);
     let mut actions = vec![];
     m.on_run_finishing(R, ReleaseKind::Natural, &mut actions);
     assert!(log_lines(&actions)
         .iter()
         .all(|l| !l.contains("统计不完整")));
+    assert_eq!(
+        m.runs.runs[R].unconfirmed_incomplete,
+        Some(crate::subagent_join::IncompleteReason::UnresolvedGaps),
+        "旧批次已报时只补记原因"
+    );
+}
+
+// ─── 关机、树清理期、两表满 ───
+
+/// 用户可见：最后落盘的运行记录里，运行级不完整标记或 resultCoverage 的不完整位。
+fn record_incomplete(actions: &[Action]) -> Option<bool> {
+    actions.iter().rev().find_map(|a| match a {
+        Action::Store(StoreOp::PutRun(r)) if r.run_id == R => {
+            let v = serde_json::to_value(r.as_ref()).unwrap();
+            let run_level = v
+                .get("unconfirmedIncomplete")
+                .is_some_and(|f| !f.is_null() && f != &json!(false));
+            let coverage = v
+                .pointer("/subagentJoin/resultCoverage/unconfirmedIncomplete")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            Some(run_level || coverage)
+        }
+        _ => None,
+    })
+}
+
+fn incomplete_logs(actions: &[Action]) -> Vec<String> {
+    log_lines(actions)
+        .into_iter()
+        .filter(|l| l.contains("统计不完整"))
+        .collect()
+}
+
+fn shutdown_exit(snapshot: bool, gap: bool, bound: bool) -> Vec<Action> {
+    let (mut m, _) = fixture();
+    if snapshot {
+        last_snapshot(&mut m);
+    }
+    if gap {
+        m.convergence_evidence_lost(C, "关机缺口", None);
+    }
+    if bound {
+        bind_to_run(&mut m, "关机缺口");
+    }
+    apply(&mut m, Event::Shutdown)
+}
+
+#[test]
+fn 首次汇总前关机时缺口在运行记录可见() {
+    let actions = shutdown_exit(false, true, false);
+    assert_eq!(record_incomplete(&actions), Some(true));
+    assert_eq!(
+        incomplete_logs(&actions).len(),
+        1,
+        "关闭第一步仍在 Open 阶段，日志写得出"
+    );
+}
+
+#[test]
+fn 有快照后关机时缺口在运行记录可见() {
+    let actions = shutdown_exit(true, true, false);
+    assert_eq!(record_incomplete(&actions), Some(true));
+    assert_eq!(
+        incomplete_logs(&actions).len(),
+        1,
+        "关闭第一步仍在 Open 阶段，日志写得出"
+    );
+}
+
+#[test]
+fn 关机时无缺口或缺口已绑定不标不完整() {
+    for (snapshot, gap, bound) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, true),
+        (true, true, true),
+    ] {
+        let actions = shutdown_exit(snapshot, gap, bound);
+        assert_ne!(
+            record_incomplete(&actions),
+            Some(true),
+            "快照={snapshot} 缺口={gap} 绑定={bound}"
+        );
+        assert!(incomplete_logs(&actions).is_empty());
+    }
+}
+
+/// 树停止已定案、账本留待树回收；清理期间才丢证据，`bound` 时清理期内迟到绑定消疑。
+fn tree_cleanup_exit(bound: bool, early: bool) -> Vec<Action> {
+    let (mut m, _) = fixture();
+    notify(
+        &mut m,
+        "thread/goal/updated",
+        json!({"threadId":P,"goal":{"status":"paused"}}),
+    );
+    assert!(m.tree_for_run(R).is_some(), "前置：账本留待树回收");
+    if early {
+        m.convergence_evidence_lost(C, "清理期缺口", None);
+    }
+    let mut actions = vec![];
+    m.run_released(R, ReleaseKind::StopConfirmed, &mut actions);
+    assert_eq!(m.runs.runs[R].state, RunState::Ended, "前置：运行已定案");
+    assert!(m.convergences.ledgers.contains_key(R), "前置：账本留存");
+    if !early {
+        m.convergence_evidence_lost(C, "清理期缺口", None);
+    }
+    if bound {
+        bind_to_run(&mut m, "清理期缺口");
+    }
+    actions.extend(finish_tree(&mut m));
+    actions
+}
+
+/// 树回收：撤树操作与留存保护，撤销上下文，下一步末尾回收上下文和账本。
+fn finish_tree(m: &mut Machine) -> Vec<Action> {
+    m.trees.operations.clear();
+    m.trees.aux.work.clear();
+    m.trees.aux.lifecycle.clear();
+    m.runs.tree_retained.remove(R);
+    m.claims.retain(|_, c| c.run_id.as_deref() != Some(R));
+    let context = m.relations.contexts.get_mut(R).unwrap();
+    context.authority = crate::relations::Authority::Revoked;
+    context.cleanup = None;
+    let more = notify(
+        m,
+        "thread/goal/updated",
+        json!({"threadId":P,"goal":{"status":"paused"}}),
+    );
+    assert!(!m.relations.contexts.contains_key(R), "前置：上下文已回收");
+    assert!(!m.convergences.ledgers.contains_key(R), "前置：账本已回收");
+    more
+}
+
+#[test]
+fn 树清理期才丢的证据在树回收时可见() {
+    let actions = tree_cleanup_exit(false, false);
+    assert_eq!(record_incomplete(&actions), Some(true));
+    assert_eq!(
+        incomplete_logs(&actions).len(),
+        1,
+        "{:?}",
+        log_lines(&actions)
+    );
+}
+
+#[test]
+fn 树清理期迟到绑定消疑不标不完整() {
+    let actions = tree_cleanup_exit(true, false);
+    assert_ne!(record_incomplete(&actions), Some(true));
+    assert!(incomplete_logs(&actions).is_empty());
+}
+
+fn reclaim(m: &mut Machine) -> Vec<Action> {
+    let mut all = vec![];
+    m.convergences.runs.remove(R);
+    m.release_with_kind(P, ReleaseKind::Natural, &mut all);
+    all
+}
+
+#[test]
+fn 覆盖表满按原因提示且不误称汇总之后() {
+    let (mut m, _) = fixture();
+    for i in 0..UNCONFIRMED_LIMIT_FOR_TEST {
+        m.convergences
+            .ledgers
+            .get_mut(R)
+            .unwrap()
+            .unconfirmed
+            .insert(
+                (C.into(), format!("满{i}")),
+                UnconfirmedTurn::new(P.into(), ActivityResultStatus::Completed),
+            );
+    }
+    insert_finished(&mut m, "溢出轮", true, 1);
+    sync(&mut m);
+    let actions = reclaim(&mut m);
+    let logs = incomplete_logs(&actions);
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    assert!(logs[0].contains("覆盖表满"), "{logs:?}");
+    assert!(logs[0].contains("首次汇总前"), "{logs:?}");
+    assert!(!logs[0].contains("最后一次汇总之后"), "{logs:?}");
+    assert_eq!(record_incomplete(&actions), Some(true));
+}
+
+#[test]
+fn 疑似缺口表满按原因提示() {
+    use crate::relations::convergence::SUSPECT_GAP_LIMIT;
+    let (mut m, _) = fixture();
+    for i in 0..=SUSPECT_GAP_LIMIT {
+        m.convergence_evidence_lost(C, &format!("缺口{i}"), None);
+    }
+    let actions = reclaim(&mut m);
+    let logs = incomplete_logs(&actions);
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    assert!(logs[0].contains("疑似缺口表满"), "{logs:?}");
+    assert!(!logs[0].contains("最后一次汇总之后"), "{logs:?}");
+}
+
+#[test]
+fn 定稿未着落按原因提示() {
+    for snapshot in [false, true] {
+        let (mut m, _) = fixture();
+        if snapshot {
+            last_snapshot(&mut m);
+        }
+        m.convergence_evidence_lost(C, "未着落", None);
+        let actions = reclaim(&mut m);
+        let logs = incomplete_logs(&actions);
+        assert_eq!(logs.len(), 1, "{logs:?}");
+        assert!(logs[0].contains("定稿时仍有轮未绑定或登记"), "{logs:?}");
+        assert_eq!(logs[0].contains("首次汇总前"), !snapshot, "{logs:?}");
+        assert_eq!(record_incomplete(&actions), Some(true));
+    }
+}
+
+const UNCONFIRMED_LIMIT_FOR_TEST: usize = 1024;
+
+// ─── 确定即记运行 ───
+
+#[test]
+fn 运行中覆盖表满即写运行记录且整运行只提示一次() {
+    let (mut m, _) = fixture();
+    for i in 0..UNCONFIRMED_LIMIT_FOR_TEST {
+        m.convergences
+            .ledgers
+            .get_mut(R)
+            .unwrap()
+            .unconfirmed
+            .insert(
+                (C.into(), format!("满{i}")),
+                UnconfirmedTurn::new(P.into(), ActivityResultStatus::Completed),
+            );
+    }
+    insert_finished(&mut m, "溢出轮", true, 1);
+    sync(&mut m);
+    let mut actions = notify(
+        &mut m,
+        "thread/tokenUsage/updated",
+        json!({"threadId":P,"turnId":T,"tokenUsage":{}}),
+    );
+    assert_eq!(
+        m.runs.runs[R].unconfirmed_incomplete,
+        Some(crate::subagent_join::IncompleteReason::CoverageFull),
+        "运行中确定即记"
+    );
+    assert_eq!(m.runs.runs[R].state, RunState::Running, "前置：运行未定案");
+    assert_eq!(record_incomplete(&actions), Some(true));
+    assert_eq!(incomplete_logs(&actions).len(), 1);
+    m.convergence_evidence_lost(C, "之后的缺口", None);
+    actions.extend(reclaim(&mut m));
+    assert_eq!(incomplete_logs(&actions).len(), 1, "后续原因不再提示");
+    assert_eq!(
+        m.runs.runs[R].unconfirmed_incomplete,
+        Some(crate::subagent_join::IncompleteReason::CoverageFull),
+        "首次原因不被覆盖"
+    );
+}
+
+#[test]
+fn 新批次合并运行级确定位() {
+    use crate::claim::subagent_reconcile::tests::R as BR;
+    let (mut m, token) = crate::claim::subagent_reconcile::tests::fixture(1);
+    m.runs
+        .reconciliation
+        .harness
+        .as_mut()
+        .unwrap()
+        .facts
+        .get_mut(BR)
+        .unwrap()
+        .result_refs[0]
+        .available = false;
+    m.runs.runs.get_mut(BR).unwrap().unconfirmed_incomplete =
+        Some(crate::subagent_join::IncompleteReason::SuspectGapsFull);
+    let mut actions = vec![];
+    let id = m.read_child_results(token.clone(), 1, ResultLimits::default(), &mut actions);
+    assert_ne!(id, BatchReadId::DISABLED);
+    m.drive_child_results(&mut actions);
+    let batch = m.take_child_results(&token).unwrap();
+    m.child_results_done(token.clone(), id, batch, &mut actions);
+    let coverage = m.runs.runs[BR]
+        .subagent_join
+        .as_ref()
+        .and_then(|j| j.result_coverage.clone())
+        .expect("前置：批次已写覆盖");
+    assert!(coverage.unconfirmed_incomplete, "确定位不被新批次清掉");
+}
+
+#[test]
+fn 无运行级标记时新批次照旧() {
+    use crate::claim::subagent_reconcile::tests::R as BR;
+    let (mut m, token) = crate::claim::subagent_reconcile::tests::fixture(1);
+    m.runs
+        .reconciliation
+        .harness
+        .as_mut()
+        .unwrap()
+        .facts
+        .get_mut(BR)
+        .unwrap()
+        .result_refs[0]
+        .available = false;
+    let mut actions = vec![];
+    let id = m.read_child_results(token.clone(), 1, ResultLimits::default(), &mut actions);
+    m.drive_child_results(&mut actions);
+    let batch = m.take_child_results(&token).unwrap();
+    m.child_results_done(token.clone(), id, batch, &mut actions);
+    let coverage = m.runs.runs[BR]
+        .subagent_join
+        .as_ref()
+        .and_then(|j| j.result_coverage.clone())
+        .expect("前置：批次已写覆盖");
+    assert!(!coverage.unconfirmed_incomplete);
+}
+
+#[test]
+fn 旧运行记录缺省兼容() {
+    let (m, _) = fixture();
+    let mut v = serde_json::to_value(&m.runs.runs[R]).unwrap();
+    assert!(v.get("unconfirmedIncomplete").is_none(), "缺省不写字段");
+    v.as_object_mut().unwrap().remove("unconfirmedIncomplete");
+    let back: crate::runs::RunRecord = serde_json::from_value(v).unwrap();
+    assert_eq!(back.unconfirmed_incomplete, None);
+}
+
+#[test]
+fn 定案前缺口留到树回收再判_迟绑不误报() {
+    let actions = tree_cleanup_exit(true, true);
+    assert_ne!(record_incomplete(&actions), Some(true));
+    assert!(incomplete_logs(&actions).is_empty());
+    let actions = tree_cleanup_exit(false, true);
+    assert_eq!(record_incomplete(&actions), Some(true));
+    assert_eq!(incomplete_logs(&actions).len(), 1);
+}
+
+#[test]
+fn 树留存期间关机时缺口在运行记录可见() {
+    let (mut m, _) = fixture();
+    notify(
+        &mut m,
+        "thread/goal/updated",
+        json!({"threadId":P,"goal":{"status":"paused"}}),
+    );
+    assert!(m.tree_for_run(R).is_some(), "前置：账本留待树回收");
+    m.convergence_evidence_lost(C, "留树关机缺口", None);
+    let actions = apply(&mut m, Event::Shutdown);
+    assert_eq!(record_incomplete(&actions), Some(true));
+    assert_eq!(
+        m.runs.runs[R].unconfirmed_incomplete,
+        Some(crate::subagent_join::IncompleteReason::UnresolvedGaps)
+    );
 }

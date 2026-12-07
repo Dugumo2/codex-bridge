@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { convergenceLines } from "./convergence";
+import { convergenceFields } from "./run-result";
 import type { SubagentJoin } from "./subagent-join-contracts";
 
 const join = (unconfirmedIncomplete: boolean): SubagentJoin => ({ phase: "released", wakeupsStarted: 1, wakeupAttempts: 1,
@@ -11,4 +12,19 @@ test("结果覆盖不完整时显示统计不完整，完整时不显示", () =>
   expect(line(true)).toContain("归属未确认 至少 2（列出 2）；统计不完整");
   expect(line(false)).toContain("归属未确认 2（列出 2）");
   expect(line(false)).not.toContain("统计不完整");
+});
+
+test("运行级不完整原因：有批次时附原因，首次汇总前单独成行", () => {
+  const coverageLine = (run: Parameters<typeof convergenceLines>[0]) => convergenceLines(run).find((l) => l.startsWith("结果覆盖："));
+  expect(coverageLine({ subagentJoin: join(false), unconfirmedIncomplete: "coverageFull" }))
+    .toContain("归属未确认 至少 2（列出 2）；统计不完整（覆盖表满，后续轮未计入）");
+  const { resultCoverage: _, ...bare } = join(false);
+  expect(coverageLine({ subagentJoin: bare, unconfirmedIncomplete: "unresolvedGaps" }))
+    .toBe("结果覆盖：首次汇总前已确定统计不完整（定稿时仍有轮未绑定或登记）");
+  expect(coverageLine({ subagentJoin: bare })).toBeUndefined();
+});
+
+test("运行级不完整原因随 JSON 透传，缺省不补", () => {
+  expect(convergenceFields({ subagentJoin: join(false), unconfirmedIncomplete: "suspectGapsFull" })).toHaveProperty("unconfirmedIncomplete", "suspectGapsFull");
+  expect(convergenceFields({ subagentJoin: join(false) })).not.toHaveProperty("unconfirmedIncomplete");
 });

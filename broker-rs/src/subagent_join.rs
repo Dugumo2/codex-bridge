@@ -156,6 +156,25 @@ impl Default for ResultLimits {
     }
 }
 
+/// 归属未确认统计首次确定不完整的原因；写进运行记录后只增不减。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IncompleteReason {
+    CoverageFull,
+    SuspectGapsFull,
+    UnresolvedGaps,
+}
+
+impl IncompleteReason {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::CoverageFull => "覆盖表满，后续轮未计入",
+            Self::SuspectGapsFull => "疑似缺口表满，后续缺口未逐轮核实",
+            Self::UnresolvedGaps => "定稿时仍有轮未绑定或登记",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ResultCoverage {

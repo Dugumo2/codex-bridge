@@ -48,8 +48,11 @@ export interface ConvergenceConfig {
   discoveryMaxIntervalMs: number; wakeVerifyTimeoutMs: number; resultLimits: ResultLimits;
 }
 export interface RunExecutionConfig { model?: string; effort?: string; turnParams?: unknown }
+export type UnconfirmedIncompleteReason = "coverageFull" | "suspectGapsFull" | "unresolvedGaps";
 export interface ConvergenceSummary {
   subagentJoin?: SubagentJoin; runBudget?: RunBudget; finalTurnId?: string; autoTurnsStarted?: number;
+  /** 运行级：归属未确认统计首次确定不完整的原因；只增不减，旧记录缺省。 */
+  unconfirmedIncomplete?: UnconfirmedIncompleteReason;
   convergenceDiagnostic?: ConvergenceDiagnostic | null;
 }
 /** 在线只读快照；没有正文。null 明确表示没有当前诊断，不能沿用旧快照。 */

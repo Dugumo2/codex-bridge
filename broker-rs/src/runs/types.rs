@@ -387,6 +387,9 @@ pub struct RunRecord {
     pub auto_turns_started: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_join: Option<crate::subagent_join::SubagentJoin>,
+    /// 归属未确认统计一经确定不完整即记原因；不依赖收尾出口或关闭期日志，旧记录缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unconfirmed_incomplete: Option<crate::subagent_join::IncompleteReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_budget: Option<crate::subagent_join::RunBudget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
