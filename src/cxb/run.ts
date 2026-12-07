@@ -23,6 +23,7 @@ import { childEntry, showSubagents, subagentRefusal } from "./subagents";
 import { bounded, exitCodeForRun, waitRun } from "./wait-run";
 import { convergenceFields, resultPending, resultTurn, selectedResultFields } from "./run-result";
 import { convergenceLines, observeConvergence } from "./convergence";
+import { incompleteLines } from "./coverage";
 import { observeUpstreamErrors, upstreamResultFields } from "./upstream-errors";
 import { isUnconfirmedRun } from "./run-diagnostics";
 import { collectSubagentHandoff } from "./subagent-handoff";
@@ -543,6 +544,7 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
     const code = exitCodeForRun(result);
     if (isUnconfirmedRun(result)) {
       if (code === EXIT.CODEX_FAILED) upstream.failure(result);
+      for (const line of incompleteLines(result)) out.notice(line);
       const common = { ok: false, command: plan.command, thread: { id: result.threadId, shortId: result.shortId || shortId },
         runId: result.runId, state: result.state, status: result.status, stopOutcome: result.stopOutcome,
         interruptReason: result.interruptReason, stopDiagnostics: null, ...convergenceFields(result),

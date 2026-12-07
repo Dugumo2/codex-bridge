@@ -1,6 +1,7 @@
 import type { RunResult } from "./contracts";
 import { redactParams } from "./server-requests";
 import type { UnconfirmedIncompleteReason } from "./subagent-join-contracts";
+import { createIncompleteMemo } from "./coverage";
 
 const keys = ["upstreamError", "lastProgressAt", "stall", "stopDiagnostics", "childUpstreamErrors",
   "interruptReason", "stopOutcome", "stopCheck"] as const;
@@ -28,12 +29,12 @@ export function diagnosticFields(run: Pick<Partial<RunResult>, "stall" | "stopDi
 export function createDiagnosticStore() {
   const views = new Map<string, { revision: number; view: DiagnosticView; complete: boolean }>();
   const terminals = new Map<string, Pick<DiagnosticView, "state" | "status">>();
-  const incomplete = new Map<string, UnconfirmedIncompleteReason>();
+  const incomplete = createIncompleteMemo();
   const accept = (incoming: DiagnosticView, complete = false): boolean => {
     if (!incoming.runId) return false;
     const id = incoming.runId;
     // 运行级不完整一经确定不撤回：独立于诊断版本，保留首个原因。
-    if (incoming.unconfirmedIncomplete && !incomplete.has(id)) incomplete.set(id, incoming.unconfirmedIncomplete);
+    incomplete.note(id, incoming.unconfirmedIncomplete);
     // 终态与诊断版本独立接纳，旧版 ended 也不能被运行中快照吞掉。
     if (incoming.state === "ended" || incoming.state === "lost") {
       const previous = terminals.get(id);
@@ -65,9 +66,7 @@ export function createDiagnosticStore() {
     // 通知的终态只描述诊断发生时的状态，不能把旧完整记录提升为可交付的终态。
     if (!includeLifecycle) { merged.state = run.state; merged.status = run.status; }
     for (const key of keys) if (Object.hasOwn(fields, key) && fields[key] === undefined) delete merged[key];
-    const sticky = run.runId ? incomplete.get(run.runId) : undefined;
-    if (sticky && !merged.unconfirmedIncomplete) Object.assign(merged, { unconfirmedIncomplete: sticky });
-    return merged;
+    return incomplete.apply(merged, run.runId);
   };
   return { accept, merge, get: (id: string) => {
     const value = views.get(id)?.view;

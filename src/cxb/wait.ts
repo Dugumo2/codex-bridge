@@ -1,6 +1,7 @@
 import { showSubagents } from "./subagents";
 import { convergenceFields, resultTurn, selectedResultFields } from "./run-result";
 import { convergenceLines, observeConvergence } from "./convergence";
+import { incompleteLines } from "./coverage";
 import { observeUpstreamErrors, upstreamResultFields } from "./upstream-errors";
 import { CxbError, EXIT, rpcFailure, type BrokerRpc, type InboxItem, type InboxWaitReply, type RunResult, type ThreadSummary } from "./contracts";
 import { presentItem, safeLine } from "./inbox";
@@ -185,6 +186,7 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
     }
     if (isUnconfirmedRun(run)) {
       if (code === EXIT.CODEX_FAILED) upstream.failure(run);
+      for (const line of incompleteLines(run)) ctx.out.notice(line);
       ctx.out.resultJson({ ok: false, command: "wait", waitFor: "thread", threadId: ref.threadId, shortId: ref.shortId,
         runId, state: run.state, status: run.status, stopOutcome: run.stopOutcome, interruptReason: run.interruptReason,
         stopDiagnostics: null, ...convergenceFields(run), ...selectedResultFields(run), ...upstreamResultFields(run),
