@@ -1,6 +1,6 @@
 //! 归属未确认覆盖：登记、排除、升级、批次披露、证据缺口和补日志。
 use super::causal_pairing::{base, C};
-use super::placeholder::replies;
+use super::placeholder::{replies, replies_within};
 use super::*;
 use crate::claim::subagent_reconcile::evidence;
 use crate::claim::subagent_reconcile::Pending;
@@ -709,5 +709,160 @@ fn 树回收留存账本时回收结算只写一次() {
             .filter(|l| l.contains("另有 1 条归属未确认的轮未单独记录"))
             .count(),
         1
+    );
+}
+
+fn joined(m: &Machine) -> u64 {
+    m.relations.contexts[R].members[C].joined_seq
+}
+
+#[test]
+fn 父派子轮请求先于开轮到达且已绑定不标不完整() {
+    let (mut m, mut mock) = fixture();
+    mock.register("新子", Some(P), "v1", false, true);
+    let (a, b) = SubagentMock::v1_spawn(P, T, "请求先到派生", "新子", false);
+    apply(&mut m, a);
+    apply(&mut m, b);
+    let (_, request) = mock.request(
+        "新子",
+        Some("新子首轮"),
+        None,
+        "item/commandExecution/requestApproval",
+    );
+    let actions = apply(&mut m, request);
+    replies(&mut m, &mock, actions);
+    let actions = apply(&mut m, mock.turn_started("新子", "新子首轮"));
+    replies(&mut m, &mock, actions);
+    assert!(
+        m.relations
+            .bindings
+            .get(&("新子".to_owned(), "新子首轮".to_owned()))
+            .is_some_and(|b| b.run_id == R && b.status == BindingStatus::Bound),
+        "前置：请求先到的派生轮已绑定"
+    );
+    assert!(
+        m.relations.contexts[R].members.contains_key("新子"),
+        "前置：派生子线程已入册"
+    );
+    assert!(!incomplete(&m), "正常成功路径不得置不完整");
+}
+
+#[test]
+fn 入册前已结束的未绑定轮被线程内挤出不标不完整() {
+    let (mut m, _) = fixture();
+    let pre = joined(&m);
+    {
+        let aux = &mut m.relations.aux;
+        aux.observed.insert(C.into(), Default::default());
+        aux.live_turn_starts.retain(|(thread, _), _| thread != C);
+        aux.live_turn_starts
+            .insert(key("入册前轮"), (m.relations.conn_epoch, pre));
+    }
+    let mut actions = vec![];
+    m.observe_turn(C, "入册前轮", true, true, &mut actions);
+    for i in 1..=16 {
+        m.observe_turn(C, &format!("后续{i}"), true, false, &mut actions);
+    }
+    assert!(!m.relations.aux.observed[C]
+        .iter()
+        .any(|o| o.turn == "入册前轮"));
+    assert!(!incomplete(&m), "入册前的轮不属于覆盖范围");
+}
+
+#[test]
+fn 入册前已结束的未绑定轮随线程淘汰不标不完整() {
+    let (mut m, _) = fixture();
+    let pre = joined(&m);
+    let aux = &mut m.relations.aux;
+    aux.observed.clear();
+    aux.observed_order.clear();
+    aux.live_turn_starts.clear();
+    aux.live_turn_starts
+        .insert(key("入册前淘汰轮"), (m.relations.conn_epoch, pre));
+    let mut actions = vec![];
+    m.observe_turn(C, "入册前淘汰轮", true, true, &mut actions);
+    while m.relations.aux.observed.len() < crate::relations::MAX_OBSERVED_THREADS {
+        let filler = format!("填充线程{}", m.relations.aux.observed.len());
+        m.observe_turn(&filler, "填充轮", true, false, &mut actions);
+    }
+    m.observe_turn("压出线程", "压出轮", true, false, &mut actions);
+    assert!(!m.relations.aux.observed.contains_key(C));
+    assert!(!incomplete(&m), "入册前的轮不属于覆盖范围");
+}
+
+#[test]
+fn 换代后才入册的成员不因旧代未结束轮标不完整() {
+    let (mut m, _) = fixture();
+    let old_seq = joined(&m);
+    m.relations
+        .aux
+        .live_turn_starts
+        .insert(key("换代前轮"), (m.relations.conn_epoch, old_seq));
+    m.relations
+        .aux
+        .observed
+        .entry(C.into())
+        .or_default()
+        .push_back(TurnObservation {
+            turn: "换代前轮".into(),
+            started: true,
+            completed: false,
+            seen_ms: 0,
+        });
+    m.relations.conn_epoch += 1;
+    m.relations.aux.observation_seq += 1;
+    let after = m.relations.aux.observation_seq;
+    m.relations
+        .contexts
+        .get_mut(R)
+        .unwrap()
+        .members
+        .get_mut(C)
+        .unwrap()
+        .joined_seq = after;
+    m.drive_convergences(&mut vec![]);
+    assert!(!incomplete(&m), "换代后入册的成员不承担旧代证据缺口");
+}
+
+#[test]
+fn 开轮乱序且回读终态排在保留队首前时由结束入口登记() {
+    let (mut m, mut mock) = fixture();
+    let actions = apply(&mut m, mock.turn_started(C, "乙轮"));
+    replies(&mut m, &mock, actions);
+    let actions = apply(&mut m, mock.turn_started(C, "甲轮"));
+    replies(&mut m, &mock, actions);
+    let front = m.relations.aux.observed[C].front().unwrap().turn.clone();
+    assert_ne!(front, "甲轮", "前置：甲轮不是保留队首");
+    let mut turns = vec![json!({"id":"甲轮","status":"completed"})];
+    for t in mock.threads[C]["turns"].as_array().unwrap().clone() {
+        if t["id"] != "甲轮" {
+            turns.push(t);
+        }
+    }
+    mock.threads.get_mut(C).unwrap()["turns"] = json!(turns);
+    let actions = complete(&mut m, &mut mock, P, T, "completed");
+    // 乙轮仍在运行，发现会反复重发；只推进有限几轮回包。
+    replies_within(&mut m, &mock, actions, 64);
+    let jia = m.relations.aux.observed[C]
+        .iter()
+        .find(|o| o.turn == "甲轮")
+        .cloned()
+        .expect("前置：甲轮仍在保留窗口");
+    assert!(
+        !jia.completed,
+        "前置：回读跳过 observe_turn，本地轮表缺 completed"
+    );
+    assert!(
+        m.convergences
+            .observations
+            .get(&key("甲轮"))
+            .is_some_and(|o| o.result.is_some()),
+        "前置：回读已写终态观察"
+    );
+    assert!(
+        m.convergences.ledgers[R]
+            .unconfirmed
+            .contains_key(&key("甲轮")),
+        "只有结束入口能登记这一轮"
     );
 }

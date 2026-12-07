@@ -550,21 +550,23 @@ impl Machine {
     }
 
     /// 成员线程的开轮证据已知丢失：只把覆盖标为不完整，不估算漏数。
-    pub(crate) fn convergence_evidence_lost(&mut self, thread: &str) {
+    /// 给出实时开轮序号时只算成员入册之后开始的轮，和登记条件一致。
+    pub(crate) fn convergence_evidence_lost(&mut self, thread: &str, started_seq: Option<u64>) {
         if !self.convergence_enabled() {
             return;
         }
-        let runs: Vec<String> =
-            self.relations
-                .contexts
-                .iter()
-                .filter(|(_, context)| {
-                    context.members.get(thread).is_some_and(|member| {
-                        member.kind == crate::relations::RelationKind::Subagent
-                    })
+        let runs: Vec<String> = self
+            .relations
+            .contexts
+            .iter()
+            .filter(|(_, context)| {
+                context.members.get(thread).is_some_and(|member| {
+                    member.kind == crate::relations::RelationKind::Subagent
+                        && started_seq.is_none_or(|seq| seq > member.joined_seq)
                 })
-                .map(|(run, _)| run.clone())
-                .collect();
+            })
+            .map(|(run, _)| run.clone())
+            .collect();
         for run in runs {
             self.convergences
                 .ledgers
@@ -581,7 +583,7 @@ impl Machine {
             return;
         }
         let current = self.relations.conn_epoch;
-        let threads: Vec<String> = self
+        let lost: Vec<(String, u64)> = self
             .relations
             .aux
             .live_turn_starts
@@ -596,10 +598,10 @@ impl Machine {
                         .and_then(|turns| turns.iter().find(|o| &o.turn == turn))
                         .is_some_and(|o| !o.completed)
             })
-            .map(|((thread, _), _)| thread.clone())
+            .map(|((thread, _), (_, seq))| (thread.clone(), *seq))
             .collect();
-        for thread in threads {
-            self.convergence_evidence_lost(&thread);
+        for (thread, seq) in lost {
+            self.convergence_evidence_lost(&thread, Some(seq));
         }
     }
 
