@@ -11,6 +11,7 @@ import { resolveThreadLocal, resolveThreadViaBroker, type ThreadRef } from "./th
 import { waitRun } from "./wait-run";
 import { convergenceFields, resultPending, resultTurn, selectedResultFields } from "./run-result";
 import { observeConvergence } from "./convergence";
+import { coverageJson, incompleteLines } from "./coverage";
 import { diagnosticLine, observeUpstreamErrors, turnCodexErrorInfo, turnErrorLine, upstreamFields, upstreamLabel, upstreamShowLines } from "./upstream-errors";
 import { diagnosticFields, isUnconfirmedRun } from "./run-diagnostics";
 import { stopStageDescription } from "./stop-diagnostics";
@@ -295,6 +296,7 @@ async function showLog(ctx: CommandContext, ref: ThreadRef, connect: () => Promi
       ...(ctx.parsed.options.full ? { meta: redactParams(run.meta), interruptReason: run.interruptReason, stopOutcome: run.stopOutcome,
         progress: redactParams(run.progress) } : {}) };
     ctx.out.result(`运行 ${run.runId} ${run.state}/${run.status ?? "未知"} ${new Date(run.startedAt).toISOString()}\n用户：${entry.input}\n`);
+    for (const line of incompleteLines(run)) ctx.out.notice(line);
     showUpstream(ctx, run);
     ctx.out.result(clean(`请求模型：${entry.model ?? "-"}；请求强度：${entry.reasoning ?? "-"}\n`));
     for (const line of lines) ctx.out.result(`${line.ts} ${line.text}\n`);
@@ -455,8 +457,10 @@ async function follow(ctx: CommandContext, rpc: BrokerRpc, ref: ThreadRef, signa
     if (!unconfirmed) ctx.out.result(`运行结束：${run?.status ?? "无运行"}${runId ? `（${runId}）` : ""}\n`);
     const hasConvergence = run && (run.finalTurnId !== undefined || run.subagentJoin);
     if (hasConvergence) { showSubagents(ctx, run); ctx.out.result(resultTurn(run)?.output ?? ""); }
+    else if (run) for (const line of incompleteLines(run)) ctx.out.notice(line);
     ctx.out.resultJson({ terminal: !unconfirmed, status: run?.status ?? null, runId, ...model,
-      ...(hasConvergence ? { result: resultTurn(run)?.output ?? "", ...convergenceFields(run), ...selectedResultFields(run) } : {}) });
+      ...(hasConvergence ? { result: resultTurn(run)?.output ?? "", ...convergenceFields(run), ...selectedResultFields(run) }
+        : run ? coverageJson(run) : {}) });
     return 0 as const;
   } finally { finished = true; off(); close(); convergence.dispose(); upstream.dispose(); buffered.length = 0; }
 }

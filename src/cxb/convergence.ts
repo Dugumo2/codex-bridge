@@ -1,6 +1,7 @@
 import type { BrokerRpc, RunResult } from "./contracts";
 import type { ConvergenceSummary, JoinPhase, TerminalReason, UnconfirmedIncompleteReason } from "./subagent-join-contracts";
 import { convergenceFields } from "./run-result";
+import { coverageLine, createIncompleteMemo, incompleteLines } from "./coverage";
 
 const phases: Record<JoinPhase, string> = { running: "运行中", waitingSubtree: "等待子代理", preparingReconcile: "准备汇总",
   reconciling: "汇总中", finalCheck: "最终核实", released: "已释放", stopping: "异常收尾", abnormal: "异常收尾" };
@@ -30,36 +31,19 @@ const reasons: Record<TerminalReason, string> = {
   stallTimeout: "无进展超时", upstreamAccessError: "上游访问报错即停",
 };
 
-const incompleteReasons: Record<UnconfirmedIncompleteReason, string> = {
-  coverageFull: "覆盖表满，后续轮未计入",
-  suspectGapsFull: "疑似缺口表满，后续缺口未逐轮核实",
-  unresolvedGaps: "定稿时仍有轮未绑定或登记",
-};
-
 /** 协调状态是运行的附加说明，不另造生命周期或停止成功结论。 */
 export function convergenceLines(run: ConvergenceSummary & Pick<Partial<RunResult>, "convergenceConfig" | "children">, pending = 0): string[] {
   const lines: string[] = [];
   // broker 只在本运行确有子代理派生／跟进时按需启用协调并写 subagentJoin；没有时普通运行输出保持原样。
   const join = run.subagentJoin;
-  if (!join) {
-    if (run.unconfirmedIncomplete) lines.push(`结果覆盖：首次汇总前已确定统计不完整（${incompleteReasons[run.unconfirmedIncomplete]}）`);
-    return lines;
-  }
+  if (!join) return incompleteLines(run);
   lines.push(`运行协调：${phases[join.phase]}${pending > 0 ? `；等待回答（${pending} 项）` : ""}；唤醒 ${join.wakeupsStarted}/${run.convergenceConfig?.maxWakeups ?? 5} 次，提交 ${join.wakeupAttempts} 次，重试 ${join.startRetriesUsed} 次`);
   if (join.phase === "waitingSubtree" && run.convergenceDiagnostic) {
     lines.push(`正在等待：${gates[run.convergenceDiagnostic.gate] ?? "收敛条件核实"}`);
   }
   lines.push(`收敛期限：${join.deadlineAt === 0 ? "尚未开始收敛计时" : new Date(join.deadlineAt).toISOString()}；工作批次 ${join.workEpoch}，已投递 ${join.deliveredEpoch}，已汇总 ${join.reconciledEpoch}`);
-  const sticky = run.unconfirmedIncomplete ? incompleteReasons[run.unconfirmedIncomplete] : undefined;
-  if (join.resultCoverage) {
-    const c = join.resultCoverage;
-    const incomplete = c.unconfirmedIncomplete || sticky !== undefined;
-    const unconfirmedCount = c.unconfirmed ?? 0;
-    const unconfirmed = incomplete ? `至少 ${unconfirmedCount}` : `${unconfirmedCount}`;
-    lines.push(`结果覆盖：批次 ${c.epoch}，共 ${c.total} 项，可用 ${c.available}，截断 ${c.truncated}，不可用 ${c.unavailable}，省略 ${c.omitted}，归属未确认 ${unconfirmed}（列出 ${c.unconfirmedListed ?? 0}）${incomplete ? "；统计不完整" : ""}${sticky ? `（${sticky}）` : ""}`);
-  } else if (sticky) {
-    lines.push(`结果覆盖：首次汇总前已确定统计不完整（${sticky}）`);
-  }
+  const coverage = coverageLine(run);
+  if (coverage) lines.push(coverage);
   if (join.terminalReason) lines.push(`终态原因：${reasons[join.terminalReason]}（${join.terminalReason}）`);
   if (join.automaticControlRevoked) lines.push("自动汇总权限已撤销");
   if (run.autoTurnsStarted !== undefined) lines.push(`自动父轮：${run.autoTurnsStarted}/${run.convergenceConfig?.maxAutoTurns ?? 50}`);
@@ -75,6 +59,8 @@ export function convergenceLines(run: ConvergenceSummary & Pick<Partial<RunResul
 export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | undefined, notice: (line: string) => void) {
   type Fields = ConvergenceSummary & Pick<Partial<RunResult>, "convergenceConfig" | "executionConfig">;
   const views = new Map<string, { revision: number; fields: Fields }>();
+  // 运行级不完整也可能只由 broker/run/updated 送达；只并入 fields()，不另起实时提示。
+  const incomplete = createIncompleteMemo(16);
   let printed = "";
   let active = true;
   const display = () => {
@@ -84,7 +70,9 @@ export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | 
     if (text && text !== printed) { printed = text; for (const line of text.split("\n")) notice(line); }
   };
   const accept = (view: { runId?: string; revision?: number } & Fields) => {
-    if (!active || !view.runId || !Number.isSafeInteger(view.revision)) return;
+    if (!active || !view.runId) return;
+    incomplete.note(view.runId, view.unconfirmedIncomplete);
+    if (!Number.isSafeInteger(view.revision)) return;
     const previous = views.get(view.runId);
     if (!previous || view.revision! > previous.revision) {
       // childChanged 可不带协调摘要；缺省字段不能抹掉已知的同运行事实。
@@ -102,6 +90,11 @@ export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | 
   const offs = ["broker/run/convergenceChanged", "broker/run/childChanged"].map((method) => rpc.on(method, (raw) => {
     if (raw && typeof raw === "object") accept(raw as Parameters<typeof accept>[0]);
   }));
+  offs.push(rpc.on("broker/run/updated", (raw) => {
+    const view = raw as { runId?: string; unconfirmedIncomplete?: UnconfirmedIncompleteReason | null } | null;
+    incomplete.note(view?.runId, view?.unconfirmedIncomplete);
+  }));
+  const fields = () => convergenceFields(incomplete.apply(views.get(runId() ?? "")?.fields ?? {}, runId()));
   const watchedRpc: BrokerRpc = { ...rpc, async request<T>(method: string, params?: unknown, options?: Parameters<BrokerRpc["request"]>[2]): Promise<T> {
     const result = await rpc.request<T>(method, params, options);
     if (method === "broker/threads/watch" && result && typeof result === "object") {
@@ -110,5 +103,5 @@ export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | 
     }
     return result;
   } };
-  return { accept, rpc: watchedRpc, fields: () => convergenceFields(views.get(runId() ?? "")?.fields ?? {}), dispose: () => { active = false; for (const off of offs) off(); views.clear(); } };
+  return { accept, rpc: watchedRpc, fields, dispose: () => { active = false; for (const off of offs) off(); views.clear(); incomplete.clear(); } };
 }
