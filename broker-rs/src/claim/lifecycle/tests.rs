@@ -2667,3 +2667,403 @@ fn 重试意图写盘期间外部开轮与旧尝试迟到成功并存时按上�
     }
     assert_eq!(wrong, Vec::<String>::new(), "上游已完成必须按完成收口");
 }
+
+fn begin_other(m: &mut Machine, thread: &str) {
+    let mut a = vec![];
+    m.lifecycle_request(
+        ClientRequest {
+            conn: 1,
+            id: json!(9),
+            method: "broker/threads/archive".into(),
+            params: Some(json!({ "threadId": thread })),
+        },
+        Kind::Archive,
+        false,
+        &mut a,
+    );
+    m.lifecycle_drive(&mut a);
+    m.lifecycle_test_finish_scan(thread);
+    tick(m);
+}
+
+fn upstream_done_kept(m: &Machine, case: &str, wrong: &mut Vec<String>) {
+    if let Some(op) = m.lifecycle.operations.get("P") {
+        if op.record.phase != DiskPhase::UpstreamDone {
+            wrong.push(format!("{case} 落盘阶段退回 {:?}", op.record.phase));
+        }
+        if !matches!(
+            op.phase,
+            Phase::Persisting | Phase::Committing | Phase::Draining
+        ) {
+            wrong.push(format!("{case} 内存阶段退回 {}", op.phase.name()));
+        }
+        if op.error.is_some() {
+            wrong.push(format!("{case} 留有旧中止原因"));
+        }
+        if op.retry {
+            wrong.push(format!("{case} 仍标记重试"));
+        }
+    }
+}
+
+fn upstream_done_settled(
+    m: &mut Machine,
+    all: &mut Vec<Action>,
+    case: &str,
+    wrong: &mut Vec<String>,
+) {
+    all.extend(run_to_end(m));
+    if m.lifecycle.operations.contains_key("P") || m.runs.lifecycle_gates.contains_key("P") {
+        wrong.push(format!("{case} 未收口"));
+    }
+    if reason(all, "threadBusy") {
+        wrong.push(format!("{case} 答复线程忙"));
+    }
+}
+
+/// 重试的意图写盘完成、上游已完成写入因写盘槽被另一线程占用而排队。
+fn upstream_done_queued(m: &mut Machine, observe_while_writing: bool) {
+    sent(m);
+    timeout(m, 1);
+    m.lifecycle_request(
+        request("broker/threads/archive", 2),
+        Kind::Archive,
+        false,
+        &mut vec![],
+    );
+    scan(m, vec![]);
+    assert_eq!(
+        m.lifecycle
+            .writing
+            .as_ref()
+            .map(|w| (w.thread.as_str(), w.purpose)),
+        Some(("P", WritePurpose::Intent))
+    );
+    begin_other(m, "A");
+    assert_eq!(
+        m.lifecycle.operations["A"].write,
+        Some(WritePurpose::Intent)
+    );
+    if observe_while_writing {
+        m.lifecycle_observe("P", false, &mut vec![]);
+    }
+    upstream(m, 1, Ok(json!({})));
+    write(m);
+    assert_eq!(
+        m.lifecycle
+            .writing
+            .as_ref()
+            .map(|w| (w.thread.as_str(), w.purpose)),
+        Some(("A", WritePurpose::Intent)),
+        "前提：另一线程占住写盘槽"
+    );
+    assert_eq!(
+        m.lifecycle.operations["P"].write,
+        Some(WritePurpose::UpstreamDone)
+    );
+}
+
+#[test]
+fn 上游已完成写入排队时外部开轮不退回结果未知() {
+    let mut wrong = vec![];
+    for shared in [true, false] {
+        for observe_while_writing in [false, true] {
+            let case = format!("shared={shared} 写盘中先开轮={observe_while_writing}");
+            let mut m = Machine::new(shared);
+            upstream_done_queued(&mut m, observe_while_writing);
+            let mut all = vec![];
+            m.lifecycle_observe("P", false, &mut all);
+            upstream_done_kept(&m, &case, &mut wrong);
+            upstream_done_settled(&mut m, &mut all, &case, &mut wrong);
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new(), "上游已完成不得被外部开轮退回");
+}
+
+#[test]
+fn 上游已完成写入排队时审查子线程移动不退回结果未知() {
+    let mut wrong = vec![];
+    for shared in [true, false] {
+        let case = format!("shared={shared}");
+        let mut m = Machine::new(shared);
+        upstream_done_queued(&mut m, false);
+        let mut all = vec![];
+        m.lifecycle_review_moved("P", "C", &mut all);
+        upstream_done_kept(&m, &case, &mut wrong);
+        upstream_done_settled(&mut m, &mut all, &case, &mut wrong);
+    }
+    assert_eq!(wrong, Vec::<String>::new(), "上游已完成不得被门禁阻塞退回");
+}
+
+#[test]
+fn 上游已完成后客户端重试不新增尝试也不改回已转发() {
+    let mut wrong = vec![];
+    for shared in [true, false] {
+        for observe_while_writing in [false, true] {
+            let case = format!("shared={shared} 写盘中先开轮={observe_while_writing}");
+            let mut m = Machine::new(shared);
+            upstream_done_queued(&mut m, observe_while_writing);
+            let mut all = vec![];
+            m.lifecycle_observe("P", false, &mut all);
+            let attempts = m.lifecycle.operations["P"].record.attempts.len();
+            while m.lifecycle.writing.is_some() {
+                all.extend(write(&mut m));
+            }
+            m.lifecycle_request(
+                request("broker/threads/archive", 3),
+                Kind::Archive,
+                false,
+                &mut all,
+            );
+            m.lifecycle_drive(&mut all);
+            if m.lifecycle.operations["P"].scan.is_some() {
+                scan(&mut m, vec![]);
+            }
+            for _ in 0..4 {
+                if m.lifecycle.writing.is_some() {
+                    all.extend(write(&mut m));
+                }
+                upstream_done_kept(&m, &case, &mut wrong);
+            }
+            if let Some(op) = m.lifecycle.operations.get("P") {
+                if op.record.attempts.len() != attempts {
+                    wrong.push(format!("{case} 新增尝试"));
+                }
+            }
+            upstream_done_settled(&mut m, &mut all, &case, &mut wrong);
+        }
+    }
+    wrong.dedup();
+    assert_eq!(wrong, Vec::<String>::new(), "上游已完成后的重试只能等提交");
+}
+
+#[test]
+fn 上游已完成后意图写盘超时不退回结果未知() {
+    let mut wrong = vec![];
+    for shared in [true, false] {
+        for observe_while_writing in [false, true] {
+            let case = format!("shared={shared} 写盘中先开轮={observe_while_writing}");
+            let mut m = Machine::new(shared);
+            sent(&mut m);
+            timeout(&mut m, 1);
+            m.lifecycle_request(
+                request("broker/threads/archive", 2),
+                Kind::Archive,
+                false,
+                &mut vec![],
+            );
+            scan(&mut m, vec![]);
+            if observe_while_writing {
+                m.lifecycle_observe("P", false, &mut vec![]);
+            }
+            let mut all = upstream(&mut m, 1, Ok(json!({})));
+            m.clock.mono_ms += STORAGE_MS;
+            all.extend(tick(&mut m));
+            assert!(reason(&all, "storageTimeout"), "{case} 前提：写盘超时答复");
+            upstream_done_kept(&m, &case, &mut wrong);
+            upstream_done_settled(&mut m, &mut all, &case, &mut wrong);
+        }
+    }
+    assert_eq!(
+        wrong,
+        Vec::<String>::new(),
+        "写盘超时只答复，不退回上游已完成"
+    );
+}
+
+#[test]
+fn 上游已完成写入失败或超时后保持上游已完成并重写() {
+    let mut wrong = vec![];
+    for shared in [true, false] {
+        for fail in [true, false] {
+            let case = format!("shared={shared} 失败={fail}");
+            let mut m = Machine::new(shared);
+            sent(&mut m);
+            let mut all = upstream(&mut m, 1, Ok(json!({})));
+            assert_eq!(
+                m.lifecycle.writing.as_ref().map(|w| w.purpose),
+                Some(WritePurpose::UpstreamDone)
+            );
+            if fail {
+                m.lifecycle
+                    .writing
+                    .as_ref()
+                    .unwrap()
+                    .ticket
+                    .finish(ResultValue::Failed("失败".into()));
+            } else {
+                m.clock.mono_ms += STORAGE_MS;
+            }
+            all.extend(tick(&mut m));
+            m.lifecycle_observe("P", false, &mut all);
+            upstream_done_kept(&m, &case, &mut wrong);
+            upstream_done_settled(&mut m, &mut all, &case, &mut wrong);
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn 上游已完成提交期间存储失败或超时后不退回() {
+    let mut wrong = vec![];
+    for shared in [true, false] {
+        let case = format!("shared={shared}");
+        let mut m = Machine::new(shared);
+        sent(&mut m);
+        let mut all = upstream(&mut m, 1, Ok(json!({})));
+        all.extend(write(&mut m));
+        assert_eq!(m.lifecycle.operations["P"].phase, Phase::Committing);
+        m.clock.mono_ms += STORAGE_MS;
+        all.extend(tick(&mut m));
+        m.lifecycle_observe("P", false, &mut all);
+        m.lifecycle_request(
+            request("broker/threads/archive", 3),
+            Kind::Archive,
+            false,
+            &mut all,
+        );
+        upstream_done_kept(&m, &case, &mut wrong);
+        upstream_done_settled(&mut m, &mut all, &case, &mut wrong);
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn 上游已完成后迟到拒绝或结果未知回包不退回() {
+    let mut wrong = vec![];
+    for shared in [true, false] {
+        for unknown in [true, false] {
+            let case = format!("shared={shared} 结果未知={unknown}");
+            let mut m = Machine::new(shared);
+            m.lifecycle.instance = Some(disk::Instance {
+                pid: 501,
+                created_at: 1,
+            });
+            sent(&mut m);
+            timeout(&mut m, 1);
+            retry(&mut m);
+            let mut all = upstream(&mut m, 2, Ok(json!({})));
+            if unknown {
+                let id = m.lifecycle.operations["P"].record.operation_id.clone();
+                m.lifecycle_reply("P", &id, 1, Err(json!({})), None, false, &mut all);
+            } else {
+                all.extend(upstream(
+                    &mut m,
+                    1,
+                    Err(json!({"code":-32600,"message":"拒绝"})),
+                ));
+            }
+            // 私有实例上结果未知的旧尝试只由实例退出结清。
+            if let Some(instance) = m.lifecycle.instance.clone() {
+                m.lifecycle_instance_exited(&instance);
+            }
+            upstream_done_kept(&m, &case, &mut wrong);
+            upstream_done_settled(&mut m, &mut all, &case, &mut wrong);
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn 重启恢复上游已完成后开轮重试和实例退出不退回() {
+    let mut wrong = vec![];
+    for shared in [true, false] {
+        let case = format!("shared={shared}");
+        let mut m = Machine::new(shared);
+        m.lifecycle.instance = Some(disk::Instance {
+            pid: 501,
+            created_at: 1,
+        });
+        sent(&mut m);
+        upstream(&mut m, 1, Ok(json!({})));
+        let file = m.lifecycle.writing.as_ref().unwrap().file.clone();
+        let mut m = Machine::new(shared);
+        m.lifecycle.instance = Some(disk::Instance {
+            pid: 501,
+            created_at: 1,
+        });
+        m.lifecycle_restore(Ok(file));
+        let mut all = vec![];
+        m.lifecycle_observe("P", false, &mut all);
+        m.lifecycle_request(
+            request("broker/threads/archive", 3),
+            Kind::Archive,
+            false,
+            &mut all,
+        );
+        m.lifecycle_drive(&mut all);
+        if let Some(instance) = m.lifecycle.instance.clone() {
+            m.lifecycle_instance_exited(&instance);
+        }
+        upstream_done_kept(&m, &case, &mut wrong);
+        upstream_done_settled(&mut m, &mut all, &case, &mut wrong);
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn 排空期间开轮重试和迟到回包不退回() {
+    let mut wrong = vec![];
+    for shared in [true, false] {
+        let case = format!("shared={shared}");
+        let mut m = Machine::new(shared);
+        sent(&mut m);
+        timeout(&mut m, 1);
+        retry(&mut m);
+        let mut all = upstream(&mut m, 2, Ok(json!({})));
+        all.extend(write(&mut m));
+        m.threads_written(m.runs.index.version, None);
+        all.extend(tick(&mut m));
+        if shared {
+            assert_eq!(
+                m.lifecycle.operations["P"].phase,
+                Phase::Draining,
+                "前提：排空"
+            );
+        }
+        m.lifecycle_observe("P", false, &mut all);
+        m.lifecycle_request(
+            request("broker/threads/archive", 3),
+            Kind::Archive,
+            false,
+            &mut all,
+        );
+        all.extend(upstream(
+            &mut m,
+            1,
+            Err(json!({"code":-32600,"message":"拒绝"})),
+        ));
+        upstream_done_kept(&m, &case, &mut wrong);
+        upstream_done_settled(&mut m, &mut all, &case, &mut wrong);
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn 意图写盘期限将到时旧尝试迟到成功从成功时刻重新计写盘期限() {
+    for shared in [true, false] {
+        let mut m = Machine::new(shared);
+        sent(&mut m);
+        timeout(&mut m, 1);
+        m.lifecycle_request(
+            request("broker/threads/archive", 2),
+            Kind::Archive,
+            false,
+            &mut vec![],
+        );
+        scan(&mut m, vec![]);
+        m.clock.mono_ms += STORAGE_MS - 1;
+        let mut all = upstream(&mut m, 1, Ok(json!({})));
+        m.clock.mono_ms += 2;
+        all.extend(tick(&mut m));
+        while m.lifecycle.writing.is_some() {
+            all.extend(write(&mut m));
+        }
+        assert!(
+            !reason(&all, "storageTimeout"),
+            "shared={shared} 不应答复写盘超时"
+        );
+        all.extend(run_to_end(&mut m));
+        assert!(m.lifecycle.operations.is_empty(), "shared={shared} 未收口");
+    }
+}
