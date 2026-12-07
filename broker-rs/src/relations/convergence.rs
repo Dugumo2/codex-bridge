@@ -746,6 +746,11 @@ impl Machine {
         let reported =
             coverage.is_some_and(|c| std::mem::replace(&mut c.unconfirmed_incomplete, true));
         self.runs.put(run, actions);
+        self.mark_run_diagnostic(
+            run,
+            crate::runs::DiagnosticField::UnconfirmedIncomplete,
+            None,
+        );
         if reported {
             return;
         }

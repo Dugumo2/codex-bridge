@@ -1871,3 +1871,111 @@ fn 树留存期间关机时缺口在运行记录可见() {
         Some(crate::subagent_join::IncompleteReason::UnresolvedGaps)
     );
 }
+
+/// 在线观察者（cxb wait 的连接）：收到 broker/run/ended 即返回结果。
+fn watch_root(m: &mut Machine) {
+    apply(m, Event::Connected { conn: 2 });
+    apply(m, Event::Initialized { conn: 2, cxb: true });
+    apply(
+        m,
+        Event::ClientRequest {
+            request: ClientRequest {
+                conn: 2,
+                id: json!(90),
+                method: "broker/threads/watch".into(),
+                params: Some(json!({"threadId":P})),
+            },
+            run_id: None,
+        },
+    );
+}
+
+fn online(actions: &[Action], method: &str) -> Vec<serde_json::Value> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Send { conn: 2, message } if message["method"] == method => {
+                Some(message["params"].clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// 在线结束通知所带运行的运行级不完整原因（缺省为 null）。
+fn ended_incomplete(actions: &[Action]) -> serde_json::Value {
+    let ended: Vec<_> = online(actions, "broker/run/ended")
+        .into_iter()
+        .filter(|p| p["run"]["runId"] == R)
+        .collect();
+    assert_eq!(ended.len(), 1, "前置：结束通知发给在线观察者一次");
+    ended[0]["run"]["unconfirmedIncomplete"].clone()
+}
+
+/// 定案与树回收同一步：结束通知与上下文回收在同一步末尾。`bound` 时缺口已着落。
+fn same_step_tree_exit(bound: bool) -> Vec<Action> {
+    let (mut m, _) = fixture();
+    watch_root(&mut m);
+    notify(
+        &mut m,
+        "thread/goal/updated",
+        json!({"threadId":P,"goal":{"status":"paused"}}),
+    );
+    assert!(m.tree_for_run(R).is_some(), "前置：账本留待树回收");
+    m.convergence_evidence_lost(C, "同步缺口", None);
+    if bound {
+        bind_to_run(&mut m, "同步缺口");
+    }
+    let mut actions = vec![];
+    m.run_released(R, ReleaseKind::StopConfirmed, &mut actions);
+    actions.extend(finish_tree(&mut m));
+    actions
+}
+
+#[test]
+fn 定案与树回收同一步时在线结束通知带不完整() {
+    let actions = same_step_tree_exit(false);
+    assert_eq!(record_incomplete(&actions), Some(true), "前置：记录侧已关");
+    assert_eq!(ended_incomplete(&actions), json!("unresolvedGaps"));
+}
+
+#[test]
+fn 定案与树回收同一步时缺口已着落结束通知不带不完整() {
+    let actions = same_step_tree_exit(true);
+    assert_eq!(ended_incomplete(&actions), serde_json::Value::Null);
+    assert!(incomplete_logs(&actions).is_empty());
+}
+
+#[test]
+fn 运行中覆盖表满时在线运行更新带原因() {
+    let (mut m, _) = fixture();
+    watch_root(&mut m);
+    for i in 0..UNCONFIRMED_LIMIT_FOR_TEST {
+        m.convergences
+            .ledgers
+            .get_mut(R)
+            .unwrap()
+            .unconfirmed
+            .insert(
+                (C.into(), format!("满{i}")),
+                UnconfirmedTurn::new(P.into(), ActivityResultStatus::Completed),
+            );
+    }
+    insert_finished(&mut m, "溢出轮", true, 1);
+    sync(&mut m);
+    let actions = notify(
+        &mut m,
+        "thread/tokenUsage/updated",
+        json!({"threadId":P,"turnId":T,"tokenUsage":{}}),
+    );
+    let updates: Vec<_> = online(&actions, "broker/run/updated")
+        .into_iter()
+        .filter(|p| p["runId"] == R)
+        .collect();
+    assert!(
+        updates
+            .iter()
+            .any(|p| p["unconfirmedIncomplete"] == json!("coverageFull")),
+        "{updates:?}"
+    );
+}

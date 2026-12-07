@@ -2479,9 +2479,9 @@ impl Machine {
     }
 
     /// 运行已结束且请求、清理屏障均结算后，回收上下文及其附属记录。
-    pub(crate) fn prune_contexts(&mut self) {
-        let stale: Vec<String> = self
-            .relations
+    /// 本步末尾会回收的上下文：已撤销、无清理与请求、无认领、运行已定案且不再留树。
+    pub(crate) fn reclaimable_contexts(&self) -> Vec<String> {
+        self.relations
             .contexts
             .iter()
             .filter(|(run, c)| {
@@ -2506,7 +2506,18 @@ impl Machine {
                     && !self.tree_busy(Some(&c.identity.execution_thread_id))
             })
             .map(|(r, _)| r.clone())
-            .collect();
+            .collect()
+    }
+
+    /// 结束通知发出前先定稿本步将回收的账本，在线结果才带得上不完整。
+    pub(crate) fn finalize_reclaimable_ledgers(&mut self) {
+        for run in self.reclaimable_contexts() {
+            self.finalize_unconfirmed_ledger(&run);
+        }
+    }
+
+    pub(crate) fn prune_contexts(&mut self) {
+        let stale = self.reclaimable_contexts();
         for run in stale {
             self.finalize_unconfirmed_ledger(&run);
             self.relations.contexts.remove(&run);

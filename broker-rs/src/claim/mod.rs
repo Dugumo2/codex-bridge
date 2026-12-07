@@ -1131,6 +1131,9 @@ pub fn step(mut state: Machine, event: Event) -> (Machine, Vec<Action>) {
     state.ensure_breaker_probe(&mut actions);
     state.track_review_requests(&mut actions);
     state.child_subscriptions_after_step(&mut actions);
+    // 先定稿本步将回收的账本并发布不完整，结束通知与运行更新才带得上。
+    state.finalize_reclaimable_ledgers();
+    state.flush_unconfirmed_incomplete(&mut actions);
     state.flush_run_diagnostics(&mut actions);
     state.flush_run_notices(&mut actions);
     state.evict_records();
