@@ -1979,3 +1979,56 @@ fn 运行中覆盖表满时在线运行更新带原因() {
         "{updates:?}"
     );
 }
+
+// ─── 证据到期中途回收 ───
+
+/// 证据到期处理中途调 `prune_contexts` 回收上下文，此时仍有轮未着落。`bound` 时缺口已着落。
+fn expire_reclaim_exit(bound: bool) -> Vec<Action> {
+    let (mut m, _) = fixture();
+    watch_root(&mut m);
+    notify(
+        &mut m,
+        "thread/goal/updated",
+        json!({"threadId":P,"goal":{"status":"paused"}}),
+    );
+    assert!(m.tree_for_run(R).is_some(), "前置：账本留待树回收");
+    m.convergence_evidence_lost(C, "到期缺口", None);
+    if bound {
+        bind_to_run(&mut m, "到期缺口");
+    }
+    let mut actions = vec![];
+    m.run_released(R, ReleaseKind::StopConfirmed, &mut actions);
+    m.trees.operations.clear();
+    m.trees.aux.work.clear();
+    m.trees.aux.lifecycle.clear();
+    m.runs.tree_retained.remove(R);
+    m.claims.retain(|_, c| c.run_id.as_deref() != Some(R));
+    let context = m.relations.contexts.get_mut(R).unwrap();
+    context.authority = crate::relations::Authority::Revoked;
+    context.cleanup = None;
+    m.facts_expire(&mut actions);
+    assert!(
+        !m.relations.contexts.contains_key(R),
+        "前置：上下文在证据到期处理中回收"
+    );
+    actions.extend(notify(
+        &mut m,
+        "thread/goal/updated",
+        json!({"threadId":P,"goal":{"status":"paused"}}),
+    ));
+    actions
+}
+
+#[test]
+fn 证据到期中途回收时仍有未着落轮在线结果与记录带不完整() {
+    let actions = expire_reclaim_exit(false);
+    assert_eq!(record_incomplete(&actions), Some(true));
+    assert_eq!(ended_incomplete(&actions), json!("unresolvedGaps"));
+}
+
+#[test]
+fn 证据到期中途回收时缺口已着落不带不完整() {
+    let actions = expire_reclaim_exit(true);
+    assert_eq!(ended_incomplete(&actions), serde_json::Value::Null);
+    assert!(incomplete_logs(&actions).is_empty());
+}
