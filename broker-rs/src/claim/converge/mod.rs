@@ -254,6 +254,7 @@ impl Machine {
             ledger.finalize_suspect_gaps(run, &self.relations.bindings);
         }
         if !self.convergences.runs.contains_key(run) {
+            self.publish_unconfirmed_incomplete(run, actions);
             self.settle_unconfirmed_logs(run, actions);
             self.convergences.ledgers.remove(run);
             return;
@@ -282,6 +283,7 @@ impl Machine {
                 key: TimerKey::ConvergeRetry(run.into(), runtime.token.generation),
             });
         }
+        self.publish_unconfirmed_incomplete(run, actions);
         // 运行回收前把超出逐行上限的覆盖日志结算成一条汇总；账本随后删除或留待树回收。
         self.settle_unconfirmed_logs(run, actions);
         // 普通 run_released 紧接此钩子计算终态，停止前快照由 step 末尾再回收。
