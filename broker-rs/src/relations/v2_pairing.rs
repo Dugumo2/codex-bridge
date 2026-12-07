@@ -555,13 +555,15 @@ impl Machine {
             .get(thread)
             .is_some_and(|turns| turns.iter().any(|o| o.turn == turn));
         if already_observed {
-            if !self
-                .relations
-                .aux
-                .live_turn_starts
-                .contains_key(&(thread.into(), turn.into()))
-            {
-                self.convergence_evidence_lost(thread);
+            let key = (thread.to_owned(), turn.to_owned());
+            let accounted = self.relations.aux.live_turn_starts.contains_key(&key)
+                || self
+                    .relations
+                    .bindings
+                    .get(&key)
+                    .is_some_and(|b| b.status == BindingStatus::Bound);
+            if !accounted {
+                self.convergence_evidence_lost(thread, None);
             }
             return;
         }

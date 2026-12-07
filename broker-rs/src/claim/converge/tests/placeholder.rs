@@ -4,12 +4,26 @@ use std::collections::VecDeque;
 
 /// 按真实回包推进发现与结果读取；返回途中产生的全部动作，供零误报断言检查。
 pub(super) fn replies(m: &mut Machine, mock: &SubagentMock, actions: Vec<Action>) -> Vec<Action> {
+    let (all, bounded) = replies_within(m, mock, actions, 512);
+    assert!(bounded, "发现与结果读取回包链必须有界");
+    all
+}
+
+/// 至多处理 `limit` 个动作；子线程仍有运行中轮时发现会持续重发，用它只推进有限几轮。
+pub(super) fn replies_within(
+    m: &mut Machine,
+    mock: &SubagentMock,
+    actions: Vec<Action>,
+    limit: usize,
+) -> (Vec<Action>, bool) {
     let mut all = actions.clone();
     let mut queue: VecDeque<_> = actions.into();
     let mut count = 0;
     while let Some(action) = queue.pop_front() {
         count += 1;
-        assert!(count < 512, "发现与结果读取回包链必须有界");
+        if count >= limit {
+            return (all, false);
+        }
         let Action::Request(context) = action else {
             continue;
         };
@@ -62,7 +76,7 @@ pub(super) fn replies(m: &mut Machine, mock: &SubagentMock, actions: Vec<Action>
         all.extend(next.iter().cloned());
         queue.extend(next);
     }
-    all
+    (all, true)
 }
 
 #[test]

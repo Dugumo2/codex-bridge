@@ -2090,13 +2090,13 @@ impl Machine {
             return;
         }
         let now = self.clock.mono_ms;
-        let live_before: std::collections::BTreeSet<String> = self
+        let live_before: std::collections::BTreeMap<String, u64> = self
             .relations
             .aux
             .live_turn_starts
-            .keys()
-            .filter(|(live_thread, _)| live_thread == thread)
-            .map(|(_, turn)| turn.clone())
+            .iter()
+            .filter(|((live_thread, _), _)| live_thread == thread)
+            .map(|((_, turn), (_, seq))| (turn.clone(), *seq))
             .collect();
         let completed_before: std::collections::BTreeSet<String> = self
             .relations
@@ -2143,17 +2143,16 @@ impl Machine {
             }
         }
         let bound_before = bound_by_thread.get(thread).cloned().unwrap_or_default();
-        let mut evidence_lost = false;
-        let mut evidence_thread = thread.to_owned();
+        let mut lost: Vec<(String, u64)> = Vec::new();
         let aux = &mut self.relations.aux;
         if !aux.observed.contains_key(thread) {
             if aux.observed.len() >= MAX_OBSERVED_THREADS {
                 if let Some(oldest) = aux.observed_order.pop_front() {
-                    let oldest_live: Vec<String> = aux
+                    let oldest_live: Vec<(String, u64)> = aux
                         .live_turn_starts
-                        .keys()
-                        .filter(|(live_thread, _)| live_thread == &oldest)
-                        .map(|(_, turn)| turn.clone())
+                        .iter()
+                        .filter(|((live_thread, _), _)| live_thread == &oldest)
+                        .map(|((_, turn), (_, seq))| (turn.clone(), *seq))
                         .collect();
                     let oldest_completed: std::collections::BTreeSet<String> = aux
                         .observed
@@ -2171,13 +2170,13 @@ impl Machine {
                         .cloned()
                         .unwrap_or_default();
                     let oldest_bound = bound_by_thread.get(&oldest).cloned().unwrap_or_default();
-                    if oldest_live.iter().any(|turn| {
-                        !oldest_bound.contains(turn)
+                    for (turn, seq) in &oldest_live {
+                        if !oldest_bound.contains(turn)
                             && (!oldest_completed.contains(turn)
                                 || !oldest_registered.contains(turn))
-                    }) {
-                        evidence_lost = true;
-                        evidence_thread = oldest.clone();
+                        {
+                            lost.push((oldest.clone(), *seq));
+                        }
                     }
                     aux.observed.remove(&oldest);
                     aux.live_turn_starts
@@ -2203,13 +2202,13 @@ impl Machine {
                 });
                 while list.len() > MAX_OBSERVED_TURNS {
                     if let Some(old) = list.pop_front() {
-                        if live_before.contains(&old.turn) {
+                        if let Some(seq) = live_before.get(&old.turn) {
                             let completed = completed_before.contains(&old.turn);
                             if !completed
                                 || (!registered_before.contains(&old.turn)
                                     && !bound_before.contains(&old.turn))
                             {
-                                evidence_lost = true;
+                                lost.push((thread.to_owned(), *seq));
                             }
                         }
                         aux.live_turn_starts.remove(&(thread.into(), old.turn));
@@ -2218,8 +2217,8 @@ impl Machine {
                 (true, true)
             }
         };
-        if evidence_lost {
-            self.convergence_evidence_lost(&evidence_thread);
+        for (lost_thread, seq) in lost {
+            self.convergence_evidence_lost(&lost_thread, Some(seq));
         }
         self.send_input_gate_observe_turn(thread, turn, completed, actions);
         // 配对重试必须先于事件标志去重：发现回查已恢复有效观察，但 started/completed 可能均未变化。

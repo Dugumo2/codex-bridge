@@ -247,6 +247,22 @@ describe("show 静态树日志离线接口", () => {
     expect(text.match(/sendInput 归属未确认/g)).toHaveLength(1);
     expect(text).not.toContain("轮 父轮 观察到子代理活动，1 条摘要归属未确认");
   });
+  test("覆盖日志默认树日志保留原文，回收汇总条数不丢", async () => {
+    ledger(dir);
+    write(line({
+      eventId: "汇总", threadId: "thread-test", attribution: "unconfirmed", sourceRole: "run",
+      summary: "另有 5 条归属未确认的轮未单独记录",
+    }, "归属未确认") + line({
+      eventId: "逐行", threadId: "乙", turnId: "子轮", shortId: null, sourceRole: "subagent",
+      parentThreadId: "thread-test", attribution: "unconfirmed", summary: "汇总后出现、未计入",
+    }, "归属未确认"));
+    const t = context(dir, ["show", "abcd", "--log", "--tree"]);
+    expect(await show(t.ctx)).toBe(0);
+    const text = t.texts.join("");
+    expect(text).toContain("另有 5 条归属未确认的轮未单独记录");
+    expect(text).toContain("汇总后出现、未计入");
+    expect(text).not.toContain("观察到子代理活动");
+  });
   test("普通结果的启动失败提示只读取本运行的行", async () => {
     ledger(dir, [runResult({ status: "failed", turns: [], turnsTotal: 0 })]);
     write(line({ summary: "本运行启动失败" }, "启动失败")
