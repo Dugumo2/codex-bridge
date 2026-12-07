@@ -41,7 +41,10 @@ export function convergenceLines(run: ConvergenceSummary & Pick<Partial<RunResul
   const lines: string[] = [];
   // broker 只在本运行确有子代理派生／跟进时按需启用协调并写 subagentJoin；没有时普通运行输出保持原样。
   const join = run.subagentJoin;
-  if (!join) return lines;
+  if (!join) {
+    if (run.unconfirmedIncomplete) lines.push(`结果覆盖：首次汇总前已确定统计不完整（${incompleteReasons[run.unconfirmedIncomplete]}）`);
+    return lines;
+  }
   lines.push(`运行协调：${phases[join.phase]}${pending > 0 ? `；等待回答（${pending} 项）` : ""}；唤醒 ${join.wakeupsStarted}/${run.convergenceConfig?.maxWakeups ?? 5} 次，提交 ${join.wakeupAttempts} 次，重试 ${join.startRetriesUsed} 次`);
   if (join.phase === "waitingSubtree" && run.convergenceDiagnostic) {
     lines.push(`正在等待：${gates[run.convergenceDiagnostic.gate] ?? "收敛条件核实"}`);

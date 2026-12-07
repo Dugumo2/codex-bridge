@@ -28,3 +28,14 @@ test("运行级不完整原因随 JSON 透传，缺省不补", () => {
   expect(convergenceFields({ subagentJoin: join(false), unconfirmedIncomplete: "suspectGapsFull" })).toHaveProperty("unconfirmedIncomplete", "suspectGapsFull");
   expect(convergenceFields({ subagentJoin: join(false) })).not.toHaveProperty("unconfirmedIncomplete");
 });
+
+test("无 subagentJoin 时运行级不完整原因仍随 JSON 透传，缺省不补", () => {
+  expect(convergenceFields({ unconfirmedIncomplete: "coverageFull" })).toHaveProperty("unconfirmedIncomplete", "coverageFull");
+  expect(convergenceFields({})).not.toHaveProperty("unconfirmedIncomplete");
+});
+
+test("无 subagentJoin 时运行级不完整原因单独成行，普通运行不加行", () => {
+  expect(convergenceLines({ unconfirmedIncomplete: "coverageFull" }))
+    .toEqual(["结果覆盖：首次汇总前已确定统计不完整（覆盖表满，后续轮未计入）"]);
+  expect(convergenceLines({})).toEqual([]);
+});

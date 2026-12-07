@@ -213,6 +213,7 @@ pub enum DiagnosticField {
     ChildUpstreamErrors,
     StopOutcome,
     StopCheck,
+    UnconfirmedIncomplete,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

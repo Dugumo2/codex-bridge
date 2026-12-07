@@ -1113,6 +1113,7 @@ impl Machine {
                 "stopDiagnostics": record.stop_diagnostics,
                 "childUpstreamErrors": record.child_upstream_errors,
                 "childUpstreamError": child,
+                "unconfirmedIncomplete": record.unconfirmed_incomplete,
             })),
         );
         for &conn in recipients {
