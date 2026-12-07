@@ -1210,3 +1210,69 @@ fn 已有着落的轮不占疑似缺口名额() {
     m.convergence_evidence_lost(C, "已登记轮", None);
     assert!(suspects(&m).is_empty());
 }
+
+#[test]
+fn 疑似缺口随运行回收删除且不带进同线程的新运行() {
+    use super::causal_pairing::{finish, start_run};
+    const R2: &str = "第二运行";
+    const T2: &str = "第二父轮";
+    let (mut m, mut mock) = fixture();
+    let actions = apply(&mut m, mock.turn_started(C, "旧运行缺口轮"));
+    replies(&mut m, &mock, actions);
+    for i in 1..=crate::relations::MAX_OBSERVED_TURNS {
+        seed(&mut m, &mut mock, &format!("挤出{i}"));
+    }
+    assert!(!m.relations.aux.observed[C]
+        .iter()
+        .any(|o| o.turn == "旧运行缺口轮"));
+    let actions = complete(&mut m, &mut mock, C, "旧运行缺口轮", "completed");
+    replies(&mut m, &mock, actions);
+    m.convergence_sync_facts(R);
+    assert!(
+        suspects(&m).contains(&key("旧运行缺口轮")),
+        "前置：开轮证据被挤出又未绑定未登记，留下未着落的疑似缺口"
+    );
+    finish(&mut m, &mut mock);
+    assert!(
+        !m.convergences.ledgers.contains_key(R),
+        "运行回收删除账本和疑似缺口表"
+    );
+    assert!(m
+        .convergences
+        .ledgers
+        .values()
+        .all(|l| l.suspect_gaps.is_empty()));
+    start_run(&mut m, R2, T2, 2);
+    notify(
+        &mut m,
+        "rawResponseItem/completed",
+        json!({"threadId":P,"turnId":T2,"item":{
+        "type":"function_call","name":"followup_task","call_id":"新运行跟进",
+        "arguments":json!({"target":C,"message":"继续"}).to_string()}}),
+    );
+    let (a, b) = SubagentMock::v2_activity("interacted", P, T2, "新运行跟进", C);
+    apply(&mut m, a);
+    apply(&mut m, b);
+    let actions = apply(&mut m, mock.turn_started(C, "新运行轮"));
+    replies(&mut m, &mock, actions);
+    assert!(
+        m.relations
+            .bindings
+            .get(&key("新运行轮"))
+            .is_some_and(|b| b.run_id == R2 && b.status == BindingStatus::Bound),
+        "前置：C 的新轮归新运行"
+    );
+    let actions = complete(&mut m, &mut mock, C, "新运行轮", "completed");
+    replies(&mut m, &mock, actions);
+    m.convergence_sync_facts(R2);
+    let ledger = &m.convergences.ledgers[R2];
+    assert!(
+        ledger.suspect_gaps.is_empty(),
+        "新运行不继承旧运行的疑似缺口"
+    );
+    assert!(
+        !ledger
+            .unconfirmed_snapshot(R2, &m.relations.bindings)
+            .incomplete
+    );
+}
