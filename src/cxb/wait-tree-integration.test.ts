@@ -43,7 +43,10 @@ test("alreadyDone：父成功子失败、JSON仅一对象、默认无实时树�
     outputCoverage: { total: 1, available: 1, truncated: 0, unavailable: 0, omitted: 0 } } });
   expect(json.tree.nodes[0].result).toMatchObject({ status: "failed", output: "子结果", turnId: "child-turn" });
   expect(output.stderr).toBe("");
-  expect(c.fake.calls.map((call) => call.method)).toEqual(["broker/threads/list", "broker/threads/watch", "broker/threads/watch", "broker/threads/watch", "thread/turns/list", "thread/items/list"]);
+  // 子正文补读与最终现取并行，二者之间的先后不固定；补读内部仍先列轮再读条目。
+  const methods = c.fake.calls.map((call) => call.method);
+  expect([...methods].sort()).toEqual(["broker/threads/list", "broker/threads/watch", "broker/threads/watch", "broker/threads/watch", "thread/turns/list", "thread/items/list"].sort());
+  expect(methods.indexOf("thread/turns/list")).toBeLessThan(methods.indexOf("thread/items/list"));
   c.checkClean();
 });
 

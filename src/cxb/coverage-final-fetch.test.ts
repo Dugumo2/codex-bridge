@@ -10,7 +10,7 @@ import { createReviewHandler } from "./review";
 import { bounded } from "./wait-run";
 import { fetchCoverage, finalCoverage } from "./final-coverage";
 import { upstreamError } from "./test-fixtures/upstream-errors";
-import { coverageVerdict } from "./coverage";
+import { coverageLine, coverageVerdict } from "./coverage";
 import { cleanupContexts, context, failure, gate, item, thread } from "./test-fixtures/command-support";
 import { context as localContext, ledger, summary } from "./test-fixtures/cli-unit";
 import { removeTemp } from "./test-fixtures/main-test-support";
@@ -19,7 +19,7 @@ import { fakeServerRequests } from "./test-fixtures/run-harness";
 import type { RunResult } from "./contracts";
 import type { SubagentJoin } from "./subagent-join-contracts";
 
-const BATCH = "结果覆盖：批次 1，共 1 项，可用 1，截断 0，不可用 0，省略 0，归属未确认 0（列出 0）";
+const BATCH = "结果覆盖：批次 1，共 1 项，可用 1，截断 0，不可用 0，省略 0";
 const BATCH_BIT = "结果覆盖：批次 1，共 1 项，可用 1，截断 0，不可用 0，省略 0，归属未确认 至少 0（列出 0）；统计不完整";
 const BATCH_FULL = `${BATCH_BIT}（覆盖表满，后续轮未计入）`;
 const UNKNOWN = `${BATCH}；统计未能确认`;
@@ -388,8 +388,9 @@ const fakeRpc = (reply: (p: any) => unknown, delayMs = 0) => ({ request: async (
 } }) as any;
 const viewOf = (run: RunResult | null, top: object = {}) => ({ thread: thread(), pending: [], ...top, run, subagentJoin: run?.subagentJoin });
 const at = (timeoutMs: number | null) => ({ threadId: "thread-test", runId: "run-test", workspaceDir: dir, timeoutMs });
-const badBatch = { ...join0, resultCoverage: { epoch: 1, total: 1 } as any };
-const badCounts = { ...join0, resultCoverage: { epoch: 1, unconfirmedIncomplete: false } as any };
+/** 旧版批次：只有计数，没有归属未确认三项。 */
+const legacyBatch = { ...join0, resultCoverage: { epoch: 1, total: 1, available: 1, truncated: 0, unavailable: 0, omitted: 0 } as any };
+const badBit = { ...join0, resultCoverage: { ...join0.resultCoverage!, unconfirmedIncomplete: "yes" } as any };
 const corrupt = (d: string) => { mkdirSync(join(d, "runs"), { recursive: true }); writeFileSync(join(d, "runs", "run-test.json"), "{"); };
 const REASON = { reason: "coverageFull" as const, incomplete: true };
 
@@ -422,8 +423,7 @@ const watchInputs: Array<[string, () => unknown]> = [
   ["原因为布尔 false", () => viewOf(final({ unconfirmedIncomplete: false as any }))],
   ["原因为数字", () => viewOf(final({ unconfirmedIncomplete: 1 as any }))],
   ["未知原因字符串", () => viewOf(final({ unconfirmedIncomplete: "bogus" as any }))],
-  ["批次字段缺失", () => viewOf(final({ subagentJoin: badBatch }))],
-  ["批次计数缺失", () => viewOf(final({ subagentJoin: badCounts }))],
+  ["批次不完整位类型错", () => viewOf(final({ subagentJoin: badBit }))],
   ["顶层结论类型错", () => viewOf(final(), { coverageIncomplete: false })],
 ];
 type Want = { reason: "coverageFull" | undefined; incomplete: boolean } | null;
@@ -433,8 +433,8 @@ const recordInputs: Array<[string, ((d: string) => void) | null, Want]> = [
   ["原因为布尔 false", (d) => ledger(d, [final({ unconfirmedIncomplete: false as any })]), null],
   ["原因为数字", (d) => ledger(d, [final({ unconfirmedIncomplete: 1 as any })]), null],
   ["未知原因字符串", (d) => ledger(d, [final({ unconfirmedIncomplete: "bogus" as any })]), null],
-  ["批次字段缺失", (d) => ledger(d, [final({ subagentJoin: badBatch })]), null],
-  ["批次计数缺失", (d) => ledger(d, [final({ subagentJoin: badCounts })]), null],
+  ["批次不完整位类型错", (d) => ledger(d, [final({ subagentJoin: badBit })]), null],
+  ["旧版完整记录", (d) => ledger(d, [final({ subagentJoin: legacyBatch })]), { reason: undefined, incomplete: false }],
   ["属别的线程", (d) => ledger(d, [final({ threadId: "thread-other", unconfirmedIncomplete: "coverageFull" })]), null],
   ["合法首因", (d) => ledger(d, [truthRun(final(), "reason")]), REASON],
   ["合法完整", (d) => ledger(d, [final()]), { reason: undefined, incomplete: false }],
@@ -596,4 +596,35 @@ for (const exit of [waitExit("pending", false), runExit("detach"), runExit("pend
   expect(out.code).toBe(exit.code);
   expect(out.json).toHaveLength(1);
   expect(out.json[0]).not.toHaveProperty("upstreamError");
+});
+
+// ===== 旧版记录不误报未知、完整批次文案与旧版逐字相同 =====
+const MAIN_BATCH = "结果覆盖：批次 1，共 1 项，可用 1，截断 0，不可用 0，省略 0";
+
+test("现取：在线回包为旧版完整批次（无归属未确认三项）时按完整采纳", async () => {
+  expect(await fetchCoverage(fakeRpc(() => viewOf(final({ subagentJoin: legacyBatch }))), at(300))).toEqual({ reason: undefined, incomplete: false });
+});
+
+for (const json of [false, true]) test(`wait 正常结束（${json ? "JSON" : "文本"}）：broker 已回收、磁盘为旧版完整记录时不报未知`, async () => {
+  const b = brokerState(null);
+  b.fail = () => { throw failure("connectionClosed"); };
+  b.disk = (d) => ledger(d, [final({ subagentJoin: legacyBatch })]);
+  const out = await waitExit("end", false).run(json, b, { name: "legacy", form: null, terminal: () => final({ subagentJoin: legacyBatch }) });
+  expect(out.code).toBe(0);
+  expect(marks(out, "统计不完整")).toEqual([]);
+  expect(marks(out, "统计未能确认")).toEqual([]);
+  if (!json) return;
+  const last = out.json.at(-1);
+  for (const key of ["unconfirmedIncomplete", "coverageIncomplete", "coverageUnknown"]) expect(last).not.toHaveProperty(key);
+  // 旧版批次本来就没有不完整位：只要求不被改成 true。
+  expect(last.subagentJoin?.resultCoverage?.unconfirmedIncomplete).not.toBe(true);
+});
+
+test("覆盖行：完整批次与旧版逐字相同；有归属未确认或不完整时才带这一段", () => {
+  const batch = (patch: object) => ({ ...join0, resultCoverage: { ...join0.resultCoverage!, ...patch } });
+  expect(coverageLine({ subagentJoin: join0 })).toBe(MAIN_BATCH);
+  expect(coverageLine({ subagentJoin: legacyBatch })).toBe(MAIN_BATCH);
+  expect(coverageLine({ subagentJoin: batch({ unconfirmed: 2, unconfirmedListed: 1 }) })).toBe(`${MAIN_BATCH}，归属未确认 2（列出 1）`);
+  expect(coverageLine({ subagentJoin: batch({ unconfirmedIncomplete: true }) })).toBe(`${MAIN_BATCH}，归属未确认 至少 0（列出 0）；统计不完整`);
+  expect(coverageLine({ subagentJoin: join0, coverageUnknown: true })).toBe(`${MAIN_BATCH}；统计未能确认`);
 });

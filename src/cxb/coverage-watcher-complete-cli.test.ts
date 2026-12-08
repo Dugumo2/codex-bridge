@@ -15,7 +15,7 @@ import { fakeServerRequests } from "./test-fixtures/run-harness";
 import type { SubagentJoin } from "./subagent-join-contracts";
 
 const FULL = "结果覆盖：首次汇总前已确定统计不完整（覆盖表满，后续轮未计入）";
-const BATCH = "结果覆盖：批次 1，共 1 项，可用 1，截断 0，不可用 0，省略 0，归属未确认 0（列出 0）";
+const BATCH = "结果覆盖：批次 1，共 1 项，可用 1，截断 0，不可用 0，省略 0";
 const BATCH_BIT = "结果覆盖：批次 1，共 1 项，可用 1，截断 0，不可用 0，省略 0，归属未确认 至少 0（列出 0）；统计不完整";
 const BATCH_FULL = `${BATCH_BIT}（覆盖表满，后续轮未计入）`;
 const join0: SubagentJoin = { phase: "running", wakeupsStarted: 1, wakeupAttempts: 1, startRetriesUsed: 0,

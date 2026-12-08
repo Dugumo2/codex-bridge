@@ -200,6 +200,10 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
       if (code === EXIT.CODEX_FAILED) upstream.failure(chosen);
       tree.dispose(); convergence.dispose(); upstream.dispose();
     } else convergence.freeze();
+    // 树正文补读与最终现取同时开始、共用剩余期限，现取慢时不挤掉补读预算。
+    const readNodes = tree && !isUnconfirmedRun(chosen) ? tree.current(chosen, "terminal")?.nodes : undefined;
+    const treeReads = readNodes ? readThreadResults(rpc, readNodes, { deadline, signal }) : undefined;
+    treeReads?.catch(() => undefined);
     const run = await finalCoverage(rpc, target(runId), chosen);
     if (isUnconfirmedRun(run)) {
       if (code === EXIT.CODEX_FAILED) upstream.failure(run);
@@ -218,7 +222,7 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
     ctx.out.result(resultTurn(run)?.output ?? "");
     let finalTree = tree?.current(run, "terminal");
     if (finalTree) {
-      const results = await readThreadResults(rpc, finalTree.nodes, { deadline, signal });
+      const results = await (treeReads ?? readThreadResults(rpc, finalTree.nodes, { deadline, signal }));
       // 只读结果补充失败不改变父结果。取消仍由命令会话负责资源收束。
       finalTree = { ...finalTree, nodes: finalTree.nodes.map((node) => ({ ...node, result: results.get(node.threadId) ?? node.result })) };
       finalTree.outputCoverage = { total: 0, available: 0, truncated: 0, unavailable: 0, omitted: 0 };
