@@ -1,7 +1,7 @@
 import type { BrokerRpc, RunResult } from "./contracts";
 import type { ConvergenceSummary, JoinPhase, TerminalReason, UnconfirmedIncompleteReason } from "./subagent-join-contracts";
 import { convergenceFields } from "./run-result";
-import { coverageLine, createIncompleteMemo, incompleteLines } from "./coverage";
+import { coverageLine, coverageVerdict, createIncompleteMemo, evictExcept, incompleteLines } from "./coverage";
 
 const phases: Record<JoinPhase, string> = { running: "运行中", waitingSubtree: "等待子代理", preparingReconcile: "准备汇总",
   reconciling: "汇总中", finalCheck: "最终核实", released: "已释放", stopping: "异常收尾", abnormal: "异常收尾" };
@@ -59,27 +59,33 @@ export function convergenceLines(run: ConvergenceSummary & Pick<Partial<RunResul
 export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | undefined, notice: (line: string) => void) {
   type Fields = ConvergenceSummary & Pick<Partial<RunResult>, "convergenceConfig" | "executionConfig">;
   const views = new Map<string, { revision: number; fields: Fields }>();
-  // 运行级不完整也可能只由 broker/run/updated 送达；只并入 fields()，不另起实时提示。
-  const incomplete = createIncompleteMemo(16);
+  // 不完整可能来自快照、阶段通知或只由 broker/run/updated 送达；目标运行一经得知即粘住，实时与终态都经同一合成。
+  const incomplete = createIncompleteMemo(16, runId);
   let printed = "";
   let active = true;
+  const current = () => {
+    const id = runId();
+    const view = id ? views.get(id) : undefined;
+    return { view, fields: incomplete.apply(view?.fields ?? {}, id) };
+  };
   const display = () => {
-    const view = views.get(runId() ?? "");
-    if (!view) return;
-    const text = convergenceLines(view.fields).join("\n");
+    const { view, fields } = current();
+    if (!view && !coverageVerdict(fields).incomplete) return;
+    const text = convergenceLines(fields).join("\n");
     if (text && text !== printed) { printed = text; for (const line of text.split("\n")) notice(line); }
   };
   const accept = (view: { runId?: string; revision?: number } & Fields) => {
     if (!active || !view.runId) return;
-    incomplete.note(view.runId, view.unconfirmedIncomplete);
-    if (!Number.isSafeInteger(view.revision)) return;
+    incomplete.note(view.runId, view);
+    // revision 只排定动态摘要的先后：无 revision 的快照只在该运行还没有视图时作底，带 revision 的更新总能覆盖它。
+    const revision = Number.isSafeInteger(view.revision) ? view.revision! : -1;
     const previous = views.get(view.runId);
-    if (!previous || view.revision! > previous.revision) {
+    if (!previous || revision > previous.revision) {
       // childChanged 可不带协调摘要；缺省字段不能抹掉已知的同运行事实。
-      views.set(view.runId, { revision: view.revision!, fields: { ...previous?.fields, ...convergenceFields(view),
+      views.set(view.runId, { revision, fields: { ...previous?.fields, ...convergenceFields(view),
         convergenceConfig: previous?.fields.convergenceConfig ?? view.convergenceConfig,
         executionConfig: previous?.fields.executionConfig ?? view.executionConfig } });
-      if (views.size > 16) views.delete(views.keys().next().value!);
+      evictExcept(views, 16, runId());
     } else {
       // 配置在同一运行内不可变；迟到／同 revision 快照可补齐配置，但不能倒退动态摘要。
       previous.fields.convergenceConfig ??= view.convergenceConfig;
@@ -92,9 +98,9 @@ export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | 
   }));
   offs.push(rpc.on("broker/run/updated", (raw) => {
     const view = raw as { runId?: string; unconfirmedIncomplete?: UnconfirmedIncompleteReason | null } | null;
-    incomplete.note(view?.runId, view?.unconfirmedIncomplete);
+    if (active && incomplete.note(view?.runId, view)) display();
   }));
-  const fields = () => convergenceFields(incomplete.apply(views.get(runId() ?? "")?.fields ?? {}, runId()));
+  const fields = () => convergenceFields(current().fields);
   const watchedRpc: BrokerRpc = { ...rpc, async request<T>(method: string, params?: unknown, options?: Parameters<BrokerRpc["request"]>[2]): Promise<T> {
     const result = await rpc.request<T>(method, params, options);
     if (method === "broker/threads/watch" && result && typeof result === "object") {

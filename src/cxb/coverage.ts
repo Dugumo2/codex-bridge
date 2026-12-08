@@ -43,18 +43,39 @@ export function coverageJson(run: Source) {
   };
 }
 
-/** 只由 broker/run/updated 送达的运行级原因：按运行记首个、不撤回，并入时记录里已有的原因优先。 */
-export function createIncompleteMemo(limit = Number.POSITIVE_INFINITY) {
-  const memo = new Map<string, UnconfirmedIncompleteReason>();
+type Seen = { unconfirmedIncomplete?: UnconfirmedIncompleteReason | null; subagentJoin?: { resultCoverage?: { unconfirmedIncomplete?: boolean } | null } | null };
+
+/** 有上限的表只淘汰最早的非保留项：目标运行不会被别的运行挤掉。 */
+export function evictExcept<V>(map: Map<string, V>, limit: number, keep: string | null | undefined) {
+  for (const key of map.keys()) {
+    if (map.size <= limit) return;
+    if (key !== keep) map.delete(key);
+  }
+}
+
+/** 运行一旦从任一来源得知不完整即粘住：原因只认首个，批次位只升不降，不受 revision 门控；超出上限不淘汰 keep() 指向的运行。 */
+export function createIncompleteMemo(limit = Number.POSITIVE_INFINITY, keep: () => string | null | undefined = () => undefined) {
+  const memo = new Map<string, { reason?: UnconfirmedIncompleteReason; batch?: true }>();
   return {
-    note(runId: string | undefined, reason: UnconfirmedIncompleteReason | null | undefined) {
-      if (!runId || !reason || memo.has(runId)) return;
-      memo.set(runId, reason);
-      if (memo.size > limit) memo.delete(memo.keys().next().value!);
+    /** 返回本次是否新得知不完整。 */
+    note(runId: string | null | undefined, seen: Seen | null | undefined): boolean {
+      if (!runId || !seen) return false;
+      const mark = memo.get(runId);
+      const reason = mark?.reason ?? seen.unconfirmedIncomplete ?? undefined;
+      const batch = mark?.batch || seen.subagentJoin?.resultCoverage?.unconfirmedIncomplete === true;
+      if (reason === mark?.reason && batch === (mark?.batch ?? false)) return false;
+      memo.set(runId, { ...(reason ? { reason } : {}), ...(batch ? { batch: true as const } : {}) });
+      evictExcept(memo, limit, keep());
+      return true;
     },
-    apply<T extends { unconfirmedIncomplete?: UnconfirmedIncompleteReason | null }>(run: T, runId: string | null | undefined): T {
-      const reason = runId ? memo.get(runId) : undefined;
-      return reason && !run.unconfirmedIncomplete ? { ...run, unconfirmedIncomplete: reason } : run;
+    apply<T extends Seen>(run: T, runId: string | null | undefined): T {
+      const mark = runId ? memo.get(runId) : undefined;
+      if (!mark) return run;
+      const coverage = run.subagentJoin?.resultCoverage;
+      return { ...run,
+        ...(mark.reason && !run.unconfirmedIncomplete ? { unconfirmedIncomplete: mark.reason } : {}),
+        ...(mark.batch && coverage && !coverage.unconfirmedIncomplete
+          ? { subagentJoin: { ...run.subagentJoin, resultCoverage: { ...coverage, unconfirmedIncomplete: true } } } : {}) };
     },
     clear() { memo.clear(); },
   };

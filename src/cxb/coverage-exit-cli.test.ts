@@ -26,7 +26,13 @@ const join0: SubagentJoin = { phase: "running", wakeupsStarted: 1, wakeupAttempt
   workEpoch: 1, deliveredEpoch: 1, reconciledEpoch: 1, deadlineAt: 0,
   resultCoverage: { epoch: 1, total: 1, available: 1, truncated: 0, unavailable: 0, omitted: 0, unconfirmed: 0, unconfirmedListed: 0, unconfirmedIncomplete: false } };
 const released: SubagentJoin = { ...join0, phase: "released" };
-const coverage = (notices: string[]) => notices.filter((line) => line.includes("结果覆盖："));
+/** 去重后的覆盖行；首次显示不完整之后不得再出现不带「统计不完整」的覆盖行（实时摘要与终态可重复同一行）。 */
+const coverage = (notices: string[]) => {
+  const lines = notices.filter((line) => line.includes("结果覆盖："));
+  const first = lines.findIndex((line) => line.includes("统计不完整"));
+  if (first >= 0) expect(lines.slice(first).filter((line) => !line.includes("统计不完整"))).toEqual([]);
+  return [...new Set(lines)];
+};
 /** 已结束、有旧批次（批次位为假）的运行；known 时运行级原因已写入记录。 */
 const joined = (known: boolean, patch: Partial<RunResult> = {}) => runResult({ finalTurnId: "turn-test", subagentJoin: released,
   ...(known ? { unconfirmedIncomplete: "coverageFull" as const } : {}), ...patch });
@@ -79,10 +85,10 @@ test("统一出口：运行级原因与批次位取或，首个原因优先，�
   expect(plain.resultCoverage!.unconfirmedIncomplete).toBe(false);
   expect(coverageJson({})).toEqual({});
   const memo = createIncompleteMemo(1);
-  memo.note("a", "coverageFull"); memo.note("a", "unresolvedGaps");
+  memo.note("a", { unconfirmedIncomplete: "coverageFull" }); memo.note("a", { unconfirmedIncomplete: "unresolvedGaps" });
   expect(memo.apply({}, "a")).toEqual({ unconfirmedIncomplete: "coverageFull" });
   expect(memo.apply({ unconfirmedIncomplete: "suspectGapsFull" as const }, "a")).toEqual({ unconfirmedIncomplete: "suspectGapsFull" });
-  memo.note("b", "unresolvedGaps");
+  memo.note("b", { unconfirmedIncomplete: "unresolvedGaps" });
   expect(memo.apply({}, "a")).toEqual({});
 });
 
@@ -97,7 +103,7 @@ test("来源合成：诊断缓存与收敛观察器都把仅由运行更新送�
   fake.emit("broker/run/updated", incomplete);
   fake.emit("broker/run/updated", { ...incomplete, unconfirmedIncomplete: "unresolvedGaps" });
   expectJson(observer.fields(), true);
-  expect(notices).toHaveLength(live);
+  expect(notices.slice(live).filter((line) => line.includes("结果覆盖："))).toEqual([BATCH_FULL]);
   observer.dispose();
 });
 
