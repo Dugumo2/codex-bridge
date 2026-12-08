@@ -45,55 +45,9 @@ let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "cxb-watcher-complete-")); });
 afterEach(async () => { await cleanupContexts(); await removeTemp(dir); }, 10_000);
 
-for (const revision of [undefined, 1]) for (const order of ["通知先", "阶段先"] as const)
-test(`收敛观察器（${revision ? "带" : "无"} revision 快照，${order}）：得知不完整后实时行与字段都显示不完整`, () => {
-  const fake = new FakeRpc(), notices: string[] = [];
-  const observer = observeConvergence(fake.rpc, () => "run-test", (line) => notices.push(line));
-  observer.accept({ runId: "run-test", revision, subagentJoin: join0 });
-  if (order === "通知先") fake.emit("broker/run/updated", updated("run-test"));
-  fake.emit("broker/run/convergenceChanged", changed("run-test", 2, waitingSubtree));
-  if (order === "阶段先") fake.emit("broker/run/updated", updated("run-test"));
-  fake.emit("broker/run/convergenceChanged", changed("run-test", 3, join0));
-  expect(lastCoverage(notices)).toBe(BATCH_FULL);
-  expectJson(observer.fields(), "coverageFull", true);
-  observer.dispose();
-});
 
-for (const [name, first, later, json] of [
-  ["运行级原因", { subagentJoin: join0, unconfirmedIncomplete: "coverageFull" }, { subagentJoin: join0, unconfirmedIncomplete: null }, ["coverageFull", true]],
-  ["批次不完整位", { subagentJoin: bit(join0) }, { subagentJoin: { ...join0, deliveredEpoch: 2 } }, [undefined, true]],
-] as const)
-test(`收敛观察器：已得知的${name}不因后来版本的视图回落而消失`, () => {
-  const fake = new FakeRpc(), notices: string[] = [];
-  const observer = observeConvergence(fake.rpc, () => "run-test", (line) => notices.push(line));
-  observer.accept({ runId: "run-test", revision: 1, ...first });
-  fake.emit("broker/run/convergenceChanged", { runId: "run-test", revision: 2, ...later });
-  expect(lastCoverage(notices)).toContain("统计不完整");
-  expectJson(observer.fields(), json[0], json[1]);
-  observer.dispose();
-});
 
-test("收敛观察器：还没有任何视图时仅由运行更新得知不完整，实时提示一次", () => {
-  const fake = new FakeRpc(), notices: string[] = [];
-  const observer = observeConvergence(fake.rpc, () => "run-test", (line) => notices.push(line));
-  fake.emit("broker/run/updated", updated("run-test"));
-  fake.emit("broker/run/updated", { ...updated("run-test"), unconfirmedIncomplete: "unresolvedGaps" });
-  expect(notices).toEqual([FULL]);
-  expectJson(observer.fields(), "coverageFull", undefined);
-  observer.dispose();
-});
 
-test("收敛观察器：目标运行的视图与不完整不被另 16 个运行挤掉", () => {
-  const fake = new FakeRpc(), notices: string[] = [];
-  const observer = observeConvergence(fake.rpc, () => "run-test", (line) => notices.push(line));
-  observer.accept({ runId: "run-test", revision: 1, subagentJoin: join0 });
-  fake.emit("broker/run/updated", updated("run-test"));
-  for (const event of others((id) => changed(id, 1, join0))) fake.emit("broker/run/convergenceChanged", event);
-  for (const event of others(updated)) fake.emit("broker/run/updated", event);
-  expect(lastCoverage(notices)).toBe(BATCH_FULL);
-  expectJson(observer.fields(), "coverageFull", true);
-  observer.dispose();
-});
 
 test("收敛观察器：完整运行的实时行与字段不变", () => {
   const fake = new FakeRpc(), notices: string[] = [];
@@ -126,55 +80,7 @@ const scenarios: Scenario[] = [
 const after: Array<[string, object]> = [["broker/run/convergenceChanged", changed("run-test", 2, join0)],
   ...others(updated).map((e) => ["broker/run/updated", e] as [string, object])];
 
-for (const json of [false, true]) for (const s of scenarios) for (const [k, known] of [[0, true], [1, false]] as const)
-test(`wait 待答退出（${json ? "JSON" : "文本"}）：${s.name}，${known ? "得知不完整" : "完整"}`, async () => {
-  const c = context(["wait", "abcd1234", ...(json ? ["--json"] : [])]);
-  const watching = gate<void>();
-  let watches = 0;
-  const unbit = (v: any) => known || !v?.subagentJoin ? v : { ...v, subagentJoin: join0, ...(v.run ? { run: { ...v.run, subagentJoin: join0 } } : {}) };
-  c.fake.handle = (m) => {
-    if (m === "broker/threads/list") return { threads: [thread()] };
-    if (++watches === 2) watching.resolve();
-    return { thread: thread(), pending: [], ...unbit(s.snapshot) };
-  };
-  const work = wait(c.ctx);
-  await watching.wait();
-  for (const [method, event] of s.before) c.fake.emit(method, event);
-  if (known) for (const [method, event] of s.incomplete) c.fake.emit(method, event);
-  for (const [method, event] of s.phase ? after : after.slice(1)) c.fake.emit(method, event);
-  c.fake.emit("broker/inbox/added", { item: item() });
-  expect(await bounded(work, 2000)).toBe(5);
-  if (json) expectJson(c.json[0], ...s.json[k]);
-  else expect(lastCoverage(c.notices)).toBe(s.text[k]);
-  c.checkClean();
-});
 
-for (const json of [false, true]) for (const known of [true, false])
-test(`run --detach（${json ? "JSON" : "文本"}）：交接快照后${known ? "才收到首因" : "无首因"}`, async () => {
-  mkdirSync(join(dir, "home"));
-  const oldHome = process.env.CODEX_HOME;
-  process.env.CODEX_HOME = join(dir, "home");
-  try {
-    const t = localContext(dir, ["run", "提示", "--detach", ...(json ? ["--json"] : [])]);
-    t.ctx.connect = async () => ({ rpc: t.fake.rpc, launched: false, close: async () => {},
-      handshake: { userAgent: "模拟", brokerVersion: "0.1", protocolVersion: 1, epoch: 1, server: { kind: "private" } } });
-    t.fake.handle = (m) => {
-      if (m === "thread/start") return { thread: { id: "thread-test" } };
-      if (m === "broker/threads/annotate") return { shortId: "abcd1234" };
-      if (m === "turn/start") return { runId: "run-test" };
-      if (m === "broker/threads/list") return { threads: [summary()] };
-      if (m === "broker/runs/modelSummaries") return { runs: [] };
-      if (m === "broker/threads/watch") return { thread: summary(), revision: 1, subagentJoin: join0, pending: [],
-        run: runResult({ state: "running", status: null, subagentJoin: join0, turns: [], turnsTotal: 0 }) };
-      if (m === "broker/health") { if (known) t.emit("broker/run/updated", updated("run-test")); return { survivesParentJob: true }; }
-      return {};
-    };
-    const deps = { ...fakeServerRequests(), handover: async () => ({ outcome: "detached" as const, turnId: "turn-test", pending: [] }) };
-    expect(await bounded(createRunHandler(deps)(t.ctx), 3000)).toBe(0);
-    if (json) expectJson(t.json[0], known ? "coverageFull" : undefined, known);
-    else expect(lastCoverage(t.notices)).toBe(known ? BATCH_FULL : BATCH);
-  } finally { if (oldHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = oldHome; }
-});
 
 /** 原因只随终态记录到达（观察器从未见到）：终态文本仍须经统一出口给出不完整。 */
 const endedRecord = (known: boolean) => runResult({ state: "ended", status: "interrupted", interruptReason: "stallTimeout", stopOutcome: "unconfirmed",

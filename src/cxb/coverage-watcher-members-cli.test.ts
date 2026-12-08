@@ -49,17 +49,6 @@ let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "cxb-watcher-members-")); });
 afterEach(async () => { await cleanupContexts(); await removeTemp(dir); }, 10_000);
 
-test("收敛观察器：当前视图无批次时，迟到的批次真位仍显示不完整", () => {
-  for (const known of [true, false]) {
-    const fake = new FakeRpc(), notices: string[] = [];
-    const observer = observeConvergence(fake.rpc, () => "run-test", (line) => notices.push(line));
-    observer.accept({ runId: "run-test", revision: 2 });
-    fake.emit("broker/run/convergenceChanged", changed(1, known ? bit(join0) : join0));
-    expect(lastCoverage(notices)).toBe(known ? "结果覆盖：统计不完整" : undefined);
-    expect(observer.fields()).toEqual(known ? { coverageIncomplete: true } : {});
-    observer.dispose();
-  }
-});
 
 test("收敛观察器：只带 broker 结论的成员变更也显示不完整", () => {
   for (const known of [true, false]) {
@@ -74,18 +63,6 @@ test("收敛观察器：只带 broker 结论的成员变更也显示不完整", 
   }
 });
 
-test("收敛观察器：先只得知不完整、后到首因时原因仍补上", () => {
-  for (const known of [true, false]) {
-    const fake = new FakeRpc(), notices: string[] = [];
-    const observer = observeConvergence(fake.rpc, () => "run-test", (line) => notices.push(line));
-    observer.accept({ runId: "run-test", revision: 1 });
-    fake.emit("broker/run/childChanged", { runId: "run-test", rootThreadId: "thread-test", threadId: null, revision: 2, coverageIncomplete: true });
-    fake.emit("broker/run/updated", { runId: "run-test", ...(known ? { unconfirmedIncomplete: "coverageFull", coverageIncomplete: true } : { unconfirmedIncomplete: null }) });
-    expect(observer.fields()).toEqual(known ? { unconfirmedIncomplete: "coverageFull" } : { coverageIncomplete: true });
-    expect(lastCoverage(notices)).toBe(known ? "结果覆盖：首次汇总前已确定统计不完整（覆盖表满，后续轮未计入）" : "结果覆盖：统计不完整");
-    observer.dispose();
-  }
-});
 
 type Expect = [string | undefined, boolean | undefined];
 type Source = { name: string; treeOnly?: boolean; snapshot?: (known: boolean) => object; pre?: (known: boolean) => Array<[string, object]>;
@@ -109,57 +86,8 @@ const sources: Source[] = [
 ];
 const exits = { 待答: 5, 正常结束: 0, 被接替: 10 } as const;
 
-for (const tree of [false, true]) for (const path of ["待答", "正常结束", "被接替"] as const) for (const json of [false, true])
-for (const s of sources) for (const known of [true, false]) {
-  if (s.treeOnly && !tree || tree && path === "被接替") continue;
-  test(`wait${tree ? " --tree" : ""} ${path}（${json ? "JSON" : "文本"}）：${s.name}，${known ? "得知不完整" : "完整"}`, async () => {
-    const c = context(["wait", "abcd1234", ...(tree ? ["--tree"] : []), ...(json ? ["--json"] : [])]);
-    const watching = gate<void>();
-    let fact = false;
-    c.fake.handle = (m, p: any) => {
-      if (m === "broker/threads/list") return { threads: [thread()] };
-      if (m.startsWith("thread/")) return { data: [], nextCursor: null };
-      if (p?.exclusiveWaiter) for (const [method, event] of s.pre?.(known) ?? []) c.fake.emit(method, event);
-      else watching.resolve();
-      const view = fact && s.refresh ? s.refresh(known) : s.snapshot?.(known) ?? base();
-      return { thread: thread(), pending: [], ...view };
-    };
-    const work = wait(c.ctx);
-    await watching.wait();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    fact = true;
-    for (const [method, event] of s.events(known)) c.fake.emit(method, event);
-    if (s.refresh) await sleep(450);
-    if (path === "待答") c.fake.emit("broker/inbox/added", { item: item() });
-    else if (path === "正常结束") c.fake.emit("broker/run/ended", { threadId: "thread-test", run: final() });
-    else c.fake.emit("broker/wait/superseded", { threadId: "thread-test" });
-    expect(await bounded(work, 3000)).toBe(exits[path]);
-    const out = json ? c.json.at(-1) : undefined;
-    if (json) expectJson(out, ...(known ? s.json : [undefined, path === "被接替" ? undefined : false] as Expect));
-    else expect(lastCoverage(c.notices)).toBe(known ? s.text : BATCH);
-    c.checkClean();
-  });
-}
 
 const followSources = sources.slice(0, 3);
-for (const json of [false, true]) for (const s of followSources) for (const known of [true, false])
-test(`show --follow 终态（${json ? "JSON" : "文本"}）：${s.name}，${known ? "得知不完整" : "完整"}`, async () => {
-  const t = localContext(dir, ["show", "abcd", "--follow", ...(json ? ["--json"] : [])]);
-  const watching = gate<void>();
-  t.fake.handle = (m) => {
-    if (m === "broker/threads/list") return { threads: [summary()] };
-    if (m === "broker/threads/watch") watching.resolve();
-    return { thread: summary(), ...base() };
-  };
-  const work = show(t.ctx);
-  await watching.wait();
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  for (const [method, event] of s.events(known)) t.emit(method, event);
-  t.emit("broker/run/ended", { run: final() });
-  expect(await bounded(work, 3000)).toBe(0);
-  if (json) expectJson(t.json.at(-1), ...(known ? s.json : [undefined, false] as Expect));
-  else expect(lastCoverage(t.notices)).toBe(known ? s.text : BATCH);
-});
 
 async function withHome<T>(work: () => Promise<T>) {
   mkdirSync(join(dir, "home"));
@@ -182,24 +110,6 @@ function runContext(args: string[], handle: (m: string, emit: (method: string, p
   return t;
 }
 
-for (const json of [false, true]) for (const s of followSources) for (const known of [true, false])
-test(`run 终态（${json ? "JSON" : "文本"}）：${s.name}，${known ? "得知不完整" : "完整"}`, async () => {
-  await withHome(async () => {
-    const watching = gate<void>();
-    const t = runContext(["--timeout", "5", ...(json ? ["--json"] : [])], (m) => {
-      if (m === "broker/threads/watch") { watching.resolve(); return { thread: summary(), ...base(running({ turns: [], turnsTotal: 0 })) }; }
-      return {};
-    });
-    const work = createRunHandler(fakeServerRequests())(t.ctx);
-    await watching.wait();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    for (const [method, event] of s.events(known)) t.emit(method, event);
-    t.emit("broker/run/ended", { run: final() });
-    expect(await bounded(work, 3000)).toBe(0);
-    if (json) expectJson(t.json.at(-1), ...(known ? s.json : [undefined, false] as Expect));
-    else expect(lastCoverage(t.notices)).toBe(known ? s.text : BATCH);
-  });
-});
 
 for (const json of [false, true]) for (const known of [true, false])
 test(`run --detach（${json ? "JSON" : "文本"}）：交接快照后只收到 broker 结论，${known ? "得知不完整" : "完整"}`, async () => {

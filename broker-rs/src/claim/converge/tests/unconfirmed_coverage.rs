@@ -2260,3 +2260,54 @@ fn 在线运行摘要带当前结论且完整时不加字段() {
         );
     }
 }
+
+#[test]
+fn 同一运行跨多批不回退且不串到同线程的别的运行() {
+    use crate::claim::subagent_reconcile::tests::R as BR;
+    let (mut m, token) = crate::claim::subagent_reconcile::tests::fixture(1);
+    assert!(
+        read_batch(&mut m, &token, true)
+            .coverage
+            .unconfirmed_incomplete,
+        "前置：首批"
+    );
+    for round in 1..=3 {
+        let batch = read_batch(&mut m, &token, false);
+        assert!(
+            batch.coverage.unconfirmed_incomplete && batch.unconfirmed.incomplete,
+            "第 {round} 批"
+        );
+        assert_eq!(stored_bit(&m, BR), Some(true), "第 {round} 批：记录");
+        assert_eq!(
+            m.coverage_fields(BR).get("coverageIncomplete"),
+            Some(&json!(true)),
+            "第 {round} 批：载荷"
+        );
+    }
+    let mut other = m.runs.runs[BR].clone();
+    other.run_id = "run-other".into();
+    other.unconfirmed_incomplete = None;
+    if let Some(c) = other
+        .subagent_join
+        .as_mut()
+        .and_then(|j| j.result_coverage.as_mut())
+    {
+        c.unconfirmed_incomplete = false;
+    }
+    let thread = other.thread_id.clone();
+    m.runs.runs.insert("run-other".into(), other);
+    assert!(m.coverage_fields("run-other").is_empty(), "别的运行：载荷");
+    let snapshot = m.child_watch_snapshot(&thread, Some("run-other"), json!({}));
+    assert!(
+        snapshot.get("coverageIncomplete").is_none(),
+        "别的运行：快照"
+    );
+    assert!(
+        snapshot.get("unconfirmedIncomplete").is_none(),
+        "别的运行：快照原因"
+    );
+    assert!(
+        !m.runs.runs["run-other"].model_summary().coverage_incomplete,
+        "别的运行：在线摘要"
+    );
+}

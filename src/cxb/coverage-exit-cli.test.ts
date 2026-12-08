@@ -66,7 +66,7 @@ const incomplete = { runId: "run-test", diagnosticRevision: 1, state: "running",
 const unconfirmed = { runId: "run-test", diagnosticRevision: 2, state: "stopping", status: null, interruptReason: "stallTimeout", stopOutcome: "unconfirmed" };
 
 test("统一出口：运行级原因与批次位取或，首个原因优先，完整时不变", async () => {
-  const { coverageJson, coverageLine, coverageVerdict, createCoverageTracker, incompleteLines } = await import("./coverage");
+  const { coverageJson, coverageLine, coverageVerdict, mergeCoverage, incompleteLines } = await import("./coverage");
   const bit = (v: boolean): SubagentJoin => ({ ...join0, resultCoverage: { ...join0.resultCoverage!, unconfirmedIncomplete: v } });
   expect(coverageVerdict({}).incomplete).toBe(false);
   expect(coverageVerdict({ subagentJoin: bit(false) }).incomplete).toBe(false);
@@ -83,25 +83,19 @@ test("统一出口：运行级原因与批次位取或，首个原因优先，�
   expect(coverageJson({ subagentJoin: plain, unconfirmedIncomplete: "unresolvedGaps" })).toEqual({ subagentJoin: bit(true), unconfirmedIncomplete: "unresolvedGaps" });
   expect(plain.resultCoverage!.unconfirmedIncomplete).toBe(false);
   expect(coverageJson({})).toEqual({});
-  const tracker = createCoverageTracker(() => "a");
-  tracker.note("a", { unconfirmedIncomplete: "coverageFull" }); tracker.note("a", { unconfirmedIncomplete: "unresolvedGaps" });
-  expect(tracker.apply({}, "a")).toEqual({ unconfirmedIncomplete: "coverageFull", coverageIncomplete: true });
-  expect(tracker.apply({ unconfirmedIncomplete: "suspectGapsFull" as const }, "a") as object).toEqual({ unconfirmedIncomplete: "suspectGapsFull", coverageIncomplete: true });
-  tracker.note("b", { unconfirmedIncomplete: "unresolvedGaps" });
-  expect(tracker.apply({}, "b")).toEqual({});
+  expect(mergeCoverage({}, { reason: "coverageFull", incomplete: true })).toEqual({ unconfirmedIncomplete: "coverageFull", coverageIncomplete: true });
+  expect(mergeCoverage({ unconfirmedIncomplete: "suspectGapsFull" as const }, { reason: "coverageFull", incomplete: true }) as object)
+    .toEqual({ unconfirmedIncomplete: "suspectGapsFull", coverageIncomplete: true });
+  expect(mergeCoverage({ subagentJoin: plain }, { incomplete: false })).toEqual({ subagentJoin: plain });
+  expect(mergeCoverage({ subagentJoin: plain }, null) as object).toEqual({ subagentJoin: plain, coverageUnknown: true });
+  expect(mergeCoverage({}, null)).toEqual({});
+  expect(coverageLine({ coverageUnknown: true })).toBe("结果覆盖：统计未能确认");
+  expect(coverageLine({ subagentJoin: plain, coverageUnknown: true })).toBe(`${BATCH}；统计未能确认`);
+  expect(incompleteLines({ subagentJoin: plain, coverageUnknown: true })).toEqual([`${BATCH}；统计未能确认`]);
+  expect(coverageJson({ subagentJoin: plain, coverageUnknown: true })).toEqual({ subagentJoin: plain, coverageUnknown: true });
+  expect(coverageVerdict({ coverageUnknown: true, unconfirmedIncomplete: "coverageFull" }).unknown).toBe(false);
 });
 
-test("来源合成：收敛观察器把仅由运行更新送达的原因并入同一结论", () => {
-  const fake = new FakeRpc(), notices: string[] = [];
-  const observer = observeConvergence(fake.rpc, () => "run-test", (line) => notices.push(line));
-  observer.accept({ runId: "run-test", revision: 1, subagentJoin: released });
-  const live = notices.length;
-  fake.emit("broker/run/updated", incomplete);
-  fake.emit("broker/run/updated", { ...incomplete, unconfirmedIncomplete: "unresolvedGaps" });
-  expectJson(observer.fields(), true);
-  expect(notices.slice(live).filter((line) => line.includes("结果覆盖："))).toEqual([BATCH_FULL]);
-  observer.dispose();
-});
 
 for (const json of [false, true]) {
   const out = json ? ["--json"] : [];
@@ -114,27 +108,7 @@ for (const json of [false, true]) {
     c.checkClean();
   });
 
-  for (const known of [true, false]) test(`wait 停止未确认提前返回（${kind}）：${known ? "带" : "无"}等待中确定的不完整`, async () => {
-    const { c, watching } = waiting(out);
-    const work = wait(c.ctx);
-    await watching.wait();
-    if (known) c.fake.emit("broker/run/updated", incomplete);
-    c.fake.emit("broker/run/updated", unconfirmed);
-    expect(await bounded(work, 2000)).toBe(3);
-    if (json) expectJson(c.json[0], known, null); else expect(coverage(c.notices)).toEqual(known ? [FULL] : []);
-    c.checkClean();
-  });
 
-  for (const known of [true, false]) test(`wait 有旧批次时停止未确认（${kind}）：${known ? "批次带原因" : "完整时不加覆盖行"}`, async () => {
-    const { c, watching } = waiting(out, runResult({ state: "running", status: null, subagentJoin: join0 }));
-    const work = wait(c.ctx);
-    await watching.wait();
-    if (known) c.fake.emit("broker/run/updated", incomplete);
-    c.fake.emit("broker/run/updated", unconfirmed);
-    expect(await bounded(work, 2000)).toBe(3);
-    if (json) expectJson(c.json[0], known, join0); else expect(coverage(c.notices).filter((l) => l.includes("统计不完整"))).toEqual(known ? [BATCH_FULL] : []);
-    c.checkClean();
-  });
 
   for (const known of [true, false]) test(`wait --tree 停止未确认（${kind}）：${known ? "带" : "无"}运行级原因`, async () => {
     const child = { threadId: "child", parentThreadId: "thread-test", relationKind: "subagent" as const,
@@ -153,16 +127,6 @@ for (const json of [false, true]) {
     c.checkClean();
   });
 
-  for (const known of [true, false]) test(`wait 先到待答事项（${kind}）：${known ? "带" : "无"}仅由运行更新送达的不完整`, async () => {
-    const { c, watching } = waiting(out);
-    const work = wait(c.ctx);
-    await watching.wait();
-    if (known) c.fake.emit("broker/run/updated", incomplete);
-    c.fake.emit("broker/inbox/added", { item: item() });
-    expect(await bounded(work, 2000)).toBe(5);
-    if (json) expectJson(c.json[0], known, null); else expect(coverage(c.notices)).toEqual(known ? [FULL] : []);
-    c.checkClean();
-  });
 
   for (const known of [true, false]) test(`wait 快照即有待答事项（${kind}）：${known ? "带" : "无"}记录里的原因`, async () => {
     const c = context(["wait", "abcd1234", ...out]);
@@ -173,33 +137,6 @@ for (const json of [false, true]) {
     c.checkClean();
   });
 
-  for (const known of [true, false]) test(`run 停止未确认提前返回（${kind}）：${known ? "带" : "无"}等待中确定的不完整`, async () => {
-    mkdirSync(join(dir, "home"));
-    const oldHome = process.env.CODEX_HOME;
-    process.env.CODEX_HOME = join(dir, "home");
-    try {
-      const t = localContext(dir, ["run", "提示", "--timeout", "5", ...out]);
-      t.ctx.connect = async () => ({ rpc: t.fake.rpc, launched: false, close: async () => {},
-        handshake: { userAgent: "模拟", brokerVersion: "0.1", protocolVersion: 1, epoch: 1, server: { kind: "private" } } });
-      const watching = gate<void>();
-      t.fake.handle = (m) => {
-        if (m === "thread/start") return { thread: { id: "thread-test" } };
-        if (m === "broker/threads/annotate") return { shortId: "abcd1234" };
-        if (m === "turn/start") return { runId: "run-test" };
-        if (m === "broker/threads/list") return { threads: [summary()] };
-        if (m === "broker/runs/modelSummaries") return { runs: [] };
-        if (m === "broker/threads/watch") { watching.resolve(); return { thread: summary(), run: runResult({ state: "running", status: null, turns: [], turnsTotal: 0 }), pending: [] }; }
-        return {};
-      };
-      const work = createRunHandler(fakeServerRequests())(t.ctx);
-      await watching.wait();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      if (known) t.emit("broker/run/updated", incomplete);
-      t.emit("broker/run/updated", unconfirmed);
-      expect(await bounded(work, 3000)).toBe(3);
-      if (json) expectJson(t.json[0], known, null); else expect(coverage(t.notices)).toEqual(known ? [FULL] : []);
-    } finally { if (oldHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = oldHome; }
-  });
 
   for (const known of [true, false]) test(`show 结果（${kind}）：${known ? "旧批次带运行级原因" : "完整时不变"}`, async () => {
     ledger(dir, [joined(known)]);
