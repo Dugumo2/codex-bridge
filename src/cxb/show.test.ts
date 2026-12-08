@@ -328,7 +328,8 @@ describe("show 服务器与跟随", () => {
     expect(t.json.at(-1)).toMatchObject({ status: "completed", runId: "run-test" });
     expect(t.fake.calls.filter((call) => call.method === "broker/threads/watch").at(-1)?.params)
       .toEqual({ threadId: "thread-test", runId: "run-test" });
-    expect(t.fake.calls.at(-1)).toMatchObject({ method: "broker/runs/modelSummaries", params: { threadIds: ["thread-test"] } });
+    expect(t.fake.calls.at(-2)).toMatchObject({ method: "broker/runs/modelSummaries", params: { threadIds: ["thread-test"] } });
+    expect(t.fake.calls.at(-1)).toMatchObject({ method: "broker/threads/watch", params: { threadId: "thread-test", runId: "run-test" } });
   });
   test("follow 缓冲同批早到通知，初始 tail 在前，pending 补全后最后一行才是终态", async () => {
     ledger(dir);
@@ -625,7 +626,8 @@ describe("show 服务器与跟随", () => {
       : { thread: summary({ lastRunId: noRun ? null : "run-test" }), run: noRun ? null : runResult() };
     expect(await show(t.ctx)).toBe(0);
     expect(t.json.at(-1)).toEqual({ terminal: true, status: noRun ? null : "completed", runId: noRun ? null : "run-test", model: "模型", reasoning: null, modelSource: "index", reroute: null });
-    expect(t.fake.calls.filter((c) => c.method === "broker/threads/watch")).toHaveLength(1);
+    // 终态最终输出前按 runId 现取一次覆盖结论；没有运行时不现取。
+    expect(t.fake.calls.filter((c) => c.method === "broker/threads/watch")).toHaveLength(noRun ? 1 : 2);
   });
   test("follow 断线退出 6 并撤销全部订阅", async () => {
     ledger(dir);

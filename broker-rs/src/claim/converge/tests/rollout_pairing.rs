@@ -837,7 +837,7 @@ const G: &str = "孙";
 
 /// 跨重启恢复的整棵树：P、C、G 都没有 raw；C、G 的血缘与代理路径来自上次会话写下的线程索引，
 /// 由启动时的 `Event::Restore` 恢复（与生产相同的入口）。本会话还没观察到 C、G 的任何轮次。
-fn resumed_tree(with_paths: bool) -> (Machine, SubagentMock) {
+pub(super) fn resumed_tree(with_paths: bool) -> (Machine, SubagentMock) {
     let mut m = Machine::default();
     m.clock.mono_ms = 1_000;
     m.clock.now_ms = 100_000;
@@ -965,7 +965,7 @@ fn message_from(m: &Machine, child: &str, sender: &str, id: &str, message: &str)
 }
 
 /// P 跟进 C；C 的新轮已开始、消费了跟进并发出对 G 的调用，但 C 的 turn/started 还没到（新轮未绑定）。
-fn followup_child_then_call_grandchild(
+pub(super) fn followup_child_then_call_grandchild(
     m: &mut Machine,
     mock: &SubagentMock,
     name: &str,
@@ -988,7 +988,7 @@ fn followup_child_then_call_grandchild(
     all
 }
 
-fn bind_child(m: &mut Machine, mock: &mut SubagentMock) -> Vec<Action> {
+pub(super) fn bind_child(m: &mut Machine, mock: &mut SubagentMock) -> Vec<Action> {
     let actions = apply(m, mock.turn_started(C, "新轮"));
     let mut all = replies(m, mock, actions);
     all.extend(poll_for(m, mock, ROLLOUT_POLL_MS));
@@ -998,7 +998,7 @@ fn bind_child(m: &mut Machine, mock: &mut SubagentMock) -> Vec<Action> {
     all
 }
 
-fn grandchild_turn(m: &mut Machine, mock: &mut SubagentMock) -> Vec<Action> {
+pub(super) fn grandchild_turn(m: &mut Machine, mock: &mut SubagentMock) -> Vec<Action> {
     m.clock.now_ms += 20;
     turn_marker(G, "孙新轮", m.clock.now_ms);
     message_from(m, G, "/root/子", "入站孙", "孙任务");
@@ -1008,7 +1008,7 @@ fn grandchild_turn(m: &mut Machine, mock: &mut SubagentMock) -> Vec<Action> {
     all
 }
 
-fn wrap_up(m: &mut Machine, mock: &mut SubagentMock, grandchild: bool) -> Vec<Action> {
+pub(super) fn wrap_up(m: &mut Machine, mock: &mut SubagentMock, grandchild: bool) -> Vec<Action> {
     let mut all = vec![];
     if grandchild {
         let actions = complete(m, mock, G, "孙新轮", "completed");

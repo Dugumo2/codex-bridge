@@ -1,3 +1,4 @@
+import { coverageJson } from "./coverage";
 import type { RunResult } from "./contracts";
 
 /** 已启用子代理协调的运行已结束（或失联）却没有最终指针：没有可交付的最终结果。 */
@@ -54,7 +55,7 @@ export function convergenceFields(run: Partial<RunResult>) {
   const active = run.subagentJoin !== undefined;
   return {
     ...(run.finalTurnId !== undefined ? { finalTurnId: run.finalTurnId } : {}),
-    ...(active ? { subagentJoin: run.subagentJoin } : {}),
+    ...coverageJson(run),
     ...(run.runBudget !== undefined ? { runBudget: run.runBudget } : {}),
     ...(run.autoTurnsStarted !== undefined ? { autoTurnsStarted: run.autoTurnsStarted } : {}),
     ...(run.convergenceDiagnostic !== undefined ? {

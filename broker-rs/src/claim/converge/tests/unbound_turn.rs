@@ -73,6 +73,12 @@ fn unbound_turn_released(shape: Shape, lost: bool) {
     );
     assert!(row(&m).is_none(), "已结束的未归属轮须移出账本");
     assert!(
+        m.convergences.ledgers[R]
+            .unconfirmed
+            .contains_key(&(C.into(), U.into())),
+        "已结束且仍未归属的轮进入未确认覆盖表"
+    );
+    assert!(
         !m.convergences.ledgers[R]
             .activities
             .iter()
@@ -196,6 +202,10 @@ const MESSAGE_TURN: &str = "ffffffff-ffff-7000-8000-000000000001";
 
 /// 子代理 C 的一轮由消费的消息唤醒、没有本运行的操作归属。经真实通知入口（raw 消费记录、条目通知）走到摘要暂存到期，
 /// 返回到期那一步之前的全部动作。
+pub(super) fn unbound_turn_log_probe() -> Vec<Action> {
+    consumed_turn_expired("/root/兄弟")
+}
+
 fn consumed_turn_expired(author: &str) -> Vec<Action> {
     const U: &str = MESSAGE_TURN;
     let (mut m, mut mock) = base();
@@ -292,6 +302,12 @@ fn 未归属轮_结束移出后消费记录迟到补上归属_重建并进入汇
     all.extend(replies(&mut m, &mock, actions));
     assert!(row(&m, Some(U)).is_none(), "已结束的未归属轮移出账本");
     assert!(
+        m.convergences.ledgers[R]
+            .unconfirmed
+            .contains_key(&(C.into(), U.into())),
+        "归属确认前 U 在未确认覆盖表"
+    );
+    assert!(
         row(&m, None).is_some_and(|a| !a.verified),
         "占位原因仍在，同一次同步重建占位"
     );
@@ -361,6 +377,12 @@ fn 未归属轮_结束移出后消费记录迟到补上归属_重建并进入汇
         "U 归属本运行"
     );
     assert!(row(&m, None).is_none(), "占位撤销");
+    assert!(
+        !m.convergences.ledgers[R]
+            .unconfirmed
+            .contains_key(&(C.into(), U.into())),
+        "补上归属后未确认行升级移出"
+    );
     let rebuilt = row(&m, Some(U)).expect("补上归属后按归属轮重建");
     assert!(rebuilt.verified, "重建的 U 已核实");
     assert_eq!(rebuilt.activity, MemberActivity::Settled);

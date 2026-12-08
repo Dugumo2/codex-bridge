@@ -548,13 +548,17 @@ impl Machine {
     }
 
     pub(super) fn v2_observe_start(&mut self, thread: &str, turn: &str) {
-        if self
+        let already_observed = self
             .relations
             .aux
             .observed
             .get(thread)
-            .is_some_and(|turns| turns.iter().any(|o| o.turn == turn))
-        {
+            .is_some_and(|turns| turns.iter().any(|o| o.turn == turn));
+        if already_observed {
+            let key = (thread.to_owned(), turn.to_owned());
+            if !self.relations.aux.live_turn_starts.contains_key(&key) {
+                self.convergence_evidence_lost(thread, turn, None);
+            }
             return;
         }
         self.relations.aux.observation_seq = self.relations.aux.observation_seq.saturating_add(1);

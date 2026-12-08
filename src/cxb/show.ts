@@ -11,6 +11,8 @@ import { resolveThreadLocal, resolveThreadViaBroker, type ThreadRef } from "./th
 import { waitRun } from "./wait-run";
 import { convergenceFields, resultPending, resultTurn, selectedResultFields } from "./run-result";
 import { observeConvergence } from "./convergence";
+import { coverageJson, incompleteLines } from "./coverage";
+import { finalCoverage } from "./final-coverage";
 import { diagnosticLine, observeUpstreamErrors, turnCodexErrorInfo, turnErrorLine, upstreamFields, upstreamLabel, upstreamShowLines } from "./upstream-errors";
 import { diagnosticFields, isUnconfirmedRun } from "./run-diagnostics";
 import { stopStageDescription } from "./stop-diagnostics";
@@ -295,6 +297,7 @@ async function showLog(ctx: CommandContext, ref: ThreadRef, connect: () => Promi
       ...(ctx.parsed.options.full ? { meta: redactParams(run.meta), interruptReason: run.interruptReason, stopOutcome: run.stopOutcome,
         progress: redactParams(run.progress) } : {}) };
     ctx.out.result(`运行 ${run.runId} ${run.state}/${run.status ?? "未知"} ${new Date(run.startedAt).toISOString()}\n用户：${entry.input}\n`);
+    for (const line of incompleteLines(run)) ctx.out.notice(line);
     showUpstream(ctx, run);
     ctx.out.result(clean(`请求模型：${entry.model ?? "-"}；请求强度：${entry.reasoning ?? "-"}\n`));
     for (const line of lines) ctx.out.result(`${line.ts} ${line.text}\n`);
@@ -446,17 +449,29 @@ async function follow(ctx: CommandContext, rpc: BrokerRpc, ref: ThreadRef, signa
     for (const event of buffered) handle(event.method, event.params);
     buffered.length = 0;
     const final = await Promise.race([waiting, failure]);
-    const run = final ? upstream.apply(final) : final;
     // 订阅子线程的请求有自身期限，取消与断线经 failure 收束。
     if (switching) await Promise.race([switching, failure]);
-    const model = await Promise.race([readThreadModel(ctx, ref, async () => rpc, snapshot.thread.model), failure]);
+    // 已取得终态：读模型遇断线或坏记录不丢最终输出（取消照常传出）。
+    const keep = (error: unknown) => { if (error instanceof CxbError && error.code === "INTERRUPTED") throw error; };
+    const indexModel = snapshot.thread.model;
+    const model = await readThreadModel(ctx, ref, async () => rpc, indexModel).catch((error: unknown) => {
+      keep(error);
+      ctx.out.notice("本地账本无法读取，模型来源降级为线程索引");
+      return threadModelDisplay(ref.threadId, indexModel, [], []);
+    });
+    // 最终输出前按本运行现取一次 broker 当前值（含 terminal:false 的最后一行）。
+    convergence.freeze();
+    const chosen = final ? upstream.apply(final) : final;
+    const run = chosen && runId ? await finalCoverage(rpc, { threadId: ref.threadId, runId, workspaceDir: ctx.workspace.workspaceDir, signal }, chosen) : chosen;
     modelNotice(ctx, model);
     const unconfirmed = run && isUnconfirmedRun(run);
     if (!unconfirmed) ctx.out.result(`运行结束：${run?.status ?? "无运行"}${runId ? `（${runId}）` : ""}\n`);
     const hasConvergence = run && (run.finalTurnId !== undefined || run.subagentJoin);
     if (hasConvergence) { showSubagents(ctx, run); ctx.out.result(resultTurn(run)?.output ?? ""); }
+    else if (run) for (const line of incompleteLines(run)) ctx.out.notice(line);
     ctx.out.resultJson({ terminal: !unconfirmed, status: run?.status ?? null, runId, ...model,
-      ...(hasConvergence ? { result: resultTurn(run)?.output ?? "", ...convergenceFields(run), ...selectedResultFields(run) } : {}) });
+      ...(hasConvergence ? { result: resultTurn(run)?.output ?? "", ...convergenceFields(run), ...selectedResultFields(run) }
+        : run ? coverageJson(run) : {}) });
     return 0 as const;
   } finally { finished = true; off(); close(); convergence.dispose(); upstream.dispose(); buffered.length = 0; }
 }

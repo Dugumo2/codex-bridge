@@ -233,6 +233,7 @@ pub(crate) fn fixture(count: usize) -> (Machine, ConvergeToken) {
         unresolved_candidates: 0,
         conflicts: vec![],
         result_refs: refs,
+        unconfirmed: Default::default(),
     };
     m.runs.reconciliation.harness = Some(Dependencies {
         terminal: None,
@@ -264,6 +265,7 @@ pub(crate) fn batch(m: &Machine, text: &str) -> ReconcileBatch {
             unavailable_reason: None,
         }),
         &ResultLimits::default(),
+        &facts.unconfirmed,
     )
     .unwrap()
 }

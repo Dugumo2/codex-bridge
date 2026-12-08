@@ -1,11 +1,12 @@
 import type { RunResult } from "./contracts";
 import { redactParams } from "./server-requests";
+import type { UnconfirmedIncompleteReason } from "./subagent-join-contracts";
 
 const keys = ["upstreamError", "lastProgressAt", "stall", "stopDiagnostics", "childUpstreamErrors",
   "interruptReason", "stopOutcome", "stopCheck"] as const;
 type DiagnosticKey = typeof keys[number];
 export type DiagnosticView = { runId?: string; diagnosticRevision?: number; state?: RunResult["state"]; status?: RunResult["status"] }
-  & { [K in DiagnosticKey]?: RunResult[K] | null };
+  & { [K in DiagnosticKey]?: RunResult[K] | null } & { unconfirmedIncomplete?: UnconfirmedIncompleteReason | null };
 
 export function isCompleteDiagnosticNotice(view: DiagnosticView): boolean {
   return ["diagnosticRevision", "state", "status", ...keys].every((key) => Object.hasOwn(view, key));

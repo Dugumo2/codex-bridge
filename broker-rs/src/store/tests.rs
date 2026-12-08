@@ -82,6 +82,7 @@ pub(crate) fn run(id: &str, thread: &str, started: u64) -> RunRecord {
         final_turn_id: None,
         auto_turns_started: None,
         subagent_join: None,
+        unconfirmed_incomplete: None,
         run_budget: None,
         convergence_config: None,
         execution_config: None,

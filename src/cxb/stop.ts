@@ -1,4 +1,4 @@
-import { EXIT } from "./contracts";
+import { EXIT, type RunResult } from "./contracts";
 import { safeLine } from "./inbox";
 import { commandSession } from "./command-session";
 import type { CommandHandler } from "./main";
@@ -9,6 +9,7 @@ import { convergenceFields } from "./run-result";
 import { convergenceLines } from "./convergence";
 import { stopStageDescription } from "./stop-diagnostics";
 import { diagnosticFields } from "./run-diagnostics";
+import { finalCoverage } from "./final-coverage";
 
 export const stop: CommandHandler = async (ctx) => {
   const scope = commandSession(ctx);
@@ -18,6 +19,10 @@ export const stop: CommandHandler = async (ctx) => {
     const runId = ctx.parsed.options.run;
     const result = await stopThread(rpc, { threadId: ref.threadId, clear: ctx.parsed.options.clear, abandon: ctx.parsed.options.abandon, ...(runId ? { runId } : {}) },
       { signal: scope.signal });
+    // 最终输出前按本运行现取一次 broker 当前覆盖结论；回包没带运行记录时同样按 runId 现取或读记录。
+    const target = result.run?.runId ?? result.runId;
+    const run = target ? await finalCoverage(rpc, { threadId: ref.threadId, runId: target,
+      workspaceDir: ctx.workspace.workspaceDir, signal: scope.signal }, (result.run ?? {}) as Partial<RunResult>) : result.run;
     const ok = result.stopOutcome === "confirmed";
     const label = safeLine(ref.shortId ?? ref.threadId);
     const tree = result.childrenStop;
@@ -33,13 +38,13 @@ export const stop: CommandHandler = async (ctx) => {
     const diagnostics = result.stopDiagnostics ?? result.run?.stopDiagnostics;
     if (!ok && diagnostics) ctx.out.notice(`停止诊断：${stopStageDescription(diagnostics, result.childrenStop?.root.check ?? result.run?.stopCheck)}`);
     if (result.backgroundCleanup) for (const line of backgroundLines(label, result.backgroundCleanup)) ctx.out.notice(line);
-    if (result.run) for (const line of convergenceLines(result.run)) ctx.out.notice(line);
+    if (run) for (const line of convergenceLines(run)) ctx.out.notice(line);
     if (ctx.parsed.options.abandon) ctx.out.notice(result.actionApplied ? "已放弃本次树清理责任；可能仍有子代理或命令在运行。请换新线程，必要时换隔离工作目录。"
       : result.reason === "alreadyAbandoned" ? "本次树清理此前已放弃，未重新启动清理。"
       : result.reason === "alreadyConfirmed" ? "该运行的树停止已经确认，无需放弃清理。" : "不存在该运行的活动树停止，未应用放弃操作。");
     ctx.out.resultJson({ ok, command: "stop", threadId: ref.threadId, shortId: ref.shortId, runId: result.runId,
       interruptSent: result.interruptSent, stopOutcome: result.stopOutcome, goal: result.goal, alreadyStopped: result.alreadyStopped,
-      ...(result.run ? convergenceFields(result.run) : {}),
+      ...(run ? convergenceFields(run) : {}),
       ...diagnosticFields({ stopDiagnostics: diagnostics }),
       ...(result.cleanupState ? { cleanupState: result.cleanupState } : {}),
       ...(result.backgroundCleanup ? { backgroundCleanup: result.backgroundCleanup } : {}),

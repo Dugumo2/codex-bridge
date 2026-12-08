@@ -73,6 +73,10 @@ export function treeTimeline(rootThreadId: string, lines: LogLine[], records: Ru
   return { items: merged, coverage: { scope: "retained", issues } };
 }
 
+// 跟进归属和覆盖日志（归属未确认）各自是一条完整说明，折叠会丢掉原文里的轮号或条数。
+const foldable = (item: TreeLogEvent) =>
+  item.attribution === "unconfirmed" && item.kind !== "跟进归属" && item.kind !== "归属未确认";
+
 export function treeLogLine(item: TreeLogEvent, labels: ReadonlyMap<string, string>, count?: number): string {
   const label = (id: string, shortId?: string | null) => threadLabel(id, shortId ?? labels.get(id));
   const source = item.sourceRole === "run" ? `根 ${label(item.threadId!, item.shortId)}`
@@ -140,13 +144,13 @@ export function showTreeLog(ctx: CommandContext, ref: ThreadRef): 0 {
   const counts = new Map<string, number>();
   const fold = !tail && !ctx.parsed.options.full;
   if (fold) {
-    for (const item of items) if (item.attribution === "unconfirmed" && item.kind !== "跟进归属") {
+    for (const item of items) if (foldable(item)) {
       const key = group(item);
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
   }
   for (const item of items) {
-    if (fold && item.attribution === "unconfirmed" && item.kind !== "跟进归属") {
+    if (fold && foldable(item)) {
       const key = group(item);
       const count = counts.get(key);
       if (count === undefined) continue;

@@ -290,7 +290,7 @@ describe("命令展示", () => {
 
 const joinState = (patch: Partial<SubagentJoin> = {}): SubagentJoin => ({ phase: "released", wakeupsStarted: 2,
   wakeupAttempts: 3, startRetriesUsed: 1, workEpoch: 4, deliveredEpoch: 4, reconciledEpoch: 4, deadlineAt: 1791702000000,
-  resultCoverage: { epoch: 4, total: 3, available: 1, truncated: 1, unavailable: 1, omitted: 1 }, ...patch });
+  resultCoverage: { epoch: 4, total: 3, available: 1, truncated: 1, unavailable: 1, omitted: 1, unconfirmed: 2, unconfirmedListed: 1, unconfirmedIncomplete: false }, ...patch });
 function converged(patch: Partial<RunResult> = {}): RunResult {
   const old = runResult().turns[0]!;
   return runResult({ finalTurnId: "new-final", currentTurnId: "new-final", turnsTotal: 2,

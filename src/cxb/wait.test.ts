@@ -61,6 +61,8 @@ describe("独占线程等待", () => {
     expect(await bounded(wait(c.ctx), 2000)).toBe(0);
     expect(c.fake.calls.filter(call => call.method === "broker/threads/watch").map(call => call.params)).toEqual([
       { threadId: "thread-test", exclusiveWaiter: true }, { threadId: "review-child" }, { threadId: "thread-test", runId: "run-test" },
+      // 最终输出前按 runId 现取一次覆盖结论。
+      { threadId: "thread-test", runId: "run-test" },
     ]);
     c.checkClean();
   });
@@ -125,12 +127,14 @@ describe("独占线程等待", () => {
       const output = wireOutput(c);
       const watching = gate<void>();
       let rejectWatch!: (error: Error) => void;
+      let hung = false;
       c.fake.handle = (method, params) => {
         if (method === "broker/threads/list") return { threads: [thread()] };
         if (params.threadId === "review-child") return new Promise((_, reject) => { rejectWatch = reject; });
         if (!params.exclusiveWaiter) {
           watching.resolve();
-          if (competitor === "请求失败") return new Promise((_, reject) => { rejectWatch = reject; });
+          // 只挂住运行补读；之后最终输出前的现取照常回包。
+          if (competitor === "请求失败" && !hung) { hung = true; return new Promise((_, reject) => { rejectWatch = reject; }); }
         }
         return { thread: thread(), run: runResult({ state: "running", status: null,
           reviewThreadId: competitor === "子线程订阅失败" ? "review-child" : null }), pending: [] };

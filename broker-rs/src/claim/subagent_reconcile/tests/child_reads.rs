@@ -226,7 +226,14 @@ fn 证据按转义后完整序列化字节计且utf8边界正确() {
     let (m, _) = fixture(2);
     let mut item = batch(&m, "").items[0].clone();
     item.output = "中文🙂\"\\\n\u{0001}".repeat(10_000);
-    let b = evidence::build_batch(1, 2, [item.clone(), item], &ResultLimits::default()).unwrap();
+    let b = evidence::build_batch(
+        1,
+        2,
+        [item.clone(), item],
+        &ResultLimits::default(),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(b.total_bytes, b.input.len());
     assert!(b.input.len() <= 65536);
     for item in b.items {

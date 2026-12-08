@@ -108,10 +108,20 @@ impl Machine {
     }
     pub(crate) fn reconcile_facts(&self, run: &str) -> Option<ConvergenceFacts> {
         #[cfg(test)]
-        if let Some(h) = &self.runs.reconciliation.harness {
-            return h.facts.get(run).cloned();
-        }
-        self.convergence_facts(run)
+        let facts = match &self.runs.reconciliation.harness {
+            Some(h) => h.facts.get(run).cloned(),
+            None => self.convergence_facts(run),
+        };
+        #[cfg(not(test))]
+        let facts = self.convergence_facts(run);
+        let mut facts = facts?;
+        // 交给父轮汇总的批次与运行记录一致：已记下的不完整只增不减。
+        facts.unconfirmed.incomplete |= self
+            .runs
+            .runs
+            .get(run)
+            .is_some_and(crate::runs::RunRecord::coverage_incomplete);
+        Some(facts)
     }
     pub(crate) fn reconcile_token_current(&self, token: &ConvergeToken) -> bool {
         !self.closing
@@ -202,6 +212,7 @@ impl Machine {
         }) {
             return;
         }
+        // 批次读取时已并入记录的不完整结论（见 reconcile_facts），记录与交给父轮的批次同值。
         if let Some(join) = self
             .runs
             .runs

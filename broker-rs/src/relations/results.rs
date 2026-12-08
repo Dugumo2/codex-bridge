@@ -92,6 +92,7 @@ struct Reading {
     deadline: u64,
     total: usize,
     children: Vec<Child>,
+    unconfirmed: UnconfirmedCoverage,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ChildReads {
@@ -145,7 +146,7 @@ impl Machine {
         limits.activity_bytes = limits.activity_bytes.min(8192);
         limits.max_concurrent_reads = limits.max_concurrent_reads.clamp(1, 4);
         limits.read_timeout_ms = limits.read_timeout_ms.min(20_000);
-        if build_batch(work_epoch, 0, [], &limits).is_none() {
+        if build_batch(work_epoch, 0, [], &limits, &UnconfirmedCoverage::default()).is_none() {
             return BatchReadId::DISABLED;
         }
         let deadline = self
@@ -227,6 +228,7 @@ impl Machine {
                 deadline,
                 total,
                 children,
+                unconfirmed: facts.unconfirmed.clone(),
             },
         );
         actions.push(Action::Schedule {
@@ -365,6 +367,7 @@ impl Machine {
                 read.total,
                 read.children.into_iter().map(|c| c.item),
                 &read.limits,
+                &read.unconfirmed,
             ) {
                 self.runs
                     .reconciliation

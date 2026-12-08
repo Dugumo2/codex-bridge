@@ -7,6 +7,7 @@ use crate::runs::{InterruptReason, OutputSource, RunStatus, TurnStatus};
 use crate::stop::tree::TreeTrigger;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// 同时校验运行、认领、管理授权、连接及协调器代号；任一变化均使旧操作失效。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +67,45 @@ pub struct ResultRef {
     pub available: bool,
 }
 
+pub type UnconfirmedKey = (String, String);
+
+/// 归属未确认、结果未计入的一轮；`logged` 与 `log_pending` 只是运行内日志簿记，
+/// 进入批次快照前必须清零，不参与覆盖事实本身。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnconfirmedTurn {
+    pub parent: String,
+    pub result_status: ActivityResultStatus,
+    pub logged: bool,
+    pub log_pending: bool,
+}
+
+impl UnconfirmedTurn {
+    pub fn new(parent: String, result_status: ActivityResultStatus) -> Self {
+        Self {
+            parent,
+            result_status,
+            logged: false,
+            log_pending: false,
+        }
+    }
+
+    pub fn factual(&self) -> Self {
+        Self {
+            parent: self.parent.clone(),
+            result_status: self.result_status,
+            logged: false,
+            log_pending: false,
+        }
+    }
+}
+
+/// 读批开始时固定下来的未确认覆盖快照；之后新登记的行由投递差集补日志。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnconfirmedCoverage {
+    pub rows: BTreeMap<UnconfirmedKey, UnconfirmedTurn>,
+    pub incomplete: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConvergenceFacts {
     pub token: ConvergeToken,
@@ -82,6 +122,7 @@ pub struct ConvergenceFacts {
     pub unresolved_candidates: usize,
     pub conflicts: Vec<String>,
     pub result_refs: Vec<ResultRef>,
+    pub unconfirmed: UnconfirmedCoverage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -115,6 +156,25 @@ impl Default for ResultLimits {
     }
 }
 
+/// 归属未确认统计首次确定不完整的原因；写进运行记录后只增不减。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IncompleteReason {
+    CoverageFull,
+    SuspectGapsFull,
+    UnresolvedGaps,
+}
+
+impl IncompleteReason {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::CoverageFull => "覆盖表满，后续轮未计入",
+            Self::SuspectGapsFull => "疑似缺口表满，后续缺口未逐轮核实",
+            Self::UnresolvedGaps => "定稿时仍有轮未绑定或登记",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ResultCoverage {
@@ -124,6 +184,9 @@ pub struct ResultCoverage {
     pub truncated: usize,
     pub unavailable: usize,
     pub omitted: usize,
+    pub unconfirmed: usize,
+    pub unconfirmed_listed: usize,
+    pub unconfirmed_incomplete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +212,7 @@ pub struct ReconcileBatch {
     pub total_bytes: usize,
     pub omitted: usize,
     pub coverage: ResultCoverage,
+    pub unconfirmed: UnconfirmedCoverage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -566,6 +630,7 @@ mod tests {
             total_bytes: 0,
             omitted: 0,
             coverage: ResultCoverage::default(),
+            unconfirmed: Default::default(),
         };
         assert_eq!(
             machine.begin_subagent_reconcile(token(), batch, &mut actions),

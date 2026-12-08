@@ -977,6 +977,9 @@ impl Machine {
                 != Some(coverage.total)
             || coverage.truncated > coverage.available
             || coverage.omitted != batch.omitted
+            || coverage.unconfirmed != batch.unconfirmed.rows.len()
+            || coverage.unconfirmed_listed > coverage.unconfirmed.min(32)
+            || coverage.unconfirmed_incomplete != batch.unconfirmed.incomplete
             || batch.total_bytes != batch.input.len()
             || coverage.total != facts.activities.len()
             || batch.items.len().checked_add(batch.omitted) != Some(coverage.total)
@@ -1087,6 +1090,34 @@ impl Machine {
         }
         join.delivered_epoch = join.delivered_epoch.max(epoch);
         join.last_reconcile_turn_id = Some(turn.into());
+        // 快照后到本次成功投递前登记的轮不在批次里；按同一去重和 32 行上限补写来源日志。
+        if let Some(snapshot) = self
+            .runs
+            .reconciliation
+            .operations
+            .get(&op_id.0)
+            .map(|pending| pending.batch.unconfirmed.clone())
+        {
+            let keys: Vec<_> = self
+                .convergences
+                .ledgers
+                .get(&token.run_id)
+                .map(|ledger| {
+                    ledger
+                        .unconfirmed
+                        .keys()
+                        .filter(|key| !snapshot.rows.contains_key(*key))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(ledger) = self.convergences.ledgers.get_mut(&token.run_id) {
+                for key in keys {
+                    ledger.queue_unconfirmed_log(&key);
+                }
+            }
+            self.flush_unconfirmed_logs(&token.run_id, actions);
+        }
         self.convergence_changed(&token.run_id, actions);
         if self.convergence_parent_reconciled(token, turn, actions) {
             self.convergence_drive(&token.run_id, actions);

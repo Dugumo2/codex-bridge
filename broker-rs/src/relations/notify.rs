@@ -58,6 +58,9 @@ impl Machine {
                 target.extend(fields);
             }
         }
+        if let Some(target) = params.as_object_mut() {
+            target.extend(self.coverage_fields(run));
+        }
         let message = crate::proto::notification("broker/run/childChanged", Some(params));
         for conn in self.run_recipients(run) {
             self.send_ext(conn, message.clone(), actions);
@@ -70,16 +73,16 @@ impl Machine {
         run_id: Option<&str>,
         mut snapshot: Value,
     ) -> Value {
-        let run = run_id
-            .map(str::to_owned)
-            .or_else(|| {
-                snapshot
-                    .get("run")
-                    .and_then(|r| r.get("runId"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .or_else(|| self.claims.get(thread).and_then(|c| c.run_id.clone()));
+        // 指定的运行须属于本线程：跨线程的 runId 不借别的运行的摘要、成员与覆盖结论。
+        let run = match run_id {
+            Some(id) => self.thread_run(thread, id).map(|_| id.to_owned()),
+            None => snapshot
+                .get("run")
+                .and_then(|r| r.get("runId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| self.claims.get(thread).and_then(|c| c.run_id.clone())),
+        };
         let context = run.as_deref().and_then(|r| self.relations.contexts.get(r));
         let members: Vec<Value> = context
             .map(|c| {
@@ -131,6 +134,9 @@ impl Machine {
                 if let Ok(Value::Object(fields)) = serde_json::to_value(summary) {
                     object.extend(fields);
                 }
+            }
+            if let Some(run) = run.as_deref() {
+                object.extend(self.coverage_fields(run));
             }
             object.insert("children".into(), children);
             object.insert("revision".into(), json!(context.map_or(0, |c| c.revision)));

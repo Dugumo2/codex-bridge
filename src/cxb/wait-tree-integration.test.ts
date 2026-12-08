@@ -43,7 +43,10 @@ test("alreadyDone：父成功子失败、JSON仅一对象、默认无实时树�
     outputCoverage: { total: 1, available: 1, truncated: 0, unavailable: 0, omitted: 0 } } });
   expect(json.tree.nodes[0].result).toMatchObject({ status: "failed", output: "子结果", turnId: "child-turn" });
   expect(output.stderr).toBe("");
-  expect(c.fake.calls.map((call) => call.method)).toEqual(["broker/threads/list", "broker/threads/watch", "broker/threads/watch", "thread/turns/list", "thread/items/list"]);
+  // 子正文补读与最终现取并行，二者之间的先后不固定；补读内部仍先列轮再读条目。
+  const methods = c.fake.calls.map((call) => call.method);
+  expect([...methods].sort()).toEqual(["broker/threads/list", "broker/threads/watch", "broker/threads/watch", "broker/threads/watch", "thread/turns/list", "thread/items/list"].sort());
+  expect(methods.indexOf("thread/turns/list")).toBeLessThan(methods.indexOf("thread/items/list"));
   c.checkClean();
 });
 
@@ -289,11 +292,13 @@ for (const inFlight of [false, true]) for (const json of [false, true]) {
       return timer;
     }) as typeof setTimeout);
     handle(c); const original = c.fake.handle;
-    let watches = 0;
+    let watches = 0, endedSent = false;
     c.fake.handle = (method, params) => {
       if (method !== "broker/threads/watch") return original(method, params);
       watches++;
       if (watches === 2) watching.resolve();
+      // 结束后最终输出前的现取：broker 回当前记录。
+      if (endedSent) return view(released());
       if (watches > 2) { refreshing.resolve(); return reply.promise; }
       return { ...view(ended({ state: "running", status: null })), children: { ...children, inFlightSpawns: 1 } };
     };
@@ -303,6 +308,7 @@ for (const inFlight of [false, true]) for (const json of [false, true]) {
       c.fake.emit("broker/run/childChanged", { runId: "run-test", rootThreadId: "thread-test", threadId: null, revision: 2 });
       expect(release).toBeDefined();
       if (inFlight) { release!(); await refreshing.wait(); }
+      endedSent = true;
       c.fake.emit("broker/run/ended", { run: released() });
       expect(await watchdog(work)).toBe(0); await c.ctx.out.flush();
       if (json) {
@@ -318,7 +324,7 @@ for (const inFlight of [false, true]) for (const json of [false, true]) {
       reply.resolve({ ...view(), revision: 2 });
       await messageBarrier(() => [output.stdout.length, c.fake.calls.length]);
       expect(output.stdout).toBe(before); c.checkClean();
-      expect(watches).toBe(inFlight ? 3 : 2);
+      expect(watches).toBe(inFlight ? 4 : 3);
     } finally {
       reply.resolve(view()); await c.cancel(); await work.catch(() => undefined);
       timerSpy.mockRestore(); for (const timer of heldTimers) clearTimeout(timer);
@@ -368,6 +374,34 @@ for (const json of [false, true]) test(`释放后 watch revision 回落0，再�
       expect(output.stdout).not.toContain("早期发现未完成");
       expect(output.stdout).toContain("子结果");
     }
-    expect(watches).toBe(3); c.checkClean();
+    expect(watches).toBe(4); c.checkClean();
   } finally { await c.cancel(); await work.catch(() => undefined); clearTimeout(timer); timerSpy.mockRestore(); }
+});
+
+test("最终现取挂起到上限（broker 已回收运行）时子正文补读不被挤掉，总耗时不超过命令期限", async () => {
+  const c = context(["wait", "abcd1234", "--tree", "--json"]), fetching = gate<void>();
+  c.ctx.parsed.globals.timeout = 2;
+  handle(c); const original = c.fake.handle;
+  const slow = (value: unknown) => new Promise((resolve) => setTimeout(() => resolve(value), 300));
+  let byRun = 0;
+  c.fake.handle = (method, params: any) => {
+    // 第一次按 runId 的 watch 取到已结束的运行；第二次即最终现取：运行已被回收，broker 一直不回包。
+    if (method === "broker/threads/watch" && params?.runId && ++byRun > 1) { fetching.resolve(); return new Promise(() => {}); }
+    // 子正文补读较慢，只有与现取同时开始才赶得上期限。
+    if (method === "thread/turns/list") return slow({ data: [{ id: "child-turn", status: "completed" }], nextCursor: null });
+    if (method === "thread/items/list") return slow({ data: [{ turnId: "child-turn", item: { type: "agentMessage", text: "子结果", phase: "final_answer" } }], nextCursor: null });
+    return original(method, params);
+  };
+  const started = performance.now();
+  try {
+    expect(await watchdog(wait(c.ctx))).toBe(0);
+    const elapsed = performance.now() - started;
+    await fetching.wait();
+    expect(c.json).toHaveLength(1);
+    expect(c.json[0]).toMatchObject({ ok: true, result: "中文结果",
+      tree: { nodes: [{ threadId: "child", result: { availability: "available", output: "子结果" } }],
+        outputCoverage: { total: 1, available: 1, truncated: 0, unavailable: 0, omitted: 0 } } });
+    expect(elapsed).toBeLessThan(2000 + 250);
+    c.checkClean();
+  } finally { await c.cancel(); }
 });
