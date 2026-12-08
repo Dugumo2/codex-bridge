@@ -424,6 +424,7 @@ const watchInputs: Array<[string, () => unknown]> = [
   ["原因为数字", () => viewOf(final({ unconfirmedIncomplete: 1 as any }))],
   ["未知原因字符串", () => viewOf(final({ unconfirmedIncomplete: "bogus" as any }))],
   ["批次不完整位类型错", () => viewOf(final({ subagentJoin: badBit }))],
+  ["批次类型错", () => viewOf(final({ subagentJoin: { ...join0, resultCoverage: 1 as any } }))],
   ["顶层结论类型错", () => viewOf(final(), { coverageIncomplete: false })],
 ];
 type Want = { reason: "coverageFull" | undefined; incomplete: boolean } | null;
@@ -434,6 +435,7 @@ const recordInputs: Array<[string, ((d: string) => void) | null, Want]> = [
   ["原因为数字", (d) => ledger(d, [final({ unconfirmedIncomplete: 1 as any })]), null],
   ["未知原因字符串", (d) => ledger(d, [final({ unconfirmedIncomplete: "bogus" as any })]), null],
   ["批次不完整位类型错", (d) => ledger(d, [final({ subagentJoin: badBit })]), null],
+  ["批次类型错", (d) => ledger(d, [final({ subagentJoin: { ...join0, resultCoverage: 1 as any } })]), null],
   ["旧版完整记录", (d) => ledger(d, [final({ subagentJoin: legacyBatch })]), { reason: undefined, incomplete: false }],
   ["属别的线程", (d) => ledger(d, [final({ threadId: "thread-other", unconfirmedIncomplete: "coverageFull" })]), null],
   ["合法首因", (d) => ledger(d, [truthRun(final(), "reason")]), REASON],
@@ -605,6 +607,10 @@ test("现取：在线回包为旧版完整批次（无归属未确认三项）�
   expect(await fetchCoverage(fakeRpc(() => viewOf(final({ subagentJoin: legacyBatch }))), at(300))).toEqual({ reason: undefined, incomplete: false });
 });
 
+test("现取：在线回包批次为 null 时按没有批次处理，不报未知", async () => {
+  expect(await fetchCoverage(fakeRpc(() => viewOf(final({ subagentJoin: { ...join0, resultCoverage: null as any } }))), at(300))).toEqual({ reason: undefined, incomplete: false });
+});
+
 for (const json of [false, true]) test(`wait 正常结束（${json ? "JSON" : "文本"}）：broker 已回收、磁盘为旧版完整记录时不报未知`, async () => {
   const b = brokerState(null);
   b.fail = () => { throw failure("connectionClosed"); };
@@ -625,6 +631,7 @@ test("覆盖行：完整批次与旧版逐字相同；有归属未确认或不�
   expect(coverageLine({ subagentJoin: join0 })).toBe(MAIN_BATCH);
   expect(coverageLine({ subagentJoin: legacyBatch })).toBe(MAIN_BATCH);
   expect(coverageLine({ subagentJoin: batch({ unconfirmed: 2, unconfirmedListed: 1 }) })).toBe(`${MAIN_BATCH}，归属未确认 2（列出 1）`);
+  expect(coverageLine({ subagentJoin: batch({ unconfirmed: 3, unconfirmedListed: 0 }) })).toBe(`${MAIN_BATCH}，归属未确认 3（列出 0）`);
   expect(coverageLine({ subagentJoin: batch({ unconfirmedIncomplete: true }) })).toBe(`${MAIN_BATCH}，归属未确认 至少 0（列出 0）；统计不完整`);
   expect(coverageLine({ subagentJoin: join0, coverageUnknown: true })).toBe(`${MAIN_BATCH}；统计未能确认`);
 });
