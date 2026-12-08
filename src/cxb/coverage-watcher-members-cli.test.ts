@@ -99,7 +99,9 @@ const sources: Source[] = [
   { name: "成员变更只带 broker 结论", events: (k) => [["broker/run/childChanged", { runId: "run-test", rootThreadId: "thread-test", threadId: null,
     revision: 2, ...(k ? { coverageIncomplete: true } : {}) }]], json: [undefined, true], text: BATCH_BIT },
   { name: "快照记录真位被顶层假位覆盖", snapshot: (k) => base(running({ subagentJoin: k ? bit(join0) : join0 })), events: () => [], json: [undefined, true], text: BATCH_BIT },
-  { name: "首次回包前另 16 个运行送达首因", pre: (k) => [...(k ? [["broker/run/updated", updated("run-test")] as [string, object]] : []), ...others()],
+  // broker 只升不降，watch 回包带当前值；观察器在目标确定前只做有界暂存。
+  { name: "首次回包前另 16 个运行送达首因", snapshot: (k) => ({ ...base(), ...(k ? { unconfirmedIncomplete: "coverageFull", coverageIncomplete: true } : {}) }),
+    pre: (k) => [...(k ? [["broker/run/updated", updated("run-test")] as [string, object]] : []), ...others()],
     events: () => [], json: ["coverageFull", true], text: BATCH_FULL },
   { name: "树补快照独有首因", treeOnly: true, events: () => [["broker/run/childChanged", { runId: "run-test", rootThreadId: "thread-test", threadId: "child",
     parentThreadId: "thread-test", relationKind: "subagent", activity: "running", pendingCount: 0, revision: 2 }]],

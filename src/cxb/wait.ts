@@ -77,8 +77,10 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
   const outputSuperseded = () => {
     decided = true;
     selected?.();
-    ctx.out.notice("[cxb] 本次等待已被同一线程的新等待接替，已退出。");
     const known = convergence.fields();
+    // 实时尚未显示的已知不完整在退出前补打一次（与已打出的相同则不重复）。
+    if (coverageVerdict(known).incomplete) convergence.display();
+    ctx.out.notice("[cxb] 本次等待已被同一线程的新等待接替，已退出。");
     ctx.out.resultJson({ ok: false, command: "wait", waitFor: "thread", threadId: ref.threadId,
       shortId: ref.shortId, event: "superseded", superseded: true, ...(coverageVerdict(known).incomplete ? coverageJson(known) : {}) });
     return EXIT.IDLE;
@@ -86,13 +88,14 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
   let snapshot: { thread: ThreadSummary; run: RunResult | null; pending: InboxItem[]; revision?: number } & import("./subagent-join-contracts").ConvergenceSummary & TreeSnapshot | undefined;
   let runId: string | null = null;
   const liveNotice = (line: string) => { if (!treeMode || !ctx.parsed.globals.json || ctx.parsed.globals.verbose) ctx.out.notice(line); };
-  const convergence = observeConvergence(rpc, () => runId, liveNotice);
-  // 树补快照经收敛观察器取值，其中的覆盖结论与其它来源同一合成。
-  const tree = treeMode ? observeWaitTree(convergence.rpc, { threadId: ref.threadId, shortId: ref.shortId, deadline, signal,
+  // 树观察器先订阅，保持通知输出顺序；补快照经收敛观察器取值，其中的覆盖结论与其它来源同一合成。
+  const treeRpc: BrokerRpc = { ...rpc, request: (method, params, options) => convergence.rpc.request(method, params, options) };
+  const tree = treeMode ? observeWaitTree(treeRpc, { threadId: ref.threadId, shortId: ref.shortId, deadline, signal,
     notice: liveNotice, shortIds: () => {
       try { return new Map(readThreadIndex(ctx.workspace.workspaceDir).map((entry) => [entry.threadId, entry.shortId])); }
       catch { return new Map(); }
     } }) : undefined;
+  const convergence = observeConvergence(rpc, () => runId, liveNotice);
   const upstream = observeUpstreamErrors(convergence.rpc, () => runId, (line) => ctx.out.notice(line));
   const buffered: InboxItem[] = [];
   let found!: (items: InboxItem[]) => void;
@@ -148,9 +151,10 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
   try {
     const initialWatch = rpc.request<NonNullable<typeof snapshot>>("broker/threads/watch", { threadId: ref.threadId, exclusiveWaiter: true });
     snapshot = await (treeMode ? bounded(initialWatch, Math.max(0, deadline - performance.now()), signal) : initialWatch);
-    if (superseded) return outputSuperseded();
     runId = snapshot!.run?.runId ?? snapshot!.thread.lastRunId;
-    convergence.accept({ ...snapshot!.run, ...snapshot, runId: runId ?? undefined });
+    // 同批接替时首快照只记不显示，接替出口再按已知结论输出。
+    convergence.accept({ ...snapshot!.run, ...snapshot, runId: runId ?? undefined }, superseded);
+    if (superseded) return outputSuperseded();
     if (snapshot!.run) snapshot!.run = upstream.apply(snapshot!.run);
     else upstream.refresh();
     if (!runId) throw new CxbError("NOT_FOUND", "线程没有运行记录", { id });

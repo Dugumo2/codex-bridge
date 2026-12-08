@@ -2035,7 +2035,7 @@ fn 证据到期中途回收时缺口已着落不带不完整() {
 
 // ─── broker 作唯一权威来源：结论单调且随每种运行载荷送达 ─────────────
 
-fn read_batch(m: &mut Machine, token: &ConvergeToken, open_gap: bool) {
+fn read_batch(m: &mut Machine, token: &ConvergeToken, open_gap: bool) -> ReconcileBatch {
     use crate::claim::subagent_reconcile::tests::R as BR;
     let facts = m
         .runs
@@ -2053,11 +2053,8 @@ fn read_batch(m: &mut Machine, token: &ConvergeToken, open_gap: bool) {
     assert_ne!(id, BatchReadId::DISABLED);
     m.drive_child_results(&mut actions);
     let batch = m.take_child_results(token).unwrap();
-    assert_eq!(
-        batch.coverage.unconfirmed_incomplete, open_gap,
-        "前置：批次快照"
-    );
-    m.child_results_done(token.clone(), id, batch, &mut vec![]);
+    m.child_results_done(token.clone(), id, batch.clone(), &mut vec![]);
+    batch
 }
 
 fn stored_bit(m: &Machine, run: &str) -> Option<bool> {
@@ -2073,9 +2070,31 @@ fn 批次不完整位一经置上之后的批次不回落() {
     use crate::claim::subagent_reconcile::tests::R as BR;
     for first in [true, false] {
         let (mut m, token) = crate::claim::subagent_reconcile::tests::fixture(1);
-        read_batch(&mut m, &token, first);
-        assert_eq!(stored_bit(&m, BR), Some(first), "first={first}：首批");
-        read_batch(&mut m, &token, false);
+        let batch = read_batch(&mut m, &token, first);
+        assert_eq!(
+            batch.coverage.unconfirmed_incomplete, first,
+            "first={first}：首批"
+        );
+        assert_eq!(stored_bit(&m, BR), Some(first), "first={first}：首批记录");
+        // 缺口着落后的下一批：交给父轮汇总的批次与运行记录同值，不回落。
+        let batch = read_batch(&mut m, &token, false);
+        assert_eq!(
+            (
+                batch.coverage.unconfirmed_incomplete,
+                batch.unconfirmed.incomplete
+            ),
+            (first, first),
+            "first={first}：下一批"
+        );
+        assert_eq!(
+            batch.input.contains("\"unconfirmedIncomplete\":true"),
+            first,
+            "first={first}：父轮汇总文本"
+        );
+        assert!(
+            evidence::valid_batch(&batch, &ResultLimits::default()),
+            "first={first}：批次自洽"
+        );
         assert_eq!(
             stored_bit(&m, BR),
             Some(first),
@@ -2170,5 +2189,74 @@ fn 每种运行载荷都带当前不完整结论且完整时不加字段() {
                 assert_eq!(reason, want, "{ctx}");
             }
         }
+    }
+}
+
+#[test]
+fn watch_快照只取本线程的运行_跨线程_run_id_不带别的运行的结论() {
+    for incomplete in [true, false] {
+        let (mut m, _) = fixture();
+        last_snapshot(&mut m);
+        if incomplete {
+            m.convergences
+                .ledgers
+                .get_mut(R)
+                .unwrap()
+                .mark_incomplete(crate::subagent_join::IncompleteReason::CoverageFull);
+            m.publish_unconfirmed_incomplete(R, &mut vec![]);
+        }
+        let own = m.child_watch_snapshot(P, Some(R), json!({}));
+        assert_eq!(
+            own.get("coverageIncomplete").is_some(),
+            incomplete,
+            "{incomplete}：前置，本线程"
+        );
+        let other = m.child_watch_snapshot("别的线程", Some(R), json!({"run": null}));
+        assert!(other.get("coverageIncomplete").is_none(), "{incomplete}");
+        assert!(other.get("unconfirmedIncomplete").is_none(), "{incomplete}");
+        assert_eq!(
+            other["children"]["runId"],
+            serde_json::Value::Null,
+            "{incomplete}"
+        );
+    }
+}
+
+#[test]
+fn 在线运行摘要带当前结论且完整时不加字段() {
+    for source in ["运行级原因", "仅批次位", "完整"] {
+        let (mut m, _) = fixture();
+        last_snapshot(&mut m);
+        let record = m.runs.runs.get_mut(R).unwrap();
+        match source {
+            "运行级原因" => {
+                record.unconfirmed_incomplete = Some(crate::subagent_join::IncompleteReason::CoverageFull)
+            }
+            "仅批次位" => {
+                record
+                    .subagent_join
+                    .as_mut()
+                    .unwrap()
+                    .result_coverage
+                    .as_mut()
+                    .unwrap()
+                    .unconfirmed_incomplete = true
+            }
+            _ => {}
+        }
+        let summary = serde_json::to_value(m.runs.runs[R].model_summary()).unwrap();
+        let want = match source {
+            "运行级原因" => (Some(json!("coverageFull")), Some(json!(true))),
+            "仅批次位" => (None, Some(json!(true))),
+            _ => (None, None),
+        };
+        assert_eq!(
+            (
+                summary.get("unconfirmedIncomplete").cloned(),
+                summary.get("coverageIncomplete").cloned()
+            ),
+            want,
+            "{source}"
+        );
     }
 }
