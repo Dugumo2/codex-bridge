@@ -6,7 +6,6 @@ import { wait } from "./wait";
 import { show } from "./show";
 import { ls } from "./ls";
 import { observeConvergence } from "./convergence";
-import { createCoverageTracker } from "./coverage";
 import { bounded } from "./wait-run";
 import { cleanupContexts, context, gate, thread } from "./test-fixtures/command-support";
 import { context as localContext, ledger, summary } from "./test-fixtures/cli-unit";
@@ -90,28 +89,6 @@ const lateSources: Array<{ name: string; event: (known: boolean) => [string, obj
     subagentJoin: k ? bit(join0) : join0 }], json: [undefined, true], text: BATCH_BIT },
 ];
 
-for (const json of [false, true]) for (const s of lateSources) for (const known of [true, false])
-test(`show --follow 读模型期间到达结论（${json ? "JSON" : "文本"}）：${s.name}，${known ? "得知不完整" : "完整"}`, async () => {
-  const t = localContext(dir, ["show", "abcd", "--follow", ...(json ? ["--json"] : [])]);
-  const watching = gate<void>();
-  let ended = false, late = false;
-  t.fake.handle = (m) => {
-    if (m === "broker/threads/list") return { threads: [summary()] };
-    if (m === "broker/threads/watch") { watching.resolve(); return { thread: summary(), ...base() }; }
-    if (ended && !late) { late = true; t.emit(...s.event(known)); }
-    if (m === "broker/runs/modelSummaries") return { runs: [] };
-    return { thread: summary(), ...base() };
-  };
-  const work = show(t.ctx);
-  await watching.wait();
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  ended = true;
-  t.emit("broker/run/ended", { run: final() });
-  expect(await bounded(work, 3000)).toBe(0);
-  expect(late).toBe(true);
-  if (json) expectJson(t.json.at(-1), ...(known ? s.json : [undefined, false] as [undefined, boolean]));
-  else expect(lastCoverage(t.notices)).toBe(known ? s.text : BATCH);
-});
 
 /** 在线 ls：broker 内存里的结论先于落盘；落盘记录可能还是完整的旧值，也可能还没写出。 */
 const liveFacts: Array<{ name: string; fields: object; disk: { reason: string | undefined; batch: boolean }; none: { reason?: string; flag?: true } }> = [
@@ -145,31 +122,14 @@ test(`ls 在线（${json ? "JSON" : "文本"}）：落盘${onDisk ? "仍为旧�
   }
 });
 
-test("覆盖结论暂存：目标未知时有界，只留最近 16 个运行", () => {
-  let target: string | null = null;
-  const tracker = createCoverageTracker(() => target);
-  for (let i = 0; i < 20; i++) expect(tracker.note(`run-${i}`, { unconfirmedIncomplete: "coverageFull" })).toBe(true);
-  expect(tracker.apply({}, "run-3")).toEqual({});
-  expect(tracker.apply({}, "run-4")).toEqual({ unconfirmedIncomplete: "coverageFull", coverageIncomplete: true });
-  target = "run-19";
-  expect(tracker.note("run-19", { coverageIncomplete: true })).toBe(false);
-  expect(tracker.apply({}, "run-4")).toEqual({});
-  expect(tracker.apply({}, "run-19")).toEqual({ unconfirmedIncomplete: "coverageFull", coverageIncomplete: true });
-});
-
-test("收敛观察器：目标未知时视图有界，目标确定后不缓存非目标运行", () => {
+test("收敛观察器：字段只取目标运行的视图", () => {
   let target: string | null = null;
   const observer = observeConvergence(new FakeRpc().rpc, () => target, () => {});
-  for (let i = 0; i < 20; i++) observer.accept({ runId: `run-${i}`, revision: 1, subagentJoin: join0 });
-  target = "run-3";
+  observer.accept({ runId: "run-19", revision: 1, subagentJoin: join0 });
+  observer.accept({ runId: "run-other", revision: 2, subagentJoin: bit(join0) });
   expect(observer.fields()).toEqual({});
   target = "run-19";
   expect(observer.fields()).toEqual({ subagentJoin: join0 });
-  observer.accept({ runId: "run-other", revision: 1, subagentJoin: join0 });
-  target = "run-4";
-  expect(observer.fields()).toEqual({});
-  target = "run-other";
-  expect(observer.fields()).toEqual({});
   observer.dispose();
 });
 

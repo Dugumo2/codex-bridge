@@ -1,7 +1,7 @@
 import type { BrokerRpc, RunResult } from "./contracts";
 import type { ConvergenceSummary, JoinPhase, TerminalReason, UnconfirmedIncompleteReason } from "./subagent-join-contracts";
 import { convergenceFields } from "./run-result";
-import { coverageLine, coverageVerdict, createCoverageTracker, evictExcept, incompleteLines } from "./coverage";
+import { coverageLine, coverageVerdict, incompleteLines } from "./coverage";
 
 const phases: Record<JoinPhase, string> = { running: "运行中", waitingSubtree: "等待子代理", preparingReconcile: "准备汇总",
   reconciling: "汇总中", finalCheck: "最终核实", released: "已释放", stopping: "异常收尾", abnormal: "异常收尾" };
@@ -55,69 +55,56 @@ export function convergenceLines(run: ConvergenceSummary & Pick<Partial<RunResul
   return lines;
 }
 
-/** 先订阅再取快照；同运行 revision 只前进，防止快照与迟到通知倒退阶段。 */
+/** 先订阅再取快照；同运行 revision 只前进，防止快照与迟到通知倒退阶段。
+ *  实时文本尽力而为、以最终结果为准：只照目标运行最新一份载荷里 broker 给的值显示，不跨消息记覆盖。 */
 export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | undefined, notice: (line: string) => void) {
   type Fields = ConvergenceSummary & Pick<Partial<RunResult>, "convergenceConfig" | "executionConfig">;
+  // 动态摘要按运行缓存（有上限）：协调通知可先于首个快照到达。覆盖结论不跨消息记。
   const views = new Map<string, { revision: number; fields: Fields }>();
-  // broker 在每个运行载荷里带当前覆盖结论；目标运行一经得知即粘住，实时、待答与终态都经同一合成。
-  const coverage = createCoverageTracker(runId);
   let printed = "";
   let active = true;
-  const current = () => {
-    const id = runId();
-    const view = id ? views.get(id) : undefined;
-    return { view, fields: coverage.apply(view?.fields ?? {}, id) };
-  };
-  const display = () => {
-    const { view, fields } = current();
-    if (!view && !coverageVerdict(fields).incomplete) return;
+  const current = (): Fields => views.get(runId() ?? "")?.fields ?? {};
+  const print = (fields: Fields) => {
     const text = convergenceLines(fields).join("\n");
     if (text && text !== printed) { printed = text; for (const line of text.split("\n")) notice(line); }
   };
-  const accept = (view: { runId?: string; revision?: number; run?: RunResult | null } & Fields, quiet = false) => {
-    if (!active || !view.runId) return;
-    // 快照顶层与其中的运行记录各自是 broker 给的值，分别取或，顶层缺省或假位不能盖掉记录。
-    coverage.note(view.runId, view);
-    if (view.run) coverage.note(view.runId, view.run);
-    // 目标确定后只留目标运行的视图；确定前有界暂存。
-    const target = runId();
-    if (target) {
-      for (const key of views.keys()) if (key !== target) views.delete(key);
-      if (view.runId !== target) return;
-    }
-    // revision 只排定动态摘要的先后：无 revision 的快照只在该运行还没有视图时作底，带 revision 的更新总能覆盖它。
-    const revision = Number.isSafeInteger(view.revision) ? view.revision! : -1;
-    const previous = views.get(view.runId);
+  const display = () => { if (views.has(runId() ?? "")) print(current()); };
+  const accept = (raw: { runId?: string; revision?: number; run?: RunResult | null } & Fields, quiet = false) => {
+    if (!active || !raw.runId) return;
+    // revision 只排定动态摘要的先后：无 revision 的快照只在还没有视图时作底，带 revision 的更新总能覆盖它。
+    const revision = Number.isSafeInteger(raw.revision) ? raw.revision! : -1;
+    const previous = views.get(raw.runId);
     if (!previous || revision > previous.revision) {
-      // childChanged 可不带协调摘要；缺省字段不能抹掉已知的同运行事实。
-      views.set(view.runId, { revision, fields: { ...previous?.fields, ...convergenceFields(view),
-        convergenceConfig: previous?.fields.convergenceConfig ?? view.convergenceConfig,
-        executionConfig: previous?.fields.executionConfig ?? view.executionConfig } });
-      evictExcept(views, 16, null);
+      // childChanged 可不带协调摘要，缺省字段沿用同运行的动态摘要；覆盖结论只取本条载荷。
+      const { unconfirmedIncomplete: _r, coverageIncomplete: _c, ...kept } = previous?.fields ?? {};
+      views.set(raw.runId, { revision, fields: { ...kept, ...convergenceFields(raw),
+        convergenceConfig: previous?.fields.convergenceConfig ?? raw.convergenceConfig,
+        executionConfig: previous?.fields.executionConfig ?? raw.executionConfig } });
+      if (views.size > 16) views.delete(views.keys().next().value!);
     } else {
       // 配置在同一运行内不可变；迟到／同 revision 快照可补齐配置，但不能倒退动态摘要。
-      previous.fields.convergenceConfig ??= view.convergenceConfig;
-      previous.fields.executionConfig ??= view.executionConfig;
+      previous.fields.convergenceConfig ??= raw.convergenceConfig;
+      previous.fields.executionConfig ??= raw.executionConfig;
     }
     if (!quiet) display();
   };
   const offs = ["broker/run/convergenceChanged", "broker/run/childChanged"].map((method) => rpc.on(method, (raw) => {
     if (raw && typeof raw === "object") accept(raw as Parameters<typeof accept>[0]);
   }));
-  offs.push(rpc.on("broker/run/updated", (raw) => {
-    const view = raw as { runId?: string; unconfirmedIncomplete?: UnconfirmedIncompleteReason | null; coverageIncomplete?: true } | null;
-    if (active && coverage.note(view?.runId, view)) display();
-  }));
-  const fields = () => convergenceFields(current().fields);
   const watchedRpc: BrokerRpc = { ...rpc, async request<T>(method: string, params?: unknown, options?: Parameters<BrokerRpc["request"]>[2]): Promise<T> {
     const result = await rpc.request<T>(method, params, options);
     if (method === "broker/threads/watch" && result && typeof result === "object") {
-      const view = result as { run?: RunResult; revision?: number } & ConvergenceSummary;
-      if (view.run) accept({ ...view.run, ...view, runId: view.run.runId });
+      const snapshot = result as { run?: RunResult; revision?: number } & ConvergenceSummary;
+      if (snapshot.run) accept({ ...snapshot.run, ...snapshot, runId: snapshot.run.runId });
     }
     return result;
   } };
-  /** 终态记录也并入目标运行已知的结论，再交统一出口渲染。 */
-  const apply = <T extends RunResult>(run: T): T => coverage.apply(run, runId());
-  return { accept, rpc: watchedRpc, fields, apply, display, dispose: () => { active = false; for (const off of offs) off(); views.clear(); coverage.clear(); } };
+  const freeze = () => { active = false; for (const off of offs.splice(0)) off(); };
+  return { accept, rpc: watchedRpc, display,
+    /** 目标运行最新视图的原始字段，交给最终出口现取后合成。 */
+    view: current,
+    fields: () => convergenceFields(current()),
+    /** 最终出口：不完整或未能确认时补打一次（与已打出的相同则不重复）。 */
+    settle: (fields: Fields) => { const { incomplete, unknown } = coverageVerdict(fields); if (incomplete || unknown) print(fields); },
+    freeze, dispose: () => { freeze(); views.clear(); } };
 }

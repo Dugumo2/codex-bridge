@@ -2,6 +2,7 @@ import { showSubagents } from "./subagents";
 import { convergenceFields, resultTurn, selectedResultFields } from "./run-result";
 import { convergenceLines, observeConvergence } from "./convergence";
 import { coverageJson, coverageVerdict, incompleteLines } from "./coverage";
+import { finalCoverage } from "./final-coverage";
 import { observeUpstreamErrors, upstreamResultFields } from "./upstream-errors";
 import { CxbError, EXIT, rpcFailure, type BrokerRpc, type InboxItem, type InboxWaitReply, type RunResult, type ThreadSummary } from "./contracts";
 import { presentItem, safeLine } from "./inbox";
@@ -74,15 +75,20 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
     superseded = true;
     replace();
   });
-  const outputSuperseded = () => {
+  // 最终输出前按原 runId 现取一次 broker 当前值，只在剩余期限内。
+  const target = (id: string) => ({ threadId: ref.threadId, runId: id, workspaceDir: ctx.workspace.workspaceDir,
+    timeoutMs: Math.max(0, deadline - performance.now()), signal });
+  const outputSuperseded = async () => {
     decided = true;
     selected?.();
-    const known = convergence.fields();
-    // 实时尚未显示的已知不完整在退出前补打一次（与已打出的相同则不重复）。
-    if (coverageVerdict(known).incomplete) convergence.display();
+    convergence.freeze();
+    const view = convergence.view();
+    const known = runId ? await finalCoverage(rpc, target(runId), view) : view;
+    const { incomplete, unknown } = coverageVerdict(known);
+    convergence.settle(known);
     ctx.out.notice("[cxb] 本次等待已被同一线程的新等待接替，已退出。");
     ctx.out.resultJson({ ok: false, command: "wait", waitFor: "thread", threadId: ref.threadId,
-      shortId: ref.shortId, event: "superseded", superseded: true, ...(coverageVerdict(known).incomplete ? coverageJson(known) : {}) });
+      shortId: ref.shortId, event: "superseded", superseded: true, ...(incomplete || unknown ? coverageJson(known) : {}) });
     return EXIT.IDLE;
   };
   let snapshot: { thread: ThreadSummary; run: RunResult | null; pending: InboxItem[]; revision?: number } & import("./subagent-join-contracts").ConvergenceSummary & TreeSnapshot | undefined;
@@ -137,14 +143,16 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
   signal.addEventListener("abort", abort, { once: true });
   if (signal.aborted) abort();
   let running: Promise<RunResult> | undefined;
-  const outputPending = (items: InboxItem[]) => {
-    if (superseded) return outputSuperseded();
+  const outputPending = async (items: InboxItem[]) => {
+    if (superseded) return await outputSuperseded();
     decided = true;
     selected?.();
+    convergence.freeze();
+    const known = await finalCoverage(rpc, target(runId!), convergence.view());
     const rendered = renderPending(items, { threadId: ref.threadId, shortId: label });
     ctx.out.result(rendered.text);
-    for (const line of convergenceLines(convergence.fields(), items.length)) ctx.out.notice(line);
-    ctx.out.resultJson({ ...rendered.json as object, ...convergence.fields(), ...upstream.fields(),
+    for (const line of convergenceLines(known, items.length)) ctx.out.notice(line);
+    ctx.out.resultJson({ ...rendered.json as object, ...convergenceFields(known), ...upstream.fields(),
       ...(tree ? { tree: tree.current(snapshot?.run) } : {}) });
     return EXIT.WAITING_RESPONSE;
   };
@@ -154,7 +162,7 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
     runId = snapshot!.run?.runId ?? snapshot!.thread.lastRunId;
     // 同批接替时首快照只记不显示，接替出口再按已知结论输出。
     convergence.accept({ ...snapshot!.run, ...snapshot, runId: runId ?? undefined }, superseded);
-    if (superseded) return outputSuperseded();
+    if (superseded) return await outputSuperseded();
     if (snapshot!.run) snapshot!.run = upstream.apply(snapshot!.run);
     else upstream.refresh();
     if (!runId) throw new CxbError("NOT_FOUND", "线程没有运行记录", { id });
@@ -164,7 +172,7 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
     }
     // 快照、缓冲、实时三处事项统一只认目标运行（别的运行的事项不能让 wait 误退 5）。
     const initial = snapshot!.pending.filter((i) => i.kind !== "guardian" && i.runId === runId);
-    if (initial.length) return outputPending(initial);
+    if (initial.length) return await outputPending(initial);
     for (const item of buffered) accept(item);
     buffered.length = 0;
     followChild(snapshot!.run?.runId === runId ? snapshot!.run?.reviewThreadId : null);
@@ -177,19 +185,20 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
       timeoutMs: treeMode ? Math.max(0, Math.ceil(deadline - performance.now())) + 1 : Math.max(0, deadline - performance.now()), signal: controller.signal,
       log: (text) => ctx.out.progress(text) });
     const winner = await Promise.race([pending.then((items) => ({ items })), running.then((run) => ({ run })), failure, replacement]);
-    if (superseded || "superseded" in winner) return outputSuperseded();
-    if ("items" in winner) return outputPending(winner.items);
+    if (superseded || "superseded" in winner) return await outputSuperseded();
+    if ("items" in winner) return await outputPending(winner.items);
     // 从这里开始已选定结果出口；输出期间及 finally 收束期间的迟到通知不再改变结果。
     decided = true;
     selected?.();
-    const run = convergence.apply(upstream.apply(winner.run));
-    const code = exitCodeForRun(run);
+    const chosen = upstream.apply(winner.run);
+    const code = exitCodeForRun(chosen);
     // 树模式的等待裁决到此结束。补读与总等待分阶段，原始期限只限制补读预算。
     // 观察器先冻结，迟到事项、接替、快照和正文回包都不能改变已选出口。
     if (tree) {
-      if (code === EXIT.CODEX_FAILED) upstream.failure(run);
+      if (code === EXIT.CODEX_FAILED) upstream.failure(chosen);
       tree.dispose(); convergence.dispose(); upstream.dispose();
-    }
+    } else convergence.freeze();
+    const run = await finalCoverage(rpc, target(runId), chosen);
     if (isUnconfirmedRun(run)) {
       if (code === EXIT.CODEX_FAILED) upstream.failure(run);
       for (const line of incompleteLines(run)) ctx.out.notice(line);
@@ -227,7 +236,7 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
       ...(finalTree ? { tree: finalTree } : {}) });
     return code;
   } catch (error) {
-    if (!decided && superseded) return outputSuperseded();
+    if (!decided && superseded) return await outputSuperseded();
     decided = true;
     throw error;
   } finally {
