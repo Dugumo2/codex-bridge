@@ -348,9 +348,11 @@ test("wait 正常结束：剩余期限短于现取上限时，现取在期限内
   const b = brokerState(null);
   b.disk = (d) => ledger(d, [truthRun(final(), "reason")]);
   b.fail = () => new Promise(() => {});
+  const started = performance.now();
   const out = await waitExit("end", false).run(false, b, { name: "短期限", form: null, args: ["--timeout", "3"] });
   expect(out.code).toBe(0);
   expect(lastCoverage(out.notices)).toBe(BATCH_FULL);
+  expect(performance.now() - started).toBeLessThan(4500);
 }, 15_000);
 
 test("run 结束：剩余期限短于现取上限时，现取按剩余期限超时退到记录，不拖过命令期限", async () => {
