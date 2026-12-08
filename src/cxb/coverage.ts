@@ -15,19 +15,17 @@ const reasons: Record<UnconfirmedIncompleteReason, string> = {
 
 const isReason = (value: unknown): value is UnconfirmedIncompleteReason =>
   typeof value === "string" && Object.prototype.hasOwnProperty.call(reasons, value);
-const COUNTS = ["epoch", "total", "available", "truncated", "unavailable", "omitted"] as const;
-
-/** 覆盖字段类型是否合法：原因只认已知字符串，结论只认 true，批次要有计数与布尔不完整位；不合法按拿不到处理。 */
+/** 只校验决定结论的字段：原因只认已知字符串，结论只认 true，批次不完整位只认布尔；缺省都按「没有」处理（旧版记录没有这些字段）。不合法按拿不到处理。 */
 export function coverageValid(source: unknown): boolean {
   if (!source || typeof source !== "object") return false;
   const s = source as Record<string, unknown>;
   if (s.unconfirmedIncomplete != null && !isReason(s.unconfirmedIncomplete)) return false;
   if (s.coverageIncomplete !== undefined && s.coverageIncomplete !== true) return false;
   const batch = (s.subagentJoin as { resultCoverage?: unknown } | null | undefined)?.resultCoverage;
-  if (batch === undefined) return true;
-  if (!batch || typeof batch !== "object") return false;
-  const b = batch as Record<string, unknown>;
-  return typeof b.unconfirmedIncomplete === "boolean" && COUNTS.every((key) => typeof b[key] === "number");
+  if (batch == null) return true;
+  if (typeof batch !== "object") return false;
+  const bit = (batch as Record<string, unknown>).unconfirmedIncomplete;
+  return bit === undefined || typeof bit === "boolean";
 }
 
 /** 去掉覆盖证据（不属于本运行的已选结果用），其余字段原样。 */
@@ -51,8 +49,10 @@ export function coverageLine(run: Source): string | undefined {
   const { batch, reason, incomplete, unknown } = coverageVerdict(run);
   const why = reason ? `（${reasons[reason]}）` : "";
   if (!batch) return reason ? `结果覆盖：首次汇总前已确定统计不完整${why}` : incomplete ? "结果覆盖：统计不完整" : unknown ? "结果覆盖：统计未能确认" : undefined;
-  const count = batch.unconfirmed ?? 0;
-  return `结果覆盖：批次 ${batch.epoch}，共 ${batch.total} 项，可用 ${batch.available}，截断 ${batch.truncated}，不可用 ${batch.unavailable}，省略 ${batch.omitted}，归属未确认 ${incomplete ? `至少 ${count}` : count}（列出 ${batch.unconfirmedListed ?? 0}）${incomplete ? "；统计不完整" : unknown ? "；统计未能确认" : ""}${why}`;
+  const count = batch.unconfirmed ?? 0, listed = batch.unconfirmedListed ?? 0;
+  // 没有归属未确认、也不是不完整时不加这一段，完整运行的覆盖行与旧版逐字相同。
+  const unconfirmed = incomplete || count > 0 || listed > 0 ? `，归属未确认 ${incomplete ? `至少 ${count}` : count}（列出 ${listed}）` : "";
+  return `结果覆盖：批次 ${batch.epoch}，共 ${batch.total} 项，可用 ${batch.available}，截断 ${batch.truncated}，不可用 ${batch.unavailable}，省略 ${batch.omitted}${unconfirmed}${incomplete ? "；统计不完整" : unknown ? "；统计未能确认" : ""}${why}`;
 }
 
 /** 不展示协调摘要的出口只在统计不完整或未能确认时给覆盖行，完整时输出不变。 */
