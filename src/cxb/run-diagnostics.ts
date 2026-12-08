@@ -34,7 +34,7 @@ export function createDiagnosticStore() {
     if (!incoming.runId) return false;
     const id = incoming.runId;
     // 运行级不完整一经确定不撤回：独立于诊断版本，保留首个原因。
-    incomplete.note(id, incoming.unconfirmedIncomplete);
+    incomplete.note(id, incoming);
     // 终态与诊断版本独立接纳，旧版 ended 也不能被运行中快照吞掉。
     if (incoming.state === "ended" || incoming.state === "lost") {
       const previous = terminals.get(id);
