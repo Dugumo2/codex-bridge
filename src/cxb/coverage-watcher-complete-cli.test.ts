@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { wait } from "./wait";
+import { show } from "./show";
 import { createRunHandler } from "./run";
 import { observeConvergence } from "./convergence";
 import { bounded } from "./wait-run";
@@ -173,4 +174,68 @@ test(`run --detach（${json ? "JSON" : "文本"}）：交接快照后${known ? "
     if (json) expectJson(t.json[0], known ? "coverageFull" : undefined, known);
     else expect(lastCoverage(t.notices)).toBe(known ? BATCH_FULL : BATCH);
   } finally { if (oldHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = oldHome; }
+});
+
+/** 原因只随终态记录到达（观察器从未见到）：终态文本仍须经统一出口给出不完整。 */
+const endedRecord = (known: boolean) => runResult({ state: "ended", status: "interrupted", interruptReason: "stallTimeout", stopOutcome: "unconfirmed",
+  turns: [], turnsTotal: 0, ...(known ? { unconfirmedIncomplete: "coverageFull" as const } : {}) });
+
+for (const known of [true, false]) test(`wait 停止未确认（文本）：原因只在终态记录里，${known ? "带" : "无"}`, async () => {
+  const c = context(["wait", "abcd1234"]);
+  const watching = gate<void>();
+  let watches = 0;
+  c.fake.handle = (m) => {
+    if (m === "broker/threads/list") return { threads: [thread()] };
+    if (++watches === 2) watching.resolve();
+    return { thread: thread(), run: runResult({ state: "running", status: null }), pending: [] };
+  };
+  const work = wait(c.ctx);
+  await watching.wait();
+  c.fake.emit("broker/run/ended", { run: endedRecord(known) });
+  await bounded(work, 2000);
+  expect(lastCoverage(c.notices)).toBe(known ? FULL : undefined);
+  c.checkClean();
+});
+
+for (const known of [true, false]) test(`run 停止未确认（文本）：原因只在终态记录里，${known ? "带" : "无"}`, async () => {
+  mkdirSync(join(dir, "home"));
+  const oldHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = join(dir, "home");
+  try {
+    const t = localContext(dir, ["run", "提示", "--timeout", "5"]);
+    t.ctx.connect = async () => ({ rpc: t.fake.rpc, launched: false, close: async () => {},
+      handshake: { userAgent: "模拟", brokerVersion: "0.1", protocolVersion: 1, epoch: 1, server: { kind: "private" } } });
+    const watching = gate<void>();
+    t.fake.handle = (m) => {
+      if (m === "thread/start") return { thread: { id: "thread-test" } };
+      if (m === "broker/threads/annotate") return { shortId: "abcd1234" };
+      if (m === "turn/start") return { runId: "run-test" };
+      if (m === "broker/threads/list") return { threads: [summary()] };
+      if (m === "broker/runs/modelSummaries") return { runs: [] };
+      if (m === "broker/threads/watch") { watching.resolve(); return { thread: summary(), run: runResult({ state: "running", status: null, turns: [], turnsTotal: 0 }), pending: [] }; }
+      return {};
+    };
+    const work = createRunHandler(fakeServerRequests())(t.ctx);
+    await watching.wait();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    t.emit("broker/run/ended", { run: endedRecord(known) });
+    await bounded(work, 3000);
+    expect(lastCoverage(t.notices)).toBe(known ? FULL : undefined);
+  } finally { if (oldHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = oldHome; }
+});
+
+for (const known of [true, false]) test(`show --follow（文本）：原因只在终态记录里，${known ? "带" : "无"}`, async () => {
+  const t = localContext(dir, ["show", "abcd", "--follow"]);
+  const watching = gate<void>();
+  t.fake.handle = (m) => {
+    if (m === "broker/threads/list") return { threads: [summary()] };
+    if (m === "broker/threads/watch") watching.resolve();
+    return { thread: summary(), run: runResult({ state: "running", status: null }) };
+  };
+  const work = show(t.ctx);
+  await watching.wait();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  t.emit("broker/run/ended", { run: { ...endedRecord(known), stopOutcome: undefined, interruptReason: null, status: "completed" } });
+  expect(await bounded(work, 3000)).toBe(0);
+  expect(lastCoverage(t.notices)).toBe(known ? FULL : undefined);
 });
