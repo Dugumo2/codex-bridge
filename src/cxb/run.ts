@@ -539,7 +539,7 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
         result = await bounded(waiting, remaining(), controller.signal);
       } else result = first;
     }
-    result = upstream.apply(result);
+    result = convergence.apply(upstream.apply(result));
     finished = true;
     const code = exitCodeForRun(result);
     if (isUnconfirmedRun(result)) {

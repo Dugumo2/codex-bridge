@@ -203,9 +203,14 @@ impl Machine {
             return;
         }
         if let Some(record) = self.runs.runs.get_mut(&token.run_id) {
-            // 运行级已确定的不完整只增不减，新批次合并确定位。
+            // 运行级原因与旧批次的不完整位只增不减，新批次合并确定位。
             let sticky = record.unconfirmed_incomplete.is_some();
             if let Some(join) = record.subagent_join.as_mut() {
+                let sticky = sticky
+                    || join
+                        .result_coverage
+                        .as_ref()
+                        .is_some_and(|c| c.unconfirmed_incomplete);
                 let mut coverage = batch.coverage.clone();
                 coverage.unconfirmed_incomplete |= sticky;
                 join.result_coverage = Some(coverage);

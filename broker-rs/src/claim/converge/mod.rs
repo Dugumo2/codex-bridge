@@ -153,6 +153,9 @@ impl Machine {
         params["runId"] = serde_json::json!(run);
         params["rootThreadId"] = serde_json::json!(context.identity.logical_root_thread_id);
         params["revision"] = serde_json::json!(context.revision);
+        if let Some(object) = params.as_object_mut() {
+            object.extend(self.coverage_fields(run));
+        }
         let message = crate::proto::notification("broker/run/convergenceChanged", Some(params));
         for conn in self.run_recipients(run) {
             self.send_ext(conn, message.clone(), actions);

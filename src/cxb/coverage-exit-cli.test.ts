@@ -8,7 +8,6 @@ import { stop } from "./stop";
 import { ls } from "./ls";
 import { createRunHandler } from "./run";
 import { observeConvergence } from "./convergence";
-import { createDiagnosticStore } from "./run-diagnostics";
 import { convergenceFields } from "./run-result";
 import { bounded } from "./wait-run";
 import { cleanupContexts, context, gate, item, thread } from "./test-fixtures/command-support";
@@ -67,7 +66,7 @@ const incomplete = { runId: "run-test", diagnosticRevision: 1, state: "running",
 const unconfirmed = { runId: "run-test", diagnosticRevision: 2, state: "stopping", status: null, interruptReason: "stallTimeout", stopOutcome: "unconfirmed" };
 
 test("统一出口：运行级原因与批次位取或，首个原因优先，完整时不变", async () => {
-  const { coverageJson, coverageLine, coverageVerdict, createIncompleteMemo, incompleteLines } = await import("./coverage");
+  const { coverageJson, coverageLine, coverageVerdict, createCoverageTracker, incompleteLines } = await import("./coverage");
   const bit = (v: boolean): SubagentJoin => ({ ...join0, resultCoverage: { ...join0.resultCoverage!, unconfirmedIncomplete: v } });
   expect(coverageVerdict({}).incomplete).toBe(false);
   expect(coverageVerdict({ subagentJoin: bit(false) }).incomplete).toBe(false);
@@ -84,18 +83,15 @@ test("统一出口：运行级原因与批次位取或，首个原因优先，�
   expect(coverageJson({ subagentJoin: plain, unconfirmedIncomplete: "unresolvedGaps" })).toEqual({ subagentJoin: bit(true), unconfirmedIncomplete: "unresolvedGaps" });
   expect(plain.resultCoverage!.unconfirmedIncomplete).toBe(false);
   expect(coverageJson({})).toEqual({});
-  const memo = createIncompleteMemo(1);
-  memo.note("a", { unconfirmedIncomplete: "coverageFull" }); memo.note("a", { unconfirmedIncomplete: "unresolvedGaps" });
-  expect(memo.apply({}, "a")).toEqual({ unconfirmedIncomplete: "coverageFull" });
-  expect(memo.apply({ unconfirmedIncomplete: "suspectGapsFull" as const }, "a")).toEqual({ unconfirmedIncomplete: "suspectGapsFull" });
-  memo.note("b", { unconfirmedIncomplete: "unresolvedGaps" });
-  expect(memo.apply({}, "a")).toEqual({});
+  const tracker = createCoverageTracker(() => "a");
+  tracker.note("a", { unconfirmedIncomplete: "coverageFull" }); tracker.note("a", { unconfirmedIncomplete: "unresolvedGaps" });
+  expect(tracker.apply({}, "a")).toEqual({ unconfirmedIncomplete: "coverageFull", coverageIncomplete: true });
+  expect(tracker.apply({ unconfirmedIncomplete: "suspectGapsFull" as const }, "a") as object).toEqual({ unconfirmedIncomplete: "suspectGapsFull", coverageIncomplete: true });
+  tracker.note("b", { unconfirmedIncomplete: "unresolvedGaps" });
+  expect(tracker.apply({}, "b")).toEqual({});
 });
 
-test("来源合成：诊断缓存与收敛观察器都把仅由运行更新送达的原因并入同一结论", () => {
-  const store = createDiagnosticStore();
-  store.accept(incomplete as never);
-  expectJson(convergenceFields(store.merge(joined(false, { diagnosticRevision: 0 }))), true);
+test("来源合成：收敛观察器把仅由运行更新送达的原因并入同一结论", () => {
   const fake = new FakeRpc(), notices: string[] = [];
   const observer = observeConvergence(fake.rpc, () => "run-test", (line) => notices.push(line));
   observer.accept({ runId: "run-test", revision: 1, subagentJoin: released });

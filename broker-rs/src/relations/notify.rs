@@ -58,6 +58,9 @@ impl Machine {
                 target.extend(fields);
             }
         }
+        if let Some(target) = params.as_object_mut() {
+            target.extend(self.coverage_fields(run));
+        }
         let message = crate::proto::notification("broker/run/childChanged", Some(params));
         for conn in self.run_recipients(run) {
             self.send_ext(conn, message.clone(), actions);
@@ -131,6 +134,9 @@ impl Machine {
                 if let Ok(Value::Object(fields)) = serde_json::to_value(summary) {
                     object.extend(fields);
                 }
+            }
+            if let Some(run) = run.as_deref() {
+                object.extend(self.coverage_fields(run));
             }
             object.insert("children".into(), children);
             object.insert("revision".into(), json!(context.map_or(0, |c| c.revision)));

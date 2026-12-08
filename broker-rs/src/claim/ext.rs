@@ -1096,26 +1096,27 @@ impl Machine {
         let Some(record) = self.runs.runs.get(run) else {
             return;
         };
-        let message = proto::notification(
-            "broker/run/updated",
-            Some(json!({
-                "runId": run,
-                "threadId": record.thread_id,
-                "diagnosticRevision": record.diagnostic_revision,
-                "upstreamError": record.upstream_error,
-                "lastProgressAt": record.last_progress_at,
-                "state": record.state,
-                "status": record.status,
-                "interruptReason": record.interrupt_reason,
-                "stopOutcome": record.stop_outcome,
-                "stopCheck": record.stop_check,
-                "stall": record.stall,
-                "stopDiagnostics": record.stop_diagnostics,
-                "childUpstreamErrors": record.child_upstream_errors,
-                "childUpstreamError": child,
-                "unconfirmedIncomplete": record.unconfirmed_incomplete,
-            })),
-        );
+        let mut params = json!({
+            "runId": run,
+            "threadId": record.thread_id,
+            "diagnosticRevision": record.diagnostic_revision,
+            "upstreamError": record.upstream_error,
+            "lastProgressAt": record.last_progress_at,
+            "state": record.state,
+            "status": record.status,
+            "interruptReason": record.interrupt_reason,
+            "stopOutcome": record.stop_outcome,
+            "stopCheck": record.stop_check,
+            "stall": record.stall,
+            "stopDiagnostics": record.stop_diagnostics,
+            "childUpstreamErrors": record.child_upstream_errors,
+            "childUpstreamError": child,
+            "unconfirmedIncomplete": record.unconfirmed_incomplete,
+        });
+        if let Some(object) = params.as_object_mut() {
+            object.extend(self.coverage_fields(run));
+        }
+        let message = proto::notification("broker/run/updated", Some(params));
         for &conn in recipients {
             self.send_ext(conn, message.clone(), actions);
         }

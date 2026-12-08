@@ -722,6 +722,27 @@ impl Machine {
 
     /// 不完整一经确定即写进运行记录：运行级原因，已有批次时同置覆盖位；每运行至多一条带来源日志。
     /// 以运行记录为去重依据，取不到记录时不算已发布。
+    /// 对外运行载荷统一带的当前覆盖结论（运行级原因 ∨ 批次位，两者都只增不减）；完整时不加字段。
+    pub(crate) fn coverage_fields(&self, run: &str) -> serde_json::Map<String, serde_json::Value> {
+        let mut fields = serde_json::Map::new();
+        let Some(record) = self.runs.runs.get(run) else {
+            return fields;
+        };
+        let batch = record
+            .subagent_join
+            .as_ref()
+            .and_then(|j| j.result_coverage.as_ref())
+            .is_some_and(|c| c.unconfirmed_incomplete);
+        if record.unconfirmed_incomplete.is_none() && !batch {
+            return fields;
+        }
+        fields.insert("coverageIncomplete".into(), serde_json::json!(true));
+        if let Some(reason) = record.unconfirmed_incomplete {
+            fields.insert("unconfirmedIncomplete".into(), serde_json::json!(reason));
+        }
+        fields
+    }
+
     pub(crate) fn publish_unconfirmed_incomplete(&mut self, run: &str, actions: &mut Vec<Action>) {
         let Some(ledger) = self.convergences.ledgers.get(run) else {
             return;

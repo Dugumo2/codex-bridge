@@ -1,7 +1,7 @@
 import type { BrokerRpc, RunResult } from "./contracts";
 import type { ConvergenceSummary, JoinPhase, TerminalReason, UnconfirmedIncompleteReason } from "./subagent-join-contracts";
 import { convergenceFields } from "./run-result";
-import { coverageLine, coverageVerdict, createIncompleteMemo, evictExcept, incompleteLines } from "./coverage";
+import { coverageLine, coverageVerdict, createCoverageTracker, evictExcept, incompleteLines } from "./coverage";
 
 const phases: Record<JoinPhase, string> = { running: "运行中", waitingSubtree: "等待子代理", preparingReconcile: "准备汇总",
   reconciling: "汇总中", finalCheck: "最终核实", released: "已释放", stopping: "异常收尾", abnormal: "异常收尾" };
@@ -59,14 +59,14 @@ export function convergenceLines(run: ConvergenceSummary & Pick<Partial<RunResul
 export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | undefined, notice: (line: string) => void) {
   type Fields = ConvergenceSummary & Pick<Partial<RunResult>, "convergenceConfig" | "executionConfig">;
   const views = new Map<string, { revision: number; fields: Fields }>();
-  // 不完整可能来自快照、阶段通知或只由 broker/run/updated 送达；目标运行一经得知即粘住，实时与终态都经同一合成。
-  const incomplete = createIncompleteMemo(16, runId);
+  // broker 在每个运行载荷里带当前覆盖结论；目标运行一经得知即粘住，实时、待答与终态都经同一合成。
+  const coverage = createCoverageTracker(runId);
   let printed = "";
   let active = true;
   const current = () => {
     const id = runId();
     const view = id ? views.get(id) : undefined;
-    return { view, fields: incomplete.apply(view?.fields ?? {}, id) };
+    return { view, fields: coverage.apply(view?.fields ?? {}, id) };
   };
   const display = () => {
     const { view, fields } = current();
@@ -74,9 +74,11 @@ export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | 
     const text = convergenceLines(fields).join("\n");
     if (text && text !== printed) { printed = text; for (const line of text.split("\n")) notice(line); }
   };
-  const accept = (view: { runId?: string; revision?: number } & Fields) => {
+  const accept = (view: { runId?: string; revision?: number; run?: RunResult | null } & Fields) => {
     if (!active || !view.runId) return;
-    incomplete.note(view.runId, view);
+    // 快照顶层与其中的运行记录各自是 broker 给的值，分别取或，顶层缺省或假位不能盖掉记录。
+    coverage.note(view.runId, view);
+    if (view.run) coverage.note(view.runId, view.run);
     // revision 只排定动态摘要的先后：无 revision 的快照只在该运行还没有视图时作底，带 revision 的更新总能覆盖它。
     const revision = Number.isSafeInteger(view.revision) ? view.revision! : -1;
     const previous = views.get(view.runId);
@@ -97,8 +99,8 @@ export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | 
     if (raw && typeof raw === "object") accept(raw as Parameters<typeof accept>[0]);
   }));
   offs.push(rpc.on("broker/run/updated", (raw) => {
-    const view = raw as { runId?: string; unconfirmedIncomplete?: UnconfirmedIncompleteReason | null } | null;
-    if (active && incomplete.note(view?.runId, view)) display();
+    const view = raw as { runId?: string; unconfirmedIncomplete?: UnconfirmedIncompleteReason | null; coverageIncomplete?: true } | null;
+    if (active && coverage.note(view?.runId, view)) display();
   }));
   const fields = () => convergenceFields(current().fields);
   const watchedRpc: BrokerRpc = { ...rpc, async request<T>(method: string, params?: unknown, options?: Parameters<BrokerRpc["request"]>[2]): Promise<T> {
@@ -109,5 +111,7 @@ export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | 
     }
     return result;
   } };
-  return { accept, rpc: watchedRpc, fields, dispose: () => { active = false; for (const off of offs) off(); views.clear(); incomplete.clear(); } };
+  /** 终态记录也并入目标运行已知的结论，再交统一出口渲染。 */
+  const apply = <T extends RunResult>(run: T): T => coverage.apply(run, runId());
+  return { accept, rpc: watchedRpc, fields, apply, dispose: () => { active = false; for (const off of offs) off(); views.clear(); coverage.clear(); } };
 }

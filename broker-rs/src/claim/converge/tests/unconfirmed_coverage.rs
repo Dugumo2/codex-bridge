@@ -2032,3 +2032,143 @@ fn 证据到期中途回收时缺口已着落不带不完整() {
     assert_eq!(ended_incomplete(&actions), serde_json::Value::Null);
     assert!(incomplete_logs(&actions).is_empty());
 }
+
+// ─── broker 作唯一权威来源：结论单调且随每种运行载荷送达 ─────────────
+
+fn read_batch(m: &mut Machine, token: &ConvergeToken, open_gap: bool) {
+    use crate::claim::subagent_reconcile::tests::R as BR;
+    let facts = m
+        .runs
+        .reconciliation
+        .harness
+        .as_mut()
+        .unwrap()
+        .facts
+        .get_mut(BR)
+        .unwrap();
+    facts.result_refs[0].available = false;
+    facts.unconfirmed.incomplete = open_gap;
+    let mut actions = vec![];
+    let id = m.read_child_results(token.clone(), 1, ResultLimits::default(), &mut actions);
+    assert_ne!(id, BatchReadId::DISABLED);
+    m.drive_child_results(&mut actions);
+    let batch = m.take_child_results(token).unwrap();
+    assert_eq!(
+        batch.coverage.unconfirmed_incomplete, open_gap,
+        "前置：批次快照"
+    );
+    m.child_results_done(token.clone(), id, batch, &mut vec![]);
+}
+
+fn stored_bit(m: &Machine, run: &str) -> Option<bool> {
+    m.runs.runs[run]
+        .subagent_join
+        .as_ref()
+        .and_then(|j| j.result_coverage.as_ref())
+        .map(|c| c.unconfirmed_incomplete)
+}
+
+#[test]
+fn 批次不完整位一经置上之后的批次不回落() {
+    use crate::claim::subagent_reconcile::tests::R as BR;
+    for first in [true, false] {
+        let (mut m, token) = crate::claim::subagent_reconcile::tests::fixture(1);
+        read_batch(&mut m, &token, first);
+        assert_eq!(stored_bit(&m, BR), Some(first), "first={first}：首批");
+        read_batch(&mut m, &token, false);
+        assert_eq!(
+            stored_bit(&m, BR),
+            Some(first),
+            "first={first}：缺口着落后的下一批"
+        );
+    }
+}
+
+/// 收敛变更、成员变更、运行更新、watch 快照四种载荷（发给扩展连接 1）。
+fn payloads(m: &mut Machine) -> Vec<(String, serde_json::Value)> {
+    let mut actions = vec![];
+    m.notify_convergence_changed(R, &mut actions);
+    m.notify_child_changed(R, C, &mut actions);
+    m.notify_run_diagnostic_snapshot(R, &[1], None, &mut actions);
+    let mut sent: Vec<_> = actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Send { conn: 1, message } => Some((
+                message["method"].as_str().unwrap_or_default().to_owned(),
+                message["params"].clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    sent.push((
+        "watch".into(),
+        m.child_watch_snapshot(P, Some(R), json!({})),
+    ));
+    sent
+}
+
+#[test]
+fn 每种运行载荷都带当前不完整结论且完整时不加字段() {
+    for source in ["运行级原因", "仅批次位", "完整"] {
+        let (mut m, _) = fixture();
+        last_snapshot(&mut m);
+        match source {
+            "运行级原因" => {
+                m.convergences
+                    .ledgers
+                    .get_mut(R)
+                    .unwrap()
+                    .mark_incomplete(crate::subagent_join::IncompleteReason::CoverageFull);
+                m.publish_unconfirmed_incomplete(R, &mut vec![]);
+            }
+            "仅批次位" => {
+                m.runs
+                    .runs
+                    .get_mut(R)
+                    .unwrap()
+                    .subagent_join
+                    .as_mut()
+                    .unwrap()
+                    .result_coverage
+                    .as_mut()
+                    .unwrap()
+                    .unconfirmed_incomplete = true;
+            }
+            _ => {}
+        }
+        let sent = payloads(&mut m);
+        let methods: Vec<_> = sent.iter().map(|(method, _)| method.as_str()).collect();
+        assert_eq!(
+            methods,
+            [
+                "broker/run/convergenceChanged",
+                "broker/run/childChanged",
+                "broker/run/updated",
+                "watch"
+            ],
+            "{source}：前置"
+        );
+        for (method, params) in &sent {
+            let ctx = format!("{source} {method}");
+            let reason = params
+                .get("unconfirmedIncomplete")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            if source == "完整" {
+                assert!(params.get("coverageIncomplete").is_none(), "{ctx}");
+                if method != "broker/run/updated" {
+                    assert!(params.get("unconfirmedIncomplete").is_none(), "{ctx}");
+                }
+                assert_eq!(reason, serde_json::Value::Null, "{ctx}");
+            } else {
+                assert_eq!(params["coverageIncomplete"], json!(true), "{ctx}");
+                let want = if source == "运行级原因" {
+                    json!("coverageFull")
+                } else {
+                    serde_json::Value::Null
+                };
+                assert_eq!(reason, want, "{ctx}");
+            }
+        }
+    }
+}

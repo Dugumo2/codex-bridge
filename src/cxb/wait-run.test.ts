@@ -6,6 +6,7 @@ import { exitCodeForRun, waitRun as rawWaitRun } from "./wait-run";
 import type { WaitRun } from "./contracts";
 import { FakeRpc, runResult } from "./test-fixtures/run-fakes";
 import { convergenceFields } from "./run-result";
+import { observeConvergence } from "./convergence";
 
 const opts = { threadId: "thread-test", runId: "run-test", timeoutMs: 1000 };
 const pending = new Map<AbortController, Promise<unknown>>();
@@ -166,15 +167,17 @@ test("退出码优先级：私有与共享刹车均为九，其余遵守运行�
   expect(exitCodeForRun(runResult({ state: "lost", status: "completed" }))).toBe(0);
 });
 
-test("停止未确认提前返回时 wait --json 带上等待中已确定的运行级不完整", async () => {
+test("停止未确认提前返回时 wait --json 带上等待中已确定的运行级不完整（经收敛观察器合成）", async () => {
   for (const known of [true, false]) {
     const fake = new FakeRpc();
     fake.handle = () => ({ run: runResult({ state: "running", status: null }) });
+    const observer = observeConvergence(fake.rpc, () => opts.runId, () => {});
     const waiting = waitRun(fake.rpc, opts);
     await new Promise<void>((resolve) => setImmediate(resolve));
     if (known) fake.emit("broker/run/updated", { runId: opts.runId, diagnosticRevision: 1, state: "running", status: null, unconfirmedIncomplete: "coverageFull" });
     fake.emit("broker/run/updated", { runId: opts.runId, diagnosticRevision: 2, state: "stopping", status: null, interruptReason: "stallTimeout", stopOutcome: "unconfirmed" });
-    const json = convergenceFields(await waiting);
+    const json = convergenceFields(observer.apply(await waiting));
+    observer.dispose();
     if (known) expect(json).toHaveProperty("unconfirmedIncomplete", "coverageFull");
     else expect(json).not.toHaveProperty("unconfirmedIncomplete");
   }
