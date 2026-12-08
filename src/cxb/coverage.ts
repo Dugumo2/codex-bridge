@@ -13,10 +13,35 @@ const reasons: Record<UnconfirmedIncompleteReason, string> = {
   unresolvedGaps: "定稿时仍有轮未绑定或登记",
 };
 
+const isReason = (value: unknown): value is UnconfirmedIncompleteReason =>
+  typeof value === "string" && Object.prototype.hasOwnProperty.call(reasons, value);
+const COUNTS = ["epoch", "total", "available", "truncated", "unavailable", "omitted"] as const;
+
+/** 覆盖字段类型是否合法：原因只认已知字符串，结论只认 true，批次要有计数与布尔不完整位；不合法按拿不到处理。 */
+export function coverageValid(source: unknown): boolean {
+  if (!source || typeof source !== "object") return false;
+  const s = source as Record<string, unknown>;
+  if (s.unconfirmedIncomplete != null && !isReason(s.unconfirmedIncomplete)) return false;
+  if (s.coverageIncomplete !== undefined && s.coverageIncomplete !== true) return false;
+  const batch = (s.subagentJoin as { resultCoverage?: unknown } | null | undefined)?.resultCoverage;
+  if (batch === undefined) return true;
+  if (!batch || typeof batch !== "object") return false;
+  const b = batch as Record<string, unknown>;
+  return typeof b.unconfirmedIncomplete === "boolean" && COUNTS.every((key) => typeof b[key] === "number");
+}
+
+/** 去掉覆盖证据（不属于本运行的已选结果用），其余字段原样。 */
+export function withoutCoverage<T extends Source>(run: T): T {
+  const { unconfirmedIncomplete: _reason, coverageIncomplete: _flag, coverageUnknown: _unknown, ...rest } = run;
+  const batch = rest.subagentJoin?.resultCoverage;
+  return (batch?.unconfirmedIncomplete
+    ? { ...rest, subagentJoin: { ...rest.subagentJoin!, resultCoverage: { ...batch, unconfirmedIncomplete: false } } } : rest) as T;
+}
+
 /** 唯一取值：运行级原因、批次不完整位与 broker 结论取或；原因只认首个，未确定时缺省。 */
 export function coverageVerdict(run: Source) {
   const batch = run.subagentJoin?.resultCoverage;
-  const reason = run.unconfirmedIncomplete ?? undefined;
+  const reason = isReason(run.unconfirmedIncomplete) ? run.unconfirmedIncomplete : undefined;
   const incomplete = reason !== undefined || batch?.unconfirmedIncomplete === true || run.coverageIncomplete === true;
   return { batch, reason, incomplete, unknown: !incomplete && run.coverageUnknown === true };
 }

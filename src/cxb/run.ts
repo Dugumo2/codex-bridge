@@ -491,12 +491,14 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
       { signal: controller.signal, timeoutMs: Math.min(30_000, remaining() ?? 30_000) }), remaining(), controller.signal);
       if (result.outcome !== "runEnded") {
         handedOver = true;
-        // 交接不重置协调期限；订阅后取同运行快照，补齐待答／detach 的展示。
-        const view = await request<{ run?: RunResult; revision?: number } & import("./subagent-join-contracts").ConvergenceSummary>("broker/threads/watch", { threadId, runId });
-        convergence.accept({ ...view.run, ...view, runId });
-        if (view.run) upstream.apply(view.run);
-        const health = await request<{ survivesParentJob: boolean }>("broker/health", {});
-        if (!health.survivesParentJob) out.notice("当前环境下 broker 可能随本命令所在的进程组一起退出，托管不保证可靠");
+        // 交接不重置协调期限；订阅后取同运行快照，补齐待答／detach 的展示。交接已成功，补取失败不改变交接结果（取消照常传出）。
+        try {
+          const view = await request<{ run?: RunResult; revision?: number } & import("./subagent-join-contracts").ConvergenceSummary>("broker/threads/watch", { threadId, runId });
+          convergence.accept({ ...view.run, ...view, runId });
+          if (view.run) upstream.apply(view.run);
+          const health = await request<{ survivesParentJob: boolean }>("broker/health", {});
+          if (!health.survivesParentJob) out.notice("当前环境下 broker 可能随本命令所在的进程组一起退出，托管不保证可靠");
+        } catch (error) { if (error instanceof CxbError && error.code === "INTERRUPTED") throw error; }
       }
       return result;
     };
@@ -507,10 +509,11 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
       const transferred = await handover();
       if (transferred.outcome !== "runEnded") {
         convergence.freeze();
+        const fields = upstream.fields();
         const known = await finalCoverage(rpc, target(), convergence.view());
         convergence.settle(known);
         out.result(`${threadId} ${shortId} ${runId} 运行中\n`);
-        out.resultJson({ threadId, shortId, runId, status: "running", ...convergenceFields(known), ...upstream.fields() });
+        out.resultJson({ threadId, shortId, runId, status: "running", ...convergenceFields(known), ...fields });
         return EXIT.OK;
       }
       // 交接恰逢运行结束：已就绪的结果直接用，否则按共用等待补全，再照常输出与退出。
@@ -537,11 +540,12 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
         if (transferred.outcome !== "runEnded") {
           waitController.abort();
           convergence.freeze();
+          const fields = upstream.fields();
           const known = await finalCoverage(rpc, target(), convergence.view());
           const rendered = deps.renderPending(transferred.pending, { threadId, shortId });
           out.result(rendered.text);
           for (const line of convergenceLines(known, transferred.pending.length)) out.notice(line);
-          if (rendered.json && typeof rendered.json === "object") out.resultJson({ ...rendered.json, ...convergenceFields(known), ...upstream.fields() });
+          if (rendered.json && typeof rendered.json === "object") out.resultJson({ ...rendered.json, ...convergenceFields(known), ...fields });
           return EXIT.WAITING_RESPONSE;
         }
         result = await bounded(waiting, remaining(), controller.signal);

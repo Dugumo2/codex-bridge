@@ -451,7 +451,14 @@ async function follow(ctx: CommandContext, rpc: BrokerRpc, ref: ThreadRef, signa
     const final = await Promise.race([waiting, failure]);
     // 订阅子线程的请求有自身期限，取消与断线经 failure 收束。
     if (switching) await Promise.race([switching, failure]);
-    const model = await Promise.race([readThreadModel(ctx, ref, async () => rpc, snapshot.thread.model), failure]);
+    // 已取得终态：读模型遇断线或坏记录不丢最终输出（取消照常传出）。
+    const keep = (error: unknown) => { if (error instanceof CxbError && error.code === "INTERRUPTED") throw error; };
+    const indexModel = snapshot.thread.model;
+    const model = await readThreadModel(ctx, ref, async () => rpc, indexModel).catch((error: unknown) => {
+      keep(error);
+      ctx.out.notice("本地账本无法读取，模型来源降级为线程索引");
+      return threadModelDisplay(ref.threadId, indexModel, [], []);
+    });
     // 最终输出前按本运行现取一次 broker 当前值（含 terminal:false 的最后一行）。
     convergence.freeze();
     const chosen = final ? upstream.apply(final) : final;
