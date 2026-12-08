@@ -377,3 +377,31 @@ for (const json of [false, true]) test(`释放后 watch revision 回落0，再�
     expect(watches).toBe(4); c.checkClean();
   } finally { await c.cancel(); await work.catch(() => undefined); clearTimeout(timer); timerSpy.mockRestore(); }
 });
+
+test("最终现取挂起到上限（broker 已回收运行）时子正文补读不被挤掉，总耗时不超过命令期限", async () => {
+  const c = context(["wait", "abcd1234", "--tree", "--json"]), fetching = gate<void>();
+  c.ctx.parsed.globals.timeout = 2;
+  handle(c); const original = c.fake.handle;
+  const slow = (value: unknown) => new Promise((resolve) => setTimeout(() => resolve(value), 300));
+  let byRun = 0;
+  c.fake.handle = (method, params: any) => {
+    // 第一次按 runId 的 watch 取到已结束的运行；第二次即最终现取：运行已被回收，broker 一直不回包。
+    if (method === "broker/threads/watch" && params?.runId && ++byRun > 1) { fetching.resolve(); return new Promise(() => {}); }
+    // 子正文补读较慢，只有与现取同时开始才赶得上期限。
+    if (method === "thread/turns/list") return slow({ data: [{ id: "child-turn", status: "completed" }], nextCursor: null });
+    if (method === "thread/items/list") return slow({ data: [{ turnId: "child-turn", item: { type: "agentMessage", text: "子结果", phase: "final_answer" } }], nextCursor: null });
+    return original(method, params);
+  };
+  const started = performance.now();
+  try {
+    expect(await watchdog(wait(c.ctx))).toBe(0);
+    const elapsed = performance.now() - started;
+    await fetching.wait();
+    expect(c.json).toHaveLength(1);
+    expect(c.json[0]).toMatchObject({ ok: true, result: "中文结果",
+      tree: { nodes: [{ threadId: "child", result: { availability: "available", output: "子结果" } }],
+        outputCoverage: { total: 1, available: 1, truncated: 0, unavailable: 0, omitted: 0 } } });
+    expect(elapsed).toBeLessThan(2000 + 250);
+    c.checkClean();
+  } finally { await c.cancel(); }
+});
