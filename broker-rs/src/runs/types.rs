@@ -213,6 +213,7 @@ pub enum DiagnosticField {
     ChildUpstreamErrors,
     StopOutcome,
     StopCheck,
+    UnconfirmedIncomplete,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -387,6 +388,9 @@ pub struct RunRecord {
     pub auto_turns_started: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_join: Option<crate::subagent_join::SubagentJoin>,
+    /// 归属未确认统计一经确定不完整即记原因；不依赖收尾出口或关闭期日志，旧记录缺省。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unconfirmed_incomplete: Option<crate::subagent_join::IncompleteReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_budget: Option<crate::subagent_join::RunBudget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -459,6 +463,10 @@ pub struct RunModelSummary<'a> {
     pub current_turn_id: Option<&'a str>,
     pub last_turn: Option<ModelTurn<'a>>,
     pub pending_reroute: Option<&'a PendingReroute>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unconfirmed_incomplete: Option<crate::subagent_join::IncompleteReason>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub coverage_incomplete: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -476,6 +484,15 @@ pub struct ModelTurn<'a> {
 }
 
 impl RunRecord {
+    /// 统计不完整的当前结论：运行级原因 ∨ 批次位，两者都只增不减。
+    pub fn coverage_incomplete(&self) -> bool {
+        self.unconfirmed_incomplete.is_some()
+            || self
+                .subagent_join
+                .as_ref()
+                .and_then(|j| j.result_coverage.as_ref())
+                .is_some_and(|c| c.unconfirmed_incomplete)
+    }
     pub fn model_summary(&self) -> RunModelSummary<'_> {
         RunModelSummary {
             upstream_error: self.upstream_error.as_ref(),
@@ -498,6 +515,8 @@ impl RunRecord {
                 reroute: turn.reroute.as_ref(),
             }),
             pending_reroute: self.pending_reroute.as_ref(),
+            unconfirmed_incomplete: self.unconfirmed_incomplete,
+            coverage_incomplete: self.coverage_incomplete(),
         }
     }
 }

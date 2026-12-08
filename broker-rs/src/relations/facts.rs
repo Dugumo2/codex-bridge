@@ -2121,10 +2121,28 @@ impl Machine {
             return;
         }
         let now = self.clock.mono_ms;
+        let live_before: std::collections::BTreeMap<String, u64> = self
+            .relations
+            .aux
+            .live_turn_starts
+            .iter()
+            .filter(|((live_thread, _), _)| live_thread == thread)
+            .map(|((_, turn), (_, seq))| (turn.clone(), *seq))
+            .collect();
+        let mut lost: Vec<(String, String, u64)> = Vec::new();
         let aux = &mut self.relations.aux;
         if !aux.observed.contains_key(thread) {
             if aux.observed.len() >= MAX_OBSERVED_THREADS {
                 if let Some(oldest) = aux.observed_order.pop_front() {
+                    let oldest_live: Vec<(String, u64)> = aux
+                        .live_turn_starts
+                        .iter()
+                        .filter(|((live_thread, _), _)| live_thread == &oldest)
+                        .map(|((_, turn), (_, seq))| (turn.clone(), *seq))
+                        .collect();
+                    for (turn, seq) in oldest_live {
+                        lost.push((oldest.clone(), turn, seq));
+                    }
                     aux.observed.remove(&oldest);
                     aux.live_turn_starts
                         .retain(|(thread, _), _| thread != &oldest);
@@ -2149,12 +2167,18 @@ impl Machine {
                 });
                 while list.len() > MAX_OBSERVED_TURNS {
                     if let Some(old) = list.pop_front() {
+                        if let Some(seq) = live_before.get(&old.turn) {
+                            lost.push((thread.to_owned(), old.turn.clone(), *seq));
+                        }
                         aux.live_turn_starts.remove(&(thread.into(), old.turn));
                     }
                 }
                 (true, true)
             }
         };
+        for (lost_thread, lost_turn, seq) in lost {
+            self.convergence_evidence_lost(&lost_thread, &lost_turn, Some(seq));
+        }
         self.send_input_gate_observe_turn(thread, turn, completed, actions);
         // 配对重试必须先于事件标志去重：发现回查已恢复有效观察，但 started/completed 可能均未变化。
         self.retry_v2_pairing(thread, actions);
@@ -2486,9 +2510,9 @@ impl Machine {
     }
 
     /// 运行已结束且请求、清理屏障均结算后，回收上下文及其附属记录。
-    pub(crate) fn prune_contexts(&mut self) {
-        let stale: Vec<String> = self
-            .relations
+    /// 本步末尾会回收的上下文：已撤销、无清理与请求、无认领、运行已定案且不再留树。
+    pub(crate) fn reclaimable_contexts(&self) -> Vec<String> {
+        self.relations
             .contexts
             .iter()
             .filter(|(run, c)| {
@@ -2513,8 +2537,20 @@ impl Machine {
                     && !self.tree_busy(Some(&c.identity.execution_thread_id))
             })
             .map(|(r, _)| r.clone())
-            .collect();
+            .collect()
+    }
+
+    /// 结束通知发出前先定稿本步将回收的账本，在线结果才带得上不完整。
+    pub(crate) fn finalize_reclaimable_ledgers(&mut self) {
+        for run in self.reclaimable_contexts() {
+            self.finalize_unconfirmed_ledger(&run);
+        }
+    }
+
+    pub(crate) fn prune_contexts(&mut self) {
+        let stale = self.reclaimable_contexts();
         for run in stale {
+            self.finalize_unconfirmed_ledger(&run);
             self.relations.contexts.remove(&run);
             self.forget_evicted_run(&run);
             self.relations
@@ -2606,6 +2642,9 @@ impl Machine {
             activity: self.member_activity(run, thread),
             pending_requests: self.member_pending(run, thread),
             active_goal: self.records.get(thread).map(|r| r.goal_active),
+            joined_seq: old
+                .as_ref()
+                .map_or(self.relations.aux.observation_seq, |m| m.joined_seq),
         };
         if old.as_ref() == Some(&member) {
             return;

@@ -254,6 +254,8 @@ pub struct MemberState {
     pub activity: MemberActivity,
     pub pending_requests: usize,
     pub active_goal: Option<bool>,
+    /// 首次入册时的观察序号；刷新成员时保留，用来排除入册前已经开始或回读到的轮。
+    pub joined_seq: u64,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Authority {

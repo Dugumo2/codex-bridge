@@ -1,6 +1,7 @@
 import type { BrokerRpc, RunResult } from "./contracts";
-import type { ConvergenceSummary, JoinPhase, TerminalReason } from "./subagent-join-contracts";
+import type { ConvergenceSummary, JoinPhase, TerminalReason, UnconfirmedIncompleteReason } from "./subagent-join-contracts";
 import { convergenceFields } from "./run-result";
+import { coverageLine, coverageVerdict, incompleteLines } from "./coverage";
 
 const phases: Record<JoinPhase, string> = { running: "运行中", waitingSubtree: "等待子代理", preparingReconcile: "准备汇总",
   reconciling: "汇总中", finalCheck: "最终核实", released: "已释放", stopping: "异常收尾", abnormal: "异常收尾" };
@@ -35,16 +36,14 @@ export function convergenceLines(run: ConvergenceSummary & Pick<Partial<RunResul
   const lines: string[] = [];
   // broker 只在本运行确有子代理派生／跟进时按需启用协调并写 subagentJoin；没有时普通运行输出保持原样。
   const join = run.subagentJoin;
-  if (!join) return lines;
+  if (!join) return incompleteLines(run);
   lines.push(`运行协调：${phases[join.phase]}${pending > 0 ? `；等待回答（${pending} 项）` : ""}；唤醒 ${join.wakeupsStarted}/${run.convergenceConfig?.maxWakeups ?? 5} 次，提交 ${join.wakeupAttempts} 次，重试 ${join.startRetriesUsed} 次`);
   if (join.phase === "waitingSubtree" && run.convergenceDiagnostic) {
     lines.push(`正在等待：${gates[run.convergenceDiagnostic.gate] ?? "收敛条件核实"}`);
   }
   lines.push(`收敛期限：${join.deadlineAt === 0 ? "尚未开始收敛计时" : new Date(join.deadlineAt).toISOString()}；工作批次 ${join.workEpoch}，已投递 ${join.deliveredEpoch}，已汇总 ${join.reconciledEpoch}`);
-  if (join.resultCoverage) {
-    const c = join.resultCoverage;
-    lines.push(`结果覆盖：批次 ${c.epoch}，共 ${c.total} 项，可用 ${c.available}，截断 ${c.truncated}，不可用 ${c.unavailable}，省略 ${c.omitted}`);
-  }
+  const coverage = coverageLine(run);
+  if (coverage) lines.push(coverage);
   if (join.terminalReason) lines.push(`终态原因：${reasons[join.terminalReason]}（${join.terminalReason}）`);
   if (join.automaticControlRevoked) lines.push("自动汇总权限已撤销");
   if (run.autoTurnsStarted !== undefined) lines.push(`自动父轮：${run.autoTurnsStarted}/${run.convergenceConfig?.maxAutoTurns ?? 50}`);
@@ -56,33 +55,38 @@ export function convergenceLines(run: ConvergenceSummary & Pick<Partial<RunResul
   return lines;
 }
 
-/** 先订阅再取快照；同运行 revision 只前进，防止快照与迟到通知倒退阶段。 */
+/** 先订阅再取快照；同运行 revision 只前进，防止快照与迟到通知倒退阶段。
+ *  实时文本尽力而为、以最终结果为准：只照目标运行最新一份载荷里 broker 给的值显示，不跨消息记覆盖。 */
 export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | undefined, notice: (line: string) => void) {
   type Fields = ConvergenceSummary & Pick<Partial<RunResult>, "convergenceConfig" | "executionConfig">;
+  // 动态摘要按运行缓存（有上限）：协调通知可先于首个快照到达。覆盖结论不跨消息记。
   const views = new Map<string, { revision: number; fields: Fields }>();
   let printed = "";
   let active = true;
-  const display = () => {
-    const view = views.get(runId() ?? "");
-    if (!view) return;
-    const text = convergenceLines(view.fields).join("\n");
+  const current = (): Fields => views.get(runId() ?? "")?.fields ?? {};
+  const print = (fields: Fields) => {
+    const text = convergenceLines(fields).join("\n");
     if (text && text !== printed) { printed = text; for (const line of text.split("\n")) notice(line); }
   };
-  const accept = (view: { runId?: string; revision?: number } & Fields) => {
-    if (!active || !view.runId || !Number.isSafeInteger(view.revision)) return;
-    const previous = views.get(view.runId);
-    if (!previous || view.revision! > previous.revision) {
-      // childChanged 可不带协调摘要；缺省字段不能抹掉已知的同运行事实。
-      views.set(view.runId, { revision: view.revision!, fields: { ...previous?.fields, ...convergenceFields(view),
-        convergenceConfig: previous?.fields.convergenceConfig ?? view.convergenceConfig,
-        executionConfig: previous?.fields.executionConfig ?? view.executionConfig } });
+  const display = () => { if (views.has(runId() ?? "")) print(current()); };
+  const accept = (raw: { runId?: string; revision?: number; run?: RunResult | null } & Fields, quiet = false) => {
+    if (!active || !raw.runId) return;
+    // revision 只排定动态摘要的先后：无 revision 的快照只在还没有视图时作底，带 revision 的更新总能覆盖它。
+    const revision = Number.isSafeInteger(raw.revision) ? raw.revision! : -1;
+    const previous = views.get(raw.runId);
+    if (!previous || revision > previous.revision) {
+      // childChanged 可不带协调摘要，缺省字段沿用同运行的动态摘要；覆盖结论只取本条载荷。
+      const { unconfirmedIncomplete: _r, coverageIncomplete: _c, ...kept } = previous?.fields ?? {};
+      views.set(raw.runId, { revision, fields: { ...kept, ...convergenceFields(raw),
+        convergenceConfig: previous?.fields.convergenceConfig ?? raw.convergenceConfig,
+        executionConfig: previous?.fields.executionConfig ?? raw.executionConfig } });
       if (views.size > 16) views.delete(views.keys().next().value!);
     } else {
       // 配置在同一运行内不可变；迟到／同 revision 快照可补齐配置，但不能倒退动态摘要。
-      previous.fields.convergenceConfig ??= view.convergenceConfig;
-      previous.fields.executionConfig ??= view.executionConfig;
+      previous.fields.convergenceConfig ??= raw.convergenceConfig;
+      previous.fields.executionConfig ??= raw.executionConfig;
     }
-    display();
+    if (!quiet) display();
   };
   const offs = ["broker/run/convergenceChanged", "broker/run/childChanged"].map((method) => rpc.on(method, (raw) => {
     if (raw && typeof raw === "object") accept(raw as Parameters<typeof accept>[0]);
@@ -90,10 +94,17 @@ export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | 
   const watchedRpc: BrokerRpc = { ...rpc, async request<T>(method: string, params?: unknown, options?: Parameters<BrokerRpc["request"]>[2]): Promise<T> {
     const result = await rpc.request<T>(method, params, options);
     if (method === "broker/threads/watch" && result && typeof result === "object") {
-      const view = result as { run?: RunResult; revision?: number } & ConvergenceSummary;
-      if (view.run) accept({ ...view.run, ...view, runId: view.run.runId });
+      const snapshot = result as { run?: RunResult; revision?: number } & ConvergenceSummary;
+      if (snapshot.run) accept({ ...snapshot.run, ...snapshot, runId: snapshot.run.runId });
     }
     return result;
   } };
-  return { accept, rpc: watchedRpc, fields: () => convergenceFields(views.get(runId() ?? "")?.fields ?? {}), dispose: () => { active = false; for (const off of offs) off(); views.clear(); } };
+  const freeze = () => { active = false; for (const off of offs.splice(0)) off(); };
+  return { accept, rpc: watchedRpc, display,
+    /** 目标运行最新视图的原始字段，交给最终出口现取后合成。 */
+    view: current,
+    fields: () => convergenceFields(current()),
+    /** 最终出口：不完整或未能确认时补打一次（与已打出的相同则不重复）。 */
+    settle: (fields: Fields) => { const { incomplete, unknown } = coverageVerdict(fields); if (incomplete || unknown) print(fields); },
+    freeze, dispose: () => { freeze(); views.clear(); } };
 }

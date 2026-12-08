@@ -65,6 +65,7 @@ pub(crate) fn build_batch(
     total: usize,
     items: impl IntoIterator<Item = ReconcileItem>,
     limits: &ResultLimits,
+    unconfirmed: &UnconfirmedCoverage,
 ) -> Option<ReconcileBatch> {
     let cap = limits.total_bytes.min(65536);
     if cap < PROMPT.len() + FOOTER_RESERVE {
@@ -75,6 +76,8 @@ pub(crate) fn build_batch(
     let mut coverage = ResultCoverage {
         epoch,
         total,
+        unconfirmed: unconfirmed.rows.len(),
+        unconfirmed_incomplete: unconfirmed.incomplete,
         ..Default::default()
     };
     for item in items {
@@ -94,6 +97,38 @@ pub(crate) fn build_batch(
         kept.push(item);
     }
     coverage.omitted = total.checked_sub(kept.len())?;
+    // 正文优先：归属未确认的行只使用正文后的剩余预算，单次最多 2KiB / 32 行。
+    // 行体只含定位和状态，不含输出正文；listed 减少不改变活动 omitted。
+    let mut section_bytes = 0usize;
+    let mut listed_unconfirmed = 0usize;
+    for ((thread, turn), row) in &unconfirmed.rows {
+        if listed_unconfirmed >= 32 {
+            break;
+        }
+        let status = match row.result_status {
+            ActivityResultStatus::Completed => "completed",
+            ActivityResultStatus::Failed => "failed",
+            ActivityResultStatus::Interrupted => "interrupted",
+            ActivityResultStatus::Shutdown => "shutdown",
+            ActivityResultStatus::Unavailable => "unavailable",
+        };
+        let line = serde_json::json!({
+            "thread": thread,
+            "turn": turn,
+            "parent": row.parent,
+            "status": status,
+        })
+        .to_string();
+        let line_len = line.len() + 1;
+        if input.len() + line_len + FOOTER_RESERVE > cap || section_bytes + line_len > 2048 {
+            break;
+        }
+        input.push_str(&line);
+        input.push('\n');
+        section_bytes += line_len;
+        listed_unconfirmed += 1;
+    }
+    coverage.unconfirmed_listed = listed_unconfirmed;
     // 保留的条目就是有界清单；未逐项列出的活动用确切遗漏总数披露。
     input.push_str("覆盖统计（omitted 为未列出活动数）：");
     input.push_str(&json_bounded(&coverage, FOOTER_RESERVE - 96)?);
@@ -108,6 +143,7 @@ pub(crate) fn build_batch(
         input,
         omitted: coverage.omitted,
         coverage,
+        unconfirmed: unconfirmed.clone(),
     })
 }
 
@@ -127,6 +163,7 @@ pub(crate) fn valid_batch(batch: &ReconcileBatch, limits: &ResultLimits) -> bool
         batch.coverage.total,
         batch.items.clone(),
         limits,
+        &batch.unconfirmed,
     )
     .is_some_and(|rebuilt| rebuilt == *batch)
 }

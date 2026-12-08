@@ -757,3 +757,45 @@ fn subagent_join_运行中限制停树产生的中断不能覆盖原异常() {
         );
     }
 }
+
+#[test]
+fn 树停止阶段变更也带当前不完整结论() {
+    for known in [true, false] {
+        let mut s = Sim::new();
+        s.call(2, "broker/threads/watch", json!({"threadId": P}));
+        s.spawn_v1("子甲", "派生1", "子轮1");
+        s.never.insert("子甲".into());
+        s.turn_completed(P, T, "completed");
+        s.advance(40_000);
+        assert_eq!(s.record().stop_outcome, Some(StopOutcome::Unconfirmed));
+        if known {
+            s.m.runs.runs.get_mut(R).unwrap().unconfirmed_incomplete =
+                Some(crate::subagent_join::IncompleteReason::CoverageFull);
+        }
+        s.never.clear();
+        let before = s.log.len();
+        s.advance(15_000);
+        let changed: Vec<_> = s.log[before..]
+            .iter()
+            .filter_map(|a| match a {
+                Action::Send { message, .. }
+                    if message["method"] == "broker/run/childChanged"
+                        && message["params"]["stopPhase"] == "confirmed" =>
+                {
+                    Some(message["params"].clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!changed.is_empty(), "known={known}：前置");
+        for params in changed {
+            if known {
+                assert_eq!(params["coverageIncomplete"], json!(true));
+                assert_eq!(params["unconfirmedIncomplete"], json!("coverageFull"));
+            } else {
+                assert!(params.get("coverageIncomplete").is_none());
+                assert!(params.get("unconfirmedIncomplete").is_none());
+            }
+        }
+    }
+}

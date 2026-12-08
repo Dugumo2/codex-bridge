@@ -23,6 +23,8 @@ import { childEntry, showSubagents, subagentRefusal } from "./subagents";
 import { bounded, exitCodeForRun, waitRun } from "./wait-run";
 import { convergenceFields, resultPending, resultTurn, selectedResultFields } from "./run-result";
 import { convergenceLines, observeConvergence } from "./convergence";
+import { incompleteLines } from "./coverage";
+import { finalCoverage } from "./final-coverage";
 import { observeUpstreamErrors, upstreamResultFields } from "./upstream-errors";
 import { isUnconfirmedRun } from "./run-diagnostics";
 import { collectSubagentHandoff } from "./subagent-handoff";
@@ -489,21 +491,29 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
       { signal: controller.signal, timeoutMs: Math.min(30_000, remaining() ?? 30_000) }), remaining(), controller.signal);
       if (result.outcome !== "runEnded") {
         handedOver = true;
-        // 交接不重置协调期限；订阅后取同运行快照，补齐待答／detach 的展示。
-        const view = await request<{ run?: RunResult; revision?: number } & import("./subagent-join-contracts").ConvergenceSummary>("broker/threads/watch", { threadId, runId });
-        convergence.accept({ ...view.run, ...view, runId });
-        if (view.run) upstream.apply(view.run);
-        const health = await request<{ survivesParentJob: boolean }>("broker/health", {});
-        if (!health.survivesParentJob) out.notice("当前环境下 broker 可能随本命令所在的进程组一起退出，托管不保证可靠");
+        // 交接不重置协调期限；订阅后取同运行快照，补齐待答／detach 的展示。交接已成功，补取失败不改变交接结果（取消照常传出）。
+        try {
+          const view = await request<{ run?: RunResult; revision?: number } & import("./subagent-join-contracts").ConvergenceSummary>("broker/threads/watch", { threadId, runId });
+          convergence.accept({ ...view.run, ...view, runId });
+          if (view.run) upstream.apply(view.run);
+          const health = await request<{ survivesParentJob: boolean }>("broker/health", {});
+          if (!health.survivesParentJob) out.notice("当前环境下 broker 可能随本命令所在的进程组一起退出，托管不保证可靠");
+        } catch (error) { if (error instanceof CxbError && error.code === "INTERRUPTED") throw error; }
       }
       return result;
     };
+    // 最终输出前按本运行现取一次 broker 当前值，只在剩余期限内。
+    const target = () => ({ threadId: threadId!, runId: runId!, workspaceDir: ctx.workspace.workspaceDir, timeoutMs: remaining(), signal: controller.signal });
     let result: RunResult;
     if (options.detach) {
       const transferred = await handover();
       if (transferred.outcome !== "runEnded") {
+        convergence.freeze();
+        const fields = upstream.fields();
+        const known = await finalCoverage(rpc, target(), convergence.view());
+        convergence.settle(known);
         out.result(`${threadId} ${shortId} ${runId} 运行中\n`);
-        out.resultJson({ threadId, shortId, runId, status: "running", ...convergence.fields(), ...upstream.fields() });
+        out.resultJson({ threadId, shortId, runId, status: "running", ...convergenceFields(known), ...fields });
         return EXIT.OK;
       }
       // 交接恰逢运行结束：已就绪的结果直接用，否则按共用等待补全，再照常输出与退出。
@@ -529,20 +539,25 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
         const transferred = await handover();
         if (transferred.outcome !== "runEnded") {
           waitController.abort();
+          convergence.freeze();
+          const fields = upstream.fields();
+          const known = await finalCoverage(rpc, target(), convergence.view());
           const rendered = deps.renderPending(transferred.pending, { threadId, shortId });
           out.result(rendered.text);
-          for (const line of convergenceLines(convergence.fields(), transferred.pending.length)) out.notice(line);
-          if (rendered.json && typeof rendered.json === "object") out.resultJson({ ...rendered.json, ...convergence.fields(), ...upstream.fields() });
+          for (const line of convergenceLines(known, transferred.pending.length)) out.notice(line);
+          if (rendered.json && typeof rendered.json === "object") out.resultJson({ ...rendered.json, ...convergenceFields(known), ...fields });
           return EXIT.WAITING_RESPONSE;
         }
         result = await bounded(waiting, remaining(), controller.signal);
       } else result = first;
     }
-    result = upstream.apply(result);
+    convergence.freeze();
+    result = await finalCoverage(rpc, target(), upstream.apply(result));
     finished = true;
     const code = exitCodeForRun(result);
     if (isUnconfirmedRun(result)) {
       if (code === EXIT.CODEX_FAILED) upstream.failure(result);
+      for (const line of incompleteLines(result)) out.notice(line);
       const common = { ok: false, command: plan.command, thread: { id: result.threadId, shortId: result.shortId || shortId },
         runId: result.runId, state: result.state, status: result.status, stopOutcome: result.stopOutcome,
         interruptReason: result.interruptReason, stopDiagnostics: null, ...convergenceFields(result),
