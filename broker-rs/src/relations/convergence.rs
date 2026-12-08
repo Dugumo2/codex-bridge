@@ -728,12 +728,7 @@ impl Machine {
         let Some(record) = self.runs.runs.get(run) else {
             return fields;
         };
-        let batch = record
-            .subagent_join
-            .as_ref()
-            .and_then(|j| j.result_coverage.as_ref())
-            .is_some_and(|c| c.unconfirmed_incomplete);
-        if record.unconfirmed_incomplete.is_none() && !batch {
+        if !record.coverage_incomplete() {
             return fields;
         }
         fields.insert("coverageIncomplete".into(), serde_json::json!(true));

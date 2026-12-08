@@ -53,7 +53,7 @@ export function evictExcept<V>(map: Map<string, V>, limit: number, keep: string 
 }
 
 /** 目标运行的覆盖结论：broker 每个载荷都带当前值且只升不降，这里只与已见值取或，原因只认首个。
- *  目标确定前按运行暂存（本连接只收自己订阅的运行），确定后只留目标；不做跨运行淘汰。 */
+ *  目标确定前按运行有界暂存，确定后只留目标；被挤掉的目标由 watch 回包里 broker 给的当前值补回。 */
 export function createCoverageTracker(target: () => string | null | undefined) {
   const marks = new Map<string, { reason?: UnconfirmedIncompleteReason }>();
   return {
@@ -66,6 +66,7 @@ export function createCoverageTracker(target: () => string | null | undefined) {
       const mark = marks.get(runId);
       if (!incomplete || (mark && (mark.reason || !reason))) return false;
       marks.set(runId, reason ? { reason } : {});
+      if (!id) evictExcept(marks, 16, null);
       return true;
     },
     apply<T extends Source>(run: T, runId: string | null | undefined): T {

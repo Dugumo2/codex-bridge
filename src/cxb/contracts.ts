@@ -331,6 +331,9 @@ export interface RunModelSummary {
   currentTurnId: string | null;
   lastTurn: { turnId: string; reroute: Reroute | null } | null;
   pendingReroute: NonNullable<RunResult["pendingReroute"]> | null;
+  /** broker 内存里的当前覆盖结论；完整时缺省。 */
+  unconfirmedIncomplete?: RunResult["unconfirmedIncomplete"];
+  coverageIncomplete?: true;
 }
 
 export type ModelRun = RunResult | RunModelSummary;

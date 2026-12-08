@@ -74,11 +74,17 @@ export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | 
     const text = convergenceLines(fields).join("\n");
     if (text && text !== printed) { printed = text; for (const line of text.split("\n")) notice(line); }
   };
-  const accept = (view: { runId?: string; revision?: number; run?: RunResult | null } & Fields) => {
+  const accept = (view: { runId?: string; revision?: number; run?: RunResult | null } & Fields, quiet = false) => {
     if (!active || !view.runId) return;
     // 快照顶层与其中的运行记录各自是 broker 给的值，分别取或，顶层缺省或假位不能盖掉记录。
     coverage.note(view.runId, view);
     if (view.run) coverage.note(view.runId, view.run);
+    // 目标确定后只留目标运行的视图；确定前有界暂存。
+    const target = runId();
+    if (target) {
+      for (const key of views.keys()) if (key !== target) views.delete(key);
+      if (view.runId !== target) return;
+    }
     // revision 只排定动态摘要的先后：无 revision 的快照只在该运行还没有视图时作底，带 revision 的更新总能覆盖它。
     const revision = Number.isSafeInteger(view.revision) ? view.revision! : -1;
     const previous = views.get(view.runId);
@@ -87,13 +93,13 @@ export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | 
       views.set(view.runId, { revision, fields: { ...previous?.fields, ...convergenceFields(view),
         convergenceConfig: previous?.fields.convergenceConfig ?? view.convergenceConfig,
         executionConfig: previous?.fields.executionConfig ?? view.executionConfig } });
-      evictExcept(views, 16, runId());
+      evictExcept(views, 16, null);
     } else {
       // 配置在同一运行内不可变；迟到／同 revision 快照可补齐配置，但不能倒退动态摘要。
       previous.fields.convergenceConfig ??= view.convergenceConfig;
       previous.fields.executionConfig ??= view.executionConfig;
     }
-    display();
+    if (!quiet) display();
   };
   const offs = ["broker/run/convergenceChanged", "broker/run/childChanged"].map((method) => rpc.on(method, (raw) => {
     if (raw && typeof raw === "object") accept(raw as Parameters<typeof accept>[0]);
@@ -113,5 +119,5 @@ export function observeConvergence(rpc: BrokerRpc, runId: () => string | null | 
   } };
   /** 终态记录也并入目标运行已知的结论，再交统一出口渲染。 */
   const apply = <T extends RunResult>(run: T): T => coverage.apply(run, runId());
-  return { accept, rpc: watchedRpc, fields, apply, dispose: () => { active = false; for (const off of offs) off(); views.clear(); coverage.clear(); } };
+  return { accept, rpc: watchedRpc, fields, apply, display, dispose: () => { active = false; for (const off of offs) off(); views.clear(); coverage.clear(); } };
 }

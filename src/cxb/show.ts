@@ -448,10 +448,11 @@ async function follow(ctx: CommandContext, rpc: BrokerRpc, ref: ThreadRef, signa
     for (const event of buffered) handle(event.method, event.params);
     buffered.length = 0;
     const final = await Promise.race([waiting, failure]);
-    const run = final ? convergence.apply(upstream.apply(final)) : final;
     // 订阅子线程的请求有自身期限，取消与断线经 failure 收束。
     if (switching) await Promise.race([switching, failure]);
     const model = await Promise.race([readThreadModel(ctx, ref, async () => rpc, snapshot.thread.model), failure]);
+    // 等待期间到达的结论也并入终态，输出前才合成。
+    const run = final ? convergence.apply(upstream.apply(final)) : final;
     modelNotice(ctx, model);
     const unconfirmed = run && isUnconfirmedRun(run);
     if (!unconfirmed) ctx.out.result(`运行结束：${run?.status ?? "无运行"}${runId ? `（${runId}）` : ""}\n`);

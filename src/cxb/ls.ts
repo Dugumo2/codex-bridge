@@ -8,6 +8,7 @@ import type { CommandContext, CommandHandler } from "./main";
 import { commandSession } from "./command-session";
 import { convergenceFields, resultReady, resultTurn, selectedResultFields } from "./run-result";
 import { convergenceLines } from "./convergence";
+import { coverageJson, coverageVerdict } from "./coverage";
 import { upstreamFields } from "./upstream-errors";
 import type { ConvergenceSummary } from "./subagent-join-contracts";
 
@@ -188,6 +189,10 @@ export const ls: CommandHandler = async (ctx) => {
         ?? diskRuns.find((candidate) => candidate.runId === item.lastRunId);
       if (run?.upstreamError) Object.assign(item, upstreamFields(run));
       else delete item.upstreamError;
+      // 在线结论来自 broker 内存，落盘前也已确定；与落盘记录取或后经统一出口合成。
+      const live = online?.find((candidate) => candidate.runId === item.lastRunId);
+      if (live && coverageVerdict(live).incomplete) Object.assign(item, coverageJson({ ...item,
+        unconfirmedIncomplete: item.unconfirmedIncomplete ?? live.unconfirmedIncomplete, coverageIncomplete: true }));
     }
     const pending = readPendingInbox(ctx.workspace.workspaceDir);
     for (const item of items) if (item.subagentJoin && pending && item.pendingCount === undefined) {
