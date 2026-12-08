@@ -1,4 +1,4 @@
-import { EXIT } from "./contracts";
+import { EXIT, type RunResult } from "./contracts";
 import { safeLine } from "./inbox";
 import { commandSession } from "./command-session";
 import type { CommandHandler } from "./main";
@@ -19,9 +19,10 @@ export const stop: CommandHandler = async (ctx) => {
     const runId = ctx.parsed.options.run;
     const result = await stopThread(rpc, { threadId: ref.threadId, clear: ctx.parsed.options.clear, abandon: ctx.parsed.options.abandon, ...(runId ? { runId } : {}) },
       { signal: scope.signal });
-    // 最终输出前按本运行现取一次 broker 当前覆盖结论。
-    const run = result.run ? await finalCoverage(rpc, { threadId: ref.threadId, runId: result.run.runId,
-      workspaceDir: ctx.workspace.workspaceDir, signal: scope.signal }, result.run) : result.run;
+    // 最终输出前按本运行现取一次 broker 当前覆盖结论；回包没带运行记录时同样按 runId 现取或读记录。
+    const target = result.run?.runId ?? result.runId;
+    const run = target ? await finalCoverage(rpc, { threadId: ref.threadId, runId: target,
+      workspaceDir: ctx.workspace.workspaceDir, signal: scope.signal }, (result.run ?? {}) as Partial<RunResult>) : result.run;
     const ok = result.stopOutcome === "confirmed";
     const label = safeLine(ref.shortId ?? ref.threadId);
     const tree = result.childrenStop;

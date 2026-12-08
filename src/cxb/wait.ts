@@ -148,12 +148,14 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
     decided = true;
     selected?.();
     convergence.freeze();
+    // 现取期间迟到的成员与上游错误不进最终输出：先取下已选内容。
+    const fields = upstream.fields(), treeView = tree?.current(snapshot?.run);
     const known = await finalCoverage(rpc, target(runId!), convergence.view());
     const rendered = renderPending(items, { threadId: ref.threadId, shortId: label });
     ctx.out.result(rendered.text);
     for (const line of convergenceLines(known, items.length)) ctx.out.notice(line);
-    ctx.out.resultJson({ ...rendered.json as object, ...convergenceFields(known), ...upstream.fields(),
-      ...(tree ? { tree: tree.current(snapshot?.run) } : {}) });
+    ctx.out.resultJson({ ...rendered.json as object, ...convergenceFields(known), ...fields,
+      ...(treeView ? { tree: treeView } : {}) });
     return EXIT.WAITING_RESPONSE;
   };
   try {
@@ -247,8 +249,8 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
   }
 }
 
-/** 先登记等待期限再发 RPC；选定出口立即撤销该期限，补读只使用剩余预算。 */
-async function waitTreeThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSignal, deadline: number, id: string) {
+/** 先登记等待期限再发 RPC；选定出口立即撤销该期限，补读与最终现取只使用剩余预算。 */
+async function waitThreadWithin(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSignal, deadline: number, id: string, treeMode: boolean) {
   const controller = new AbortController();
   const phaseSignal = AbortSignal.any([signal, controller.signal]);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -266,7 +268,7 @@ async function waitTreeThread(ctx: CommandContext, rpc: BrokerRpc, signal: Abort
     if (expired) throw new CxbError("TIMEOUT", "等待运行超时");
     close();
   };
-  const work = waitThread(ctx, rpc, phaseSignal, deadline, id, true, selected);
+  const work = waitThread(ctx, rpc, phaseSignal, deadline, id, treeMode, selected);
   try { return await Promise.race([work, timeout]); }
   finally {
     close();
@@ -285,8 +287,7 @@ export const wait: CommandHandler = async (ctx) => {
     const rpc = await bounded(scope.connect(), timeoutMs, scope.signal);
     const id = ctx.parsed.positional[0];
     if (!id || /^(ap_|qu_|mc_|gd_)/.test(id)) return await waitInbox(ctx, rpc, deadline, id);
-    if (ctx.parsed.options.tree) return await waitTreeThread(ctx, rpc, scope.signal, deadline, id);
-    return await bounded(waitThread(ctx, rpc, scope.signal, deadline, id), Math.max(0, deadline - performance.now()), scope.signal);
+    return await waitThreadWithin(ctx, rpc, scope.signal, deadline, id, !!ctx.parsed.options.tree);
   } finally {
     scope.dispose();
     ctx.out.progress(`等待耗时 ${Math.round(performance.now() - started)} 毫秒`);
