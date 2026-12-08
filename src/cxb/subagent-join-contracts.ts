@@ -53,6 +53,8 @@ export interface ConvergenceSummary {
   subagentJoin?: SubagentJoin; runBudget?: RunBudget; finalTurnId?: string; autoTurnsStarted?: number;
   /** 运行级：归属未确认统计首次确定不完整的原因；只增不减，旧记录缺省。 */
   unconfirmedIncomplete?: UnconfirmedIncompleteReason;
+  /** broker 在每个对外运行载荷里带的当前覆盖结论（原因 ∨ 批次位）；完整时缺省。 */
+  coverageIncomplete?: true;
   convergenceDiagnostic?: ConvergenceDiagnostic | null;
 }
 /** 在线只读快照；没有正文。null 明确表示没有当前诊断，不能沿用旧快照。 */

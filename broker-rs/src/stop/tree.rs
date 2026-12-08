@@ -1752,7 +1752,7 @@ impl Machine {
         let Some(context) = self.manage_context(&run) else {
             return;
         };
-        let params = json!({
+        let mut params = json!({
             "runId": run,
             "rootThreadId": context.identity.logical_root_thread_id,
             "threadId": Value::Null,
@@ -1764,6 +1764,9 @@ impl Machine {
             "stopPhase": report.phase,
             "stopVersion": report.version,
         });
+        if let Some(object) = params.as_object_mut() {
+            object.extend(self.coverage_fields(&run));
+        }
         let message = proto::notification("broker/run/childChanged", Some(params));
         for conn in self.run_recipients(&run) {
             self.send_ext(conn, message.clone(), actions);

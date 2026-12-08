@@ -1,7 +1,7 @@
 import { showSubagents } from "./subagents";
 import { convergenceFields, resultTurn, selectedResultFields } from "./run-result";
 import { convergenceLines, observeConvergence } from "./convergence";
-import { incompleteLines } from "./coverage";
+import { coverageJson, coverageVerdict, incompleteLines } from "./coverage";
 import { observeUpstreamErrors, upstreamResultFields } from "./upstream-errors";
 import { CxbError, EXIT, rpcFailure, type BrokerRpc, type InboxItem, type InboxWaitReply, type RunResult, type ThreadSummary } from "./contracts";
 import { presentItem, safeLine } from "./inbox";
@@ -78,19 +78,21 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
     decided = true;
     selected?.();
     ctx.out.notice("[cxb] 本次等待已被同一线程的新等待接替，已退出。");
+    const known = convergence.fields();
     ctx.out.resultJson({ ok: false, command: "wait", waitFor: "thread", threadId: ref.threadId,
-      shortId: ref.shortId, event: "superseded", superseded: true });
+      shortId: ref.shortId, event: "superseded", superseded: true, ...(coverageVerdict(known).incomplete ? coverageJson(known) : {}) });
     return EXIT.IDLE;
   };
   let snapshot: { thread: ThreadSummary; run: RunResult | null; pending: InboxItem[]; revision?: number } & import("./subagent-join-contracts").ConvergenceSummary & TreeSnapshot | undefined;
   let runId: string | null = null;
   const liveNotice = (line: string) => { if (!treeMode || !ctx.parsed.globals.json || ctx.parsed.globals.verbose) ctx.out.notice(line); };
-  const tree = treeMode ? observeWaitTree(rpc, { threadId: ref.threadId, shortId: ref.shortId, deadline, signal,
+  const convergence = observeConvergence(rpc, () => runId, liveNotice);
+  // 树补快照经收敛观察器取值，其中的覆盖结论与其它来源同一合成。
+  const tree = treeMode ? observeWaitTree(convergence.rpc, { threadId: ref.threadId, shortId: ref.shortId, deadline, signal,
     notice: liveNotice, shortIds: () => {
       try { return new Map(readThreadIndex(ctx.workspace.workspaceDir).map((entry) => [entry.threadId, entry.shortId])); }
       catch { return new Map(); }
     } }) : undefined;
-  const convergence = observeConvergence(rpc, () => runId, liveNotice);
   const upstream = observeUpstreamErrors(convergence.rpc, () => runId, (line) => ctx.out.notice(line));
   const buffered: InboxItem[] = [];
   let found!: (items: InboxItem[]) => void;
@@ -176,7 +178,7 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
     // 从这里开始已选定结果出口；输出期间及 finally 收束期间的迟到通知不再改变结果。
     decided = true;
     selected?.();
-    const run = upstream.apply(winner.run);
+    const run = convergence.apply(upstream.apply(winner.run));
     const code = exitCodeForRun(run);
     // 树模式的等待裁决到此结束。补读与总等待分阶段，原始期限只限制补读预算。
     // 观察器先冻结，迟到事项、接替、快照和正文回包都不能改变已选出口。
