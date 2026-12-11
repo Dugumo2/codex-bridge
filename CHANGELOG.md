@@ -1,51 +1,101 @@
-# 更新日志
+# Changelog
 
-## 未发布
+All notable changes to this project are documented in this file.
 
-### 修复
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+A Chinese version is available in [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
-- 子代理很多或读取很慢时，子树发现不再反复超时、干等到收敛总期限：现在连续 20 秒收不到上游回包才算发现超时，收敛总期限仍是上限。`cxb stop` 等其他路径的发现仍是固定 20 秒。
-- 修复兄弟子代理连续唤醒时树日志误报「记录缺口」（#1）。已接纳暂存的规范化摘要，绑定后按原顺序补写。暂存到期、超限、候选运行结束或 broker 关闭时，按每个仍可能归属的运行分别保存，树日志 JSON 逐条标记 `attribution: "unconfirmed"`。在途归属证据只为对应候选续期，最长两分钟。同一回包里的各轮绑定处理完再清扫；历史子代理的已接纳摘要同样按归属未确认保存，不计入本运行的成员和管理权；先按归属未确认保存、之后才确认归属的摘要会补写确认版，读取时同一运行内只显示确认版，其他候选运行的副本保留。没有候选、从未接纳的通知不在保存范围内。
-- `show --log --tree` 默认按运行、线程和轮号汇总「归属未确认」的条数，`--full` 展开正文，普通运行日志排除这些摘要。仅定案发现范围不完整时写「记录缺口」，旧日志的 `beforeBindingUnknown` 仍按缺口显示。摘要在存储写入成功后的日志保留窗口内可取回，丢行、轮转窗口与最终写入失败各按原渠道报告。同一文件普通追加后重读不提示轮转。broker 写入时把摘要里的换行等控制字符规范化为空格；树日志 JSON 逐字返回已落盘的规范化摘要，其中 U+2028、U+2029 可原样取回；文本显示仍为单行。
-- 认出订阅共享的两类上游 400 报错（`subscription_sharing_unsupported_capability`、`subscription_sharing_usage_limit_exceeded`）：运行提示、`show`、`wait`、`reply` 与失败摘要给出中文原因和改法（能力不支持提示改用 Codex 登录或 API key 并新开线程；额度用完提示等重置或改用 Codex 登录或 API key），额度用完可触发 `--upstream-error-policy stop-access`。
-- 会话文件仍按轮边界解析消息并续读半行。文件中识别出的 `send_message` 仅入队，即使跟进开始记录表已满或子文件仍在失败冷却，也不授予管理权。实时留言遇到开始表满时单独保留同键身份；若身份也因满额失记，在其证据有效期内，缺少调用证据的实时交互不按宽松规则绑定。`followup_task` 优先按已知的接收侧失败或能力未知回退。使用已缓存的父调用不缩短失败冷却；停止跟随、确认线程卸载后，旧文件读取不再更新后续跟随。身份失记的交互在证据有效期届满后不再阻塞收敛；预读父文件时因缓存已满没记下的调用，同样使之后缺少调用证据的交互不按宽松规则绑定；父文件已确认的 `send_message` 先按留言处理，接收方有独立认领或已归属其他运行时不写「归属冲突」；父文件已识别 `followup_task` 但缺可比正文时，先报告已知的接收侧失败或能力未知，接收侧健康才报告 `rolloutCallMissing`；线程重新在线后才返回的旧 `notLoaded` 回包不再退休读取或解除订阅责任。
+## [0.5.0] - 2026-12-12
 
-## 0.4.0 — 2026-11-07
+This release focuses on the reliability of runs that use sub-agents. It improves how results are attributed to sub-agents, how the CLI waits for them to finish, how long sub-agent discovery may take, and how oversized messages are handled. Output whose owner cannot be confirmed is now listed in the result coverage instead of being silently dropped.
 
-本节概括首个公开版本的主要内容。
+### Added
 
-### 子代理第二期与续跑
+- Result coverage now reports sub-agent output that could not be attributed to the current run: `归属未确认 N（列出 M）` (attribution unconfirmed N, listed M) in text output, and `unconfirmed`, `unconfirmedListed` and `unconfirmedIncomplete` in JSON.
+- Before printing the final result, the CLI fetches the latest coverage counts from the broker. If they cannot be fetched, the output says `统计未能确认` (counts unconfirmed) and JSON carries `coverageUnknown: true`.
+- `show --log --tree` summarizes unconfirmed sub-agent output by run, thread and turn; `--full` shows the text.
+- Two subscription-sharing errors from the upstream service (unsupported capability, usage limit exceeded) are recognized and explained, with a suggested fix. The usage-limit error can trigger `--upstream-error-policy stop-access`.
 
-- 新增 `cxb wait --tree` 与 `cxb show --log --tree`：查看本次运行的子代理树、子结果和聚合日志。子结果读取有总窗口和单次期限，读不到或被截断都会明确标出。
-- `run --resume` 可以直接续跑带子代理的线程：自动生成交接单，只把真正属于本次运行的子代理算进来，跨 broker 重启后也不会把历史子代理当成本次成员。
-- 父线程可以跟进子代理（`followup_task`），也可以给它留言（`send_message`），不会因此卡在「等待子代理」。新线程靠上游的 raw 事件配对；跨重启恢复时没有 raw，broker 会只读协议返回的本次线程会话文件来配对，不保存正文。Codex 升级后如果文件格式变了，会退回宽松配对。
-- 诊断新增 `pairingMode`、`pairingSource`、`fallbackReason`、`awaitingPairingSince`、`receiverStates`，可用 `cxb show <线程> --json` 查看。
+### Changed
 
-### 开发
+- Sub-agent discovery now times out only when no progress is made, with a hard upper bound. Convergence and `cxb stop` no longer time out repeatedly on large or slow sub-agent trees.
+- Follow-ups to sub-agents are matched to the turns they start using the upstream submission ID. Turns that cannot be matched are reported as unconfirmed instead of being guessed.
+- The CLI and the broker now share the same version number, starting at 0.5.0.
+- The skill guide and the README explain that, for complete results, sub-agents should hand work back to their parent instead of assigning it to each other directly.
 
-- 新增 `bun run test:shards`：把 CLI 全量按文件分成 3 份并行，同一套用例从约 21 分钟缩短到约 7.4 分钟。
-- 测试的临时目录改为跟随 `TEMP`、`TMP`，不再依赖固定目录；安装脚本默认编译到仓库内。
+### Fixed
 
-### 架构与命令
+- A single upstream message larger than 10 MiB no longer makes the broker exit. Only the request that received it fails, and result reads retry with smaller pages.
+- Turn status for sub-agents with very long histories is read in pages.
+- The tree log no longer reports false "record gaps" when sibling sub-agents wake each other in quick succession. Unconfirmed summaries are saved, and a confirmed copy is written once ownership is known.
+- Convergence no longer waits for the overall deadline after a sub-agent finishes a turn it started on its own.
+- A parent thread snapshot no longer marks a running sub-agent turn as finished.
+- Record changes made while the state is being written to disk are no longer lost.
+- Operations the upstream has confirmed as complete can no longer be overwritten by late retries or errors.
+- When an internal registry is full, stale entries are evicted first. Waits on a shared connection whose local timeout has fired now end at their deadline.
+- `doctor` no longer misjudges its overall deadline when timers fire late.
+- Several edge cases in matching session-file records to follow-ups.
 
-- 项目包名改为 `codex-bridge`，命令统一为 `cxb`，用于在 Claude Code 中调度 Codex app-server。
-- 以 Rust 重写工作区 broker（`cxb-broker`），替换原 TypeScript broker；经 JSON-RPC 接入 app-server，支持连接桌面应用的共享服务器或自起私有服务器，托管分离运行与待回应事项。
-- 重写命令层，提供 11 个命令：`run` 派发任务，`review` 只读审查，`show` 查看结果与日志，`ls` 列出线程，`inbox` 查看待回应事项，`reply` 回答提问、审批与 MCP 表单，`wait` 等待，`stop` 停止运行，`rm` 归档或删除线程，`config` 管理配置与模板，`doctor` 诊断环境。
-- 统一退出码、标准输出与标准错误的职责，并支持 `--json` 结果；`show --follow` 可跟随进展，日志按运行编号区分。
-- 支持 `run --resume --continue`：携带原始要求、已完成步骤、观察到的改动与未确认操作生成续跑提示；普通续聊默认沿用线程最近合格运行的模型与推理强度。
+### Known limitations
 
-### 协作与子代理收敛
+- When sub-agents assign work to each other directly, the turns they wake are still reported as unconfirmed. For complete results, route that work through the parent thread.
 
-- 提问、审批、Guardian 拒绝与 MCP 表单进入收件箱，可在回复后继续等待；提供 `collab` 与只读的 `plan-review` 模板。
-- 本次运行确有子代理派生或跟进时，等待受管后代收敛，再将可用结果交回父线程自动汇总；父轮结束不等于整次运行完成，等待期间的旧输出标为阶段结果。
-- 为收敛设置独立总期限、汇总次数上限与预算约束；明确报告结果截断、不可用或省略，收敛不代表所有子任务成功。停止操作核验已确认自有的受管子树与后台命令。
-- 支持 goal 多轮自主续跑，并以 token 预算、连续无动作及自动父轮次数限制约束运行。
+### Development
 
-### 诊断与运行控制
+- Tests verify a process's identity before reclaiming it by process ID.
+- Development and testing use Bun 1.4.5.
 
-- 上游报错即时显示在标准错误中，并在 `ls`、`show` 与 JSON 中展示诊断；子代理报错按线程提示并归入父运行，敏感内容经过脱敏。
-- 新增 `--stall-timeout` 无进展期限（默认 600 秒，`0` 关闭）：重复上游报错不算进展，等待审批或提问时暂停计时，确认仍无进展后停止运行；分离运行同样受约束。
-- 新增 `--upstream-error-policy stop-access`，可在结构化认证、付费或权限错误（HTTP 401、402、403）出现时停止运行；默认只观察。停止诊断区分已请求停止与尚未确认停止。
-- 支持按线程关闭 MCP：通过 `mcp-disabled`、`mcp-when-never`、`--mcp` 与 `--no-mcp` 控制 cxb 线程及其子代理的服务，不修改 Codex 配置文件；恢复仍在使用中的线程时，上游可能延后应用覆盖。
-- 子线程随根线程退订，需要继续观察时重新订阅；活动中的子线程受保护，退订确认前不提前清除登记。
-- `cxb wait` 对同一线程只保留一个等待，新等待接替旧等待；旧等待以退出码 `10` 结束。
+## [0.4.0] - 2026-11-07
+
+First public release.
+
+### Sub-agents and resuming
+
+- `cxb wait --tree` and `cxb show --log --tree` show the sub-agent tree of a run, each sub-agent's result, and an aggregated log. Result reads have an overall window and a per-read deadline; results that are unavailable or truncated are marked as such.
+- `run --resume` can continue a thread that has sub-agents. A hand-off note is generated automatically, and only sub-agents that belong to the current run are counted, including after a broker restart.
+- The parent thread can follow up with a sub-agent (`followup_task`) or leave it a message (`send_message`) without getting stuck waiting for it. New threads are paired using upstream raw events. After a restart, where raw events are not available, the broker reads only the session file of the thread in question, as returned by the protocol, and does not store its contents. If a Codex update changes the file format, pairing falls back to a looser mode.
+- New diagnostics `pairingMode`, `pairingSource`, `fallbackReason`, `awaitingPairingSince` and `receiverStates` are available through `cxb show <thread> --json`.
+
+### Architecture and commands
+
+- The package is named `codex-bridge` and the command is `cxb`. It drives the Codex app-server from Claude Code.
+- The per-workspace broker (`cxb-broker`) is written in Rust. It connects to the app-server over JSON-RPC, either to the shared server of the desktop app or to a private server it starts itself, and manages detached runs and pending requests.
+- 11 commands:
+  - `run` dispatches a task;
+  - `review` runs a read-only review;
+  - `show` shows results and logs;
+  - `ls` lists threads;
+  - `inbox` lists pending requests;
+  - `reply` answers questions, approvals and MCP forms;
+  - `wait` waits for a run or a request;
+  - `stop` stops a run;
+  - `rm` archives or deletes a thread;
+  - `config` manages settings and templates;
+  - `doctor` checks the environment.
+- Exit codes, stdout and stderr have well-defined roles, and `--json` returns structured results. `show --follow` tracks progress live, and logs are separated by run ID.
+- `run --resume --continue` builds a continuation prompt from the original request, completed steps, observed changes and unconfirmed operations. A plain resume reuses the model and reasoning effort of the thread's most recent eligible run by default.
+
+### Collaboration and sub-agent convergence
+
+- Questions, approvals, Guardian rejections and MCP forms go to an inbox, and waiting can resume after a reply. Two templates are included: `collab` and the read-only `plan-review`.
+- When a run spawns or follows up with sub-agents, the CLI waits for the managed descendants to settle, then hands the available results back to the parent thread for a summary. The parent turn ending does not mean the run is complete; output produced in the meantime is labeled as intermediate.
+- Convergence has its own overall deadline, a cap on summary turns and a budget. Truncated, unavailable or omitted results are reported explicitly. Convergence does not imply that every sub-task succeeded. Stopping verifies the managed subtree and background commands that are confirmed to belong to the run.
+- Goals can run over several autonomous turns, bounded by a token budget, a limit on consecutive turns with no action, and a limit on automatic parent turns.
+
+### Diagnostics and run control
+
+- Upstream errors are shown on stderr as they happen and are included in `ls`, `show` and JSON output. Errors from sub-agents are reported per thread and attached to the parent run. Sensitive content is redacted.
+- `--stall-timeout` (600 seconds by default, `0` to disable) stops a run that makes no progress. Repeated upstream errors do not count as progress, and the timer pauses while waiting for an approval or an answer. Detached runs are covered too.
+- `--upstream-error-policy stop-access` stops a run on structured authentication, payment or permission errors (HTTP 401, 402, 403). The default only observes. Stop diagnostics distinguish a requested stop from a confirmed one.
+- MCP servers can be turned off per thread with `mcp-disabled`, `mcp-when-never`, `--mcp` and `--no-mcp`. This applies to cxb threads and their sub-agents and does not modify the Codex configuration file. When resuming a thread that is still in use, the upstream may apply the override later.
+- Child threads are unsubscribed together with their root thread and can be subscribed again when needed. Active child threads are protected and stay registered until the unsubscribe is confirmed.
+- `cxb wait` keeps a single wait per thread. A new wait replaces the old one, which exits with code `10`.
+
+### Development
+
+- `bun run test:shards` runs the CLI test suite in 3 parallel shards, cutting the run time from about 21 minutes to about 7.4 minutes.
+- Test temporary directories follow `TEMP` and `TMP`. The install script builds inside the repository by default.
+
+[0.5.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/Dugumo2/codex-bridge/releases/tag/v0.4.0

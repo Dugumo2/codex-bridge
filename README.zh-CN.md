@@ -1,19 +1,64 @@
-# codex-bridge（cxb）
+<p align="center">
+  <img src="assets/cxb-banner.svg" alt="cxb：在 Claude Code 里驱动 Codex" width="100%">
+</p>
 
-[English](README.md) | [中文](README.zh-CN.md)
+<p align="center">
+  <a href="https://github.com/Dugumo2/codex-bridge/releases"><img src="https://img.shields.io/github/v/release/Dugumo2/codex-bridge?label=version&sort=semver" alt="版本"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Dugumo2/codex-bridge" alt="许可证：MIT"></a>
+  <img src="https://img.shields.io/badge/platform-Windows-0078D6" alt="平台：Windows">
+  <img src="https://img.shields.io/badge/Codex%20CLI-0.173%2B-10A37F" alt="Codex CLI 0.173+">
+  <img src="https://img.shields.io/badge/broker-Rust-DEA584" alt="broker：Rust">
+  <img src="https://img.shields.io/badge/CLI-Bun-F9F1E1" alt="CLI：Bun">
+</p>
 
-在 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 中与 [Codex](https://github.com/openai/codex) 协作：派发任务、审查代码、续聊、处理 Codex 中途的审批与提问，结果直接回到 Claude 会话。
+<p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">中文</a></p>
 
-cxb 由两部分组成：
+**cxb** 让 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 把活交给 [OpenAI Codex](https://github.com/openai/codex)，结果直接回到同一个会话。可以派任务、审查代码、续聊、回答 Codex 中途的审批和提问，并等 Codex 的子代理全部做完。全部是普通命令，退出码稳定，支持 JSON 输出。
 
-- **`cxb` 命令行**（TypeScript，bun 运行）：11 个命令，结果写 stdout、过程写 stderr，`--json` 输出可解析的对象，退出码统一。
-- **工作区 broker**（Rust，`cxb-broker`）：每个工作区一个，经 JSON-RPC 连接 `codex app-server`，托管运行、待回应事项和本地记录；`cxb run` 断开时立即让 Codex 停下，`--detach` 的任务由它托管到结束；空闲 5 分钟自动退出。
+> 状态：0.5.0。**目前只支持 Windows。** 已用 Codex CLI 0.173.0、Bun 1.4.5 测试。
 
-**目前只支持 Windows。** 已用 codex-cli 0.160.0 测试。
+## 为什么需要它
+
+在智能体里直接调 `codex exec`，做一次性的短活没问题，真要委派工作就不够用了：
+
+- **长任务比调用活得久。** 一个任务可能跑十几分钟，调用方一断，活要么丢了，要么没人看着继续跑。
+- **Codex 会中途发问。** 审批、提问、MCP 表单都要有人回答，一次性调用没地方接。
+- **子代理各干各的。** Codex 派出子代理后，父线程的轮可能早早结束，这时读父线程的输出会漏掉大部分工作。
+- **智能体要结构化结果。** 自由文本、失败方式不清楚，很难据此决定下一步。
+
+cxb 在每个工作区跑一个小 broker，由它保持和 `codex app-server` 的连接，工作可以托管、查看、停下等回答、再接着做；命令行则给 Claude 一套可预期的命令、退出码和 JSON。
+
+## 提供什么
+
+- **派任务与审查。** `cxb run` 派发任务；`cxb review` 只读审查分支、未提交改动或某个提交。
+- **托管运行。** 加 `--detach` 把运行交给 broker，调用方退出也不受影响，之后用 `cxb wait` 接上。不加 `--detach` 时一断开 Codex 就停下，进度保留，可用 `--continue` 接着做。
+- **收件箱。** 提问、审批、Guardian 拒绝和 MCP 表单进收件箱，`cxb inbox` 查看，`cxb reply` 回答。
+- **认得子代理。** 任务用了子代理时，cxb 等它们收敛，再把结果汇总到同一次运行。`cxb wait --tree` 和 `cxb show --log --tree` 显示子代理树、各自结果和合并后的时间线；结果覆盖会列出被截断、读不到或无法确认归属的部分。
+- **续聊与续跑。** `--resume` 沿用线程原来的模型和推理强度继续；`--resume --continue` 用原始要求、已完成步骤和观察到的改动生成提示，接着做被停下的运行。
+- **运行控制。** 无进展期限（`--stall-timeout`）、遇到认证、付费、权限错误即停（`--upstream-error-policy stop-access`）、带 token 预算的 goal、按线程开关 MCP（`--mcp`、`--no-mcp`）。
+- **诊断。** 上游报错即时显示在标准错误里，`cxb show`、`cxb ls` 会保留；`cxb doctor` 检查整套环境。
+
+## 工作方式
+
+```mermaid
+flowchart LR
+  CC["Claude Code"] -->|"cxb 命令"| CLI["cxb 命令行<br/>（TypeScript，Bun）"]
+  CLI -->|"命名管道"| B["cxb-broker<br/>（Rust，每个工作区一个）"]
+  B -->|"JSON-RPC"| AS["codex app-server"]
+  AS --> S["Codex 线程<br/>与子代理"]
+  B --- D[("本地记录<br/>%USERPROFILE%\.codex-bridge")]
+```
+
+broker 按需启动，空闲 5 分钟自动退出。它可以接入 Codex 桌面应用的 app-server（任务会显示在桌面应用里），也可以自己起一个私有的。
+
+## 前置条件
+
+- Windows、PowerShell 7
+- [Bun](https://bun.sh/)（开发与测试用 1.4.5）
+- [Rust](https://rustup.rs/)（编译 broker）
+- [Codex CLI](https://github.com/openai/codex) 0.173 及以上：`npm install -g @openai/codex`，再 `codex login`
 
 ## 安装
-
-前置条件：Windows、PowerShell 7、[Bun](https://bun.sh/)、[Rust](https://rustup.rs/)（cargo）、[Codex CLI](https://github.com/openai/codex)（`npm install -g @openai/codex`，并 `codex login`）。
 
 ```powershell
 git clone https://github.com/Dugumo2/codex-bridge.git
@@ -22,7 +67,7 @@ pwsh -File install.ps1                       # 默认装到 %USERPROFILE%\.cxb
 pwsh -File install.ps1 -Prefix D:\tools\cxb  # 或指定目录
 ```
 
-安装脚本会构建 broker 正式版、打包 CLI，并在安装目录生成：
+安装脚本会编译 broker 正式版、打包 CLI，并在安装目录生成：
 
 | 位置 | 内容 |
 |---|---|
@@ -31,56 +76,79 @@ pwsh -File install.ps1 -Prefix D:\tools\cxb  # 或指定目录
 | `<Prefix>\prompts\` | 内置模板 |
 | `<Prefix>\skill\cxb\SKILL.md` | 生成的 Claude Code 技能文件（供审阅） |
 
-安装脚本**不修改 PATH、默认不注册技能**，结束时会打印加入 PATH 的命令。要把技能注册给 Claude Code：
-
-```powershell
-pwsh -File install.ps1 -SkillDir $env:USERPROFILE\.claude\skills   # 装到 <SkillDir>\cxb\SKILL.md
-```
-
-装好后先跑一次诊断：
+安装脚本**默认不改 PATH、不注册技能**，结束时会打印加入 PATH 的命令。装好后检查一遍：
 
 ```powershell
 cxb doctor
 ```
 
+## 在 Claude Code 中使用
+
+注册技能，让 Claude 知道什么时候、怎么调用 cxb：
+
+```powershell
+pwsh -File install.ps1 -SkillDir $env:USERPROFILE\.claude\skills   # 写入 <SkillDir>\cxb\SKILL.md
+```
+
+之后直接让 Claude 委派即可，比如「让 Codex 实现这个功能，再审一遍改动」。技能里写明了怎么写任务说明、选参数、把长任务放后台、处理收件箱和核对结果。
+
 ## 快速开始
 
 ```powershell
-cxb run "这个项目是做什么的？" -s read-only        # 派任务，结果在 stdout
-cxb run --approval auto -f prompt.md              # 需要 MCP、搜索的复杂任务用 auto
+cxb run "这个项目是做什么的？" -s read-only        # 派任务，结果在标准输出
+cxb run --approval auto -f prompt.md              # 允许使用 MCP 工具和联网搜索
 cxb review --mode uncommitted                     # 审查未提交改动（永远只读）
-cxb run --resume <线程ID> "继续检查错误处理"         # 同一线程续聊
+cxb run --resume <线程ID> "再检查一下错误处理"       # 同一线程续聊
 cxb run --detach "长任务……"; cxb wait <线程ID>      # 交给 broker 托管，之后等结果
-cxb inbox; cxb reply <事项ID> yes                  # 处理审批、提问、MCP 表单、Guardian 拒绝
+cxb inbox; cxb reply <事项ID> yes                  # 回答审批、提问和表单
 cxb show <线程ID> --log                            # 完整本地日志
 ```
 
-完整用法见 `cxb --help`、`cxb <命令> --help`，以及给 Claude 用的 `SKILL.md`。
+全部参数见 `cxb --help`、`cxb <命令> --help`；生成的 `SKILL.md` 详细写了退出码和出错后的处理办法。
 
-使用子代理时，cxb 会等子代理结束，并把结果汇总到同一次运行。子代理之间直接互相派活（兄弟间的 `followup_task`、`send_message`）时，被唤醒的那几轮无法确认归属，标为「归属未确认」，汇总可能缺这部分内容。需要完整结果时，在提示词里要求子代理之间不直接派活，改由父线程（通常是根）转派。
+### 子代理
+
+任务用了子代理时，cxb 会等它们结束，并把结果汇总到同一次运行。子代理之间直接互相派活（兄弟间的 `followup_task`、`send_message`）时，被唤醒的那几轮无法确认归属，标为「归属未确认」，汇总可能缺这部分内容。需要完整结果时，在提示词里要求子代理之间不直接派活，交回父线程（通常是根）转派。
 
 ## 配置
 
 ```powershell
-cxb config                       # 查看全部配置与来源
-cxb config approval auto         # 设置默认值（命令行显式参数优先）
+cxb config                       # 查看全部配置及每个值的来源
+cxb config approval auto         # 设置默认值（命令行参数仍然优先）
 cxb config timeout --unset       # 恢复内置默认
 cxb config templates             # 列出内置与用户模板
 ```
 
-可配置项：`model`、`reasoning`、`sandbox`、`approval`、`timeout`、`memory`、`server`（`auto|shared|private`，broker 连接共享还是私有的 app-server）、`broker-idle-timeout`。`server` 与 `broker-idle-timeout` 在 broker 下次启动时生效。
+| 配置项 | 默认值 | 含义 |
+|---|---|---|
+| `model`、`reasoning` | 最新模型，支持的最高强度（不超过 `xhigh`） | 新线程的模型与推理强度 |
+| `sandbox`、`approval` | `workspace-write`、`never` | Codex 沙箱与审批策略 |
+| `timeout` | 3600 | 命令等待的期限（秒） |
+| `converge-timeout` | 3600 | 等子代理收敛的总期限（秒） |
+| `stall-timeout` | 600 | 多少秒没有进展就停止运行（`0` 关闭） |
+| `upstream-error-policy` | `observe` | 设为 `stop-access` 时，遇到 HTTP 401、402、403 即停 |
+| `mcp-disabled`、`mcp-when-never` | 无、`keep` | 为 cxb 线程关闭哪些 MCP 服务 |
+| `memory` | `false` | 是否允许 Codex 记忆新线程 |
+| `server` | `auto` | `auto` 在桌面应用的共享服务器可达时接入，`shared` 只用共享服务器，`private` 总是自起私有服务器 |
+| `broker-idle-timeout` | 300 | broker 空闲多少秒后退出 |
 
-数据目录：`%USERPROFILE%\.codex-bridge`（可用 `CXB_HOME` 改为其他绝对路径），包含 `config.json`、用户模板 `templates\` 与各工作区的线程、运行记录和日志。
+数据目录是 `%USERPROFILE%\.codex-bridge`（可用 `CXB_HOME` 改到别处），包含 `config.json`、用户模板 `templates\`，以及各工作区的线程、运行记录和日志。
+
+## 已知限制
+
+- 目前只支持 Windows。
+- 子代理之间直接派的活会标为「归属未确认」（见[子代理](#子代理)）。
+- `server` 为 `auto` 时，桌面应用的其他客户端可能同时使用同一线程；批量或无人值守的任务请用 `private`。
 
 ## 卸载
 
-1. 等 broker 空闲退出（默认 5 分钟），或先 `cxb stop` 停掉运行中的任务；
-2. 删除安装目录（默认 `%USERPROFILE%\.cxb`）；若注册过技能，删除 `<SkillDir>\cxb`；若加过 PATH，从用户 PATH 中去掉 `<Prefix>\bin`；
-3. `%USERPROFILE%\.codex-bridge` 保存着配置、模板和各工作区的线程记录，是否删除由你决定（删除后本地记录无法恢复；Codex 服务器上的线程不受影响）。
+1. 等 broker 空闲退出（默认 5 分钟），或先对运行中的任务执行 `cxb stop`。
+2. 删除安装目录（默认 `%USERPROFILE%\.cxb`）；注册过技能的删除 `<SkillDir>\cxb`；加过 PATH 的从 PATH 中去掉 `<Prefix>\bin`。
+3. `%USERPROFILE%\.codex-bridge` 保存着配置和本地记录，删不删由你决定；Codex 那边的线程不受影响。
 
 ## 开发
 
-见 [CONTRIBUTING.md](CONTRIBUTING.md)。所有验证在本机进行。
+见 [CONTRIBUTING.md](CONTRIBUTING.md)，所有检查都在本机进行。更新日志见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)。
 
 ## 许可
 

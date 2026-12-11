@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" width="100%" height="100%" role="img" aria-label="cxb: drive OpenAI Codex from Claude Code">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b0f17"/>
+      <stop offset="55%" stop-color="#101826"/>
+      <stop offset="100%" stop-color="#070a10"/>
+    </linearGradient>
+    <linearGradient id="title" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F0A47E"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="wire" gradientUnits="userSpaceOnUse" x1="0" y1="110" x2="0" y2="318">
+      <stop offset="0%" stop-color="#F0A47E" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0.9"/>
+    </linearGradient>
+    <radialGradient id="warm" cx="18%" cy="22%" r="45%">
+      <stop offset="0%" stop-color="#D97757" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#D97757" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cool" cx="82%" cy="60%" r="45%">
+      <stop offset="0%" stop-color="#10A37F" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#10A37F" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#334155" fill-opacity="0.35"/>
+    </pattern>
+  </defs>
+
+  <!-- 背景 -->
+  <rect width="1200" height="400" rx="16" fill="url(#bg)"/>
+  <rect width="1200" height="400" rx="16" fill="url(#dots)"/>
+  <rect width="1200" height="400" rx="16" fill="url(#warm)"/>
+  <rect width="1200" height="400" rx="16" fill="url(#cool)"/>
+  <rect x="1" y="1" width="1198" height="398" rx="15" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- 左侧文字 -->
+  <g transform="translate(80,0)" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <rect x="0" y="72" width="250" height="28" rx="14" fill="#0F172A" stroke="#F0A47E" stroke-opacity="0.45"/>
+    <text x="125" y="91" fill="#F0A47E" font-size="12" font-weight="600" text-anchor="middle" letter-spacing="1.2">CLAUDE CODE  ×  OPENAI CODEX</text>
+
+    <text x="-4" y="190" fill="url(#title)" font-size="96" font-weight="800" letter-spacing="-3">cxb</text>
+
+    <text x="0" y="236" fill="#E2E8F0" font-size="22" font-weight="500">Drive Codex from Claude Code</text>
+    <text x="0" y="264" fill="#94A3B8" font-size="15">Run, review, resume and supervise Codex tasks, sub-agents included.</text>
+
+    <g transform="translate(0,296)" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="12" font-weight="600" text-anchor="middle">
+      <rect x="0" y="0" width="92" height="30" rx="8" fill="#1E293B" fill-opacity="0.65" stroke="#334155"/>
+      <text x="46" y="19" fill="#94A3B8">Windows</text>
+      <rect x="104" y="0" width="118" height="30" rx="8" fill="#1E293B" fill-opacity="0.65" stroke="#334155"/>
+      <text x="163" y="19" fill="#94A3B8">Rust broker</text>
+      <rect x="234" y="0" width="92" height="30" rx="8" fill="#1E293B" fill-opacity="0.65" stroke="#334155"/>
+      <text x="280" y="19" fill="#94A3B8">Bun CLI</text>
+      <rect x="338" y="0" width="150" height="30" rx="8" fill="#1E293B" fill-opacity="0.65" stroke="#34D399" stroke-opacity="0.45"/>
+      <text x="413" y="19" fill="#6EE7B7">Sub-agent aware</text>
+    </g>
+  </g>
+
+  <!-- 右侧示意：Claude Code → cxb-broker → Codex，再分出子代理 -->
+  <g font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="13" font-weight="600" text-anchor="middle">
+    <!-- 连线 -->
+    <g fill="none" stroke="url(#wire)" stroke-width="2">
+      <path d="M760 110 L760 150"/>
+      <path d="M760 196 L760 236"/>
+      <path d="M760 282 C760 300 700 300 680 318"/>
+      <path d="M760 282 L760 318"/>
+      <path d="M760 282 C760 300 820 300 840 318"/>
+    </g>
+    <g fill="#34D399">
+      <circle cx="760" cy="150" r="3"/>
+      <circle cx="760" cy="236" r="3"/>
+    </g>
+
+    <!-- 节点 -->
+    <rect x="670" y="66" width="180" height="44" rx="10" fill="#1A1410" stroke="#F0A47E" stroke-opacity="0.7"/>
+    <text x="760" y="93" fill="#F5C9B3">Claude Code</text>
+
+    <rect x="670" y="152" width="180" height="44" rx="10" fill="#0F172A" stroke="#94A3B8" stroke-opacity="0.6"/>
+    <text x="760" y="179" fill="#E2E8F0">cxb-broker</text>
+
+    <rect x="670" y="238" width="180" height="44" rx="10" fill="#0D1A16" stroke="#34D399" stroke-opacity="0.7"/>
+    <text x="760" y="265" fill="#A7F3D0">codex app-server</text>
+
+    <g font-size="11" font-weight="500">
+      <rect x="642" y="318" width="76" height="30" rx="8" fill="#0D1A16" stroke="#34D399" stroke-opacity="0.4"/>
+      <text x="680" y="337" fill="#6EE7B7">agent</text>
+      <rect x="722" y="318" width="76" height="30" rx="8" fill="#0D1A16" stroke="#34D399" stroke-opacity="0.4"/>
+      <text x="760" y="337" fill="#6EE7B7">agent</text>
+      <rect x="802" y="318" width="76" height="30" rx="8" fill="#0D1A16" stroke="#34D399" stroke-opacity="0.4"/>
+      <text x="840" y="337" fill="#6EE7B7">agent</text>
+    </g>
+
+    <!-- 右侧说明 -->
+    <g font-size="12" font-weight="500" text-anchor="start" fill="#64748B">
+      <text x="880" y="135">$ cxb run --detach</text>
+      <text x="880" y="221">named pipe · JSON-RPC</text>
+      <text x="900" y="305">wait --tree</text>
+    </g>
+  </g>
+</svg>
