@@ -278,7 +278,7 @@ impl Selection {
                 return Err(error);
             }
         };
-        // 完整旧记录退出选择集之前保留确认归属，早期 R0 不受 R1 无子线程影响。
+        // 完整旧记录退出选择集之前保留确认归属。
         self.remember_summary(&summary);
         for id in suspended {
             tracing::warn!(file = %run_file(&id), budget = self.limit, "初始化总字节预算不足，移出旧记录但不删除文件");
