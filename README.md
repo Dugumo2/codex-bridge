@@ -57,6 +57,8 @@ cxb show <thread-id> --log                           # the full local log
 
 See `cxb --help`, `cxb <command> --help`, and `SKILL.md` (written for Claude) for full usage.
 
+When a task uses sub-agents, cxb waits for them to finish and folds their results into the same run. If sub-agents hand work directly to each other (sibling `followup_task` or `send_message`), the turns this wakes up cannot be attributed and are marked 「归属未确认」 (attribution unconfirmed), so the summary may miss that content. When you need complete results, tell sub-agents in the prompt not to hand work to each other directly and to let the parent thread (usually the root) relay it instead.
+
 ## Configuration
 
 ```powershell
