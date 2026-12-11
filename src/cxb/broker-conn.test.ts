@@ -456,10 +456,10 @@ test("查找顺序：显式路径、入口同目录、仓库开发产物；显�
   }
 });
 
-test("显式路径必须是文件；真 exe 版本为 0.1.0", async () => {
+test("显式路径必须是文件；真 exe 版本与 Cargo.toml 一致", async () => {
   expect(() => resolveBrokerBin({ CXB_BROKER_BIN: tempDir })).toThrow(CxbError);
   expect(resolveBrokerBin({ CXB_BROKER_BIN: BROKER_BIN })).toBe(resolve(BROKER_BIN));
-  expect(await brokerVersionOf(BROKER_BIN)).toBe("0.1.0");
+  expect(await brokerVersionOf(BROKER_BIN)).toBe("0.5.0");
   expect(pids.size).toBe(1);
 });
 
