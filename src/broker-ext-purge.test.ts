@@ -87,7 +87,7 @@ class Rpc {
   }
 }
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "cxb-broker-test-"));
+  dir = mkdtempSync(join(tmpdir(), "cxb-purge-"));
   sockets = new Set(); clients = []; children = []; pids = new Set(); observed = []; observerErrors = []; traceOffset = 0;
   for (const name of ["data", "codex-home"]) mkdirSync(join(dir, name));
   watcher = watch(dir, () => { try { readTrace(); } catch (error) { observerErrors.push(error); } });
