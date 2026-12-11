@@ -2143,7 +2143,7 @@ fn 收敛等待未到预算原截止不终止且到期不依赖发现完成() {
 #[test]
 fn 无进展到期_收敛中父轮已结束按absent走收敛失败且不无限重排() {
     let (mut m, mut mock) = setup();
-    spawn(&mut m, &mut mock, P, T, "C1", "spawn-c1", "c1-t1");
+    spawn(&mut m, &mut mock, P, T, "子一", "spawn-子一", "子一-t1");
     complete(&mut m, &mut mock, P, T, "completed");
     assert!(matches!(m.claims[P].state, State::Converging { .. }));
     m.runs.runs.get_mut(R).unwrap().run_policy = Some(crate::runs::RunPolicy {
