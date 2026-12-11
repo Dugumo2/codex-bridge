@@ -492,7 +492,7 @@ test("子代理协调的收敛期限 CLI/config 独立、优先级与帮助一�
   expect(() => parseArgv(["wait", "--converge-timeout", "1"])).toThrow();
 });
 
-test.each(["冷恢复", "已加载恢复"])("恢复 v1 子代理指令：%s 始终提交并登记同一完整指令，不强制关闭线程", async (mode) => {
+test.each(["冷恢复", "已加载恢复"])("恢复旧版子代理指令：%s 始终提交并登记同一完整指令，不强制关闭线程", async (mode) => {
   const run = converged();
   ledger(dir, [run]);
   const t = context(dir, ["run", "继续任务", "--resume", "abcd1234", "--json"]);
