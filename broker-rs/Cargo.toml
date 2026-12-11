@@ -1,6 +1,6 @@
 [package]
 name = "cxb-broker"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2021"
 description = "codex-bridge 的 broker：每个工作区一个进程，在 cxb CLI 与 Codex app-server 之间路由 JSON-RPC"
 publish = false
