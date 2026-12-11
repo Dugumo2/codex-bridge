@@ -1,8 +1,8 @@
 //! 停止证据、时序、超时与隔离测试。
-#[path = "status_read_stop_tests.rs"]
-mod status_read_stop;
 #[path = "parent_stop_tests.rs"]
 mod parent_stop;
+#[path = "status_read_stop_tests.rs"]
+mod status_read_stop;
 use super::*;
 use crate::claim::status_read::{StatusDone, StatusResult, StatusTurn};
 use crate::claim::{self, Event, Owner};

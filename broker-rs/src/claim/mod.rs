@@ -10,15 +10,15 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
+#[cfg(test)]
+#[path = "tests/budget_shared_close.rs"]
+mod budget_shared_close_tests;
 pub mod converge;
 mod ext;
 pub mod finish_gate;
 pub mod lifecycle;
 pub mod loop_guard;
 pub mod loop_guard_input;
-#[cfg(test)]
-#[path = "tests/budget_shared_close.rs"]
-mod budget_shared_close_tests;
 mod raw_events;
 pub mod resume;
 mod settling;

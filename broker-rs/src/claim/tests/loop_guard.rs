@@ -1898,7 +1898,8 @@ mod subagent_join_guard {
     }
 
     #[test]
-    fn subagent_join_budget_zero_limit_exhausts_on_initialization_and_short_deadline_is_respected() {
+    fn subagent_join_budget_zero_limit_exhausts_on_initialization_and_short_deadline_is_respected()
+    {
         let mut b = budget();
         b.token_budget = 0;
         let (m, t) = enabled(Some(b));

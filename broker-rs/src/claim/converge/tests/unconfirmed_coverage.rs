@@ -2230,7 +2230,8 @@ fn 在线运行摘要带当前结论且完整时不加字段() {
         let record = m.runs.runs.get_mut(R).unwrap();
         match source {
             "运行级原因" => {
-                record.unconfirmed_incomplete = Some(crate::subagent_join::IncompleteReason::CoverageFull)
+                record.unconfirmed_incomplete =
+                    Some(crate::subagent_join::IncompleteReason::CoverageFull)
             }
             "仅批次位" => {
                 record

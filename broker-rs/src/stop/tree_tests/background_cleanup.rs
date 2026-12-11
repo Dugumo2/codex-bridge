@@ -1,4 +1,4 @@
-//! 清理证据、授权范围和显式放弃的状态机回归。
+//! stop-abandon：清理证据、授权范围和显式放弃的状态机回归。
 use super::*;
 use crate::runs::{RunState, StopOutcome};
 use crate::stop::background::{Background, LIST, TERMINATE};

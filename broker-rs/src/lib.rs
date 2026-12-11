@@ -21,10 +21,10 @@ pub mod requests;
 pub mod results;
 pub mod rollout;
 pub mod runs;
-pub mod subagent_join;
 pub mod serve;
 pub mod stop;
 pub mod store;
+pub mod subagent_join;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod watchdog;

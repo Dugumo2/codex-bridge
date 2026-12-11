@@ -780,15 +780,17 @@ impl Machine {
         let diagnostic_reason =
             crate::claim::converge::terminal::trigger_reason(op.request.trigger)
                 .and_then(|reason| {
-                    crate::claim::converge::terminal::terminal(&crate::subagent_join::TerminalInput {
-                        reason,
-                        parent_status: None,
-                        existing_interrupt: self
-                            .runs
-                            .runs
-                            .get(&identity.run_id)
-                            .and_then(|r| r.interrupt_reason),
-                    })
+                    crate::claim::converge::terminal::terminal(
+                        &crate::subagent_join::TerminalInput {
+                            reason,
+                            parent_status: None,
+                            existing_interrupt: self
+                                .runs
+                                .runs
+                                .get(&identity.run_id)
+                                .and_then(|r| r.interrupt_reason),
+                        },
+                    )
                 })
                 .and_then(|disposition| disposition.interrupt_reason)
                 .unwrap_or(InterruptReason::Stop);
