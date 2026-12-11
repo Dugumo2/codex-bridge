@@ -14,6 +14,9 @@ import { brokerVersionOf, connectBroker, resolveBrokerBin } from "./broker-conn"
 import { CxbError, type BrokerConnection, type ConnectOptions, type WorkspaceInfo } from "./contracts";
 import { createOutput } from "./output";
 
+/** 期望的 broker 版本以 Cargo.toml 为准，升版本时不必改测试。 */
+const BROKER_VERSION = /^version = "([^"]+)"$/m.exec(fs.readFileSync(join(import.meta.dir, "../../broker-rs/Cargo.toml"), "utf8"))![1];
+
 let tempDir: string;
 let workspace: WorkspaceInfo;
 let options: ConnectOptions;
@@ -108,7 +111,7 @@ beforeEach(() => {
   options = {
     workspace,
     brokerBin: BROKER_BIN,
-    expectedBrokerVersion: "0.1.0",
+    expectedBrokerVersion: BROKER_VERSION,
     timeoutMs: 15_000,
     idleTimeoutMs: 30_000,
     env: { ...privateEnv(envWithPathPrefix(mockDir)), CXB_HOME: dataRoot, CODEX_HOME: codexHome },
@@ -223,7 +226,7 @@ async function stop(connection: BrokerConnection): Promise<void> {
 }
 
 type Message = { id?: number | string; method: string; params?: any; result?: unknown };
-const handshake = { userAgent: "模拟服务器", brokerVersion: "0.1.0", protocolVersion: 1, epoch: 1, server: { kind: "private" } };
+const handshake = { userAgent: "模拟服务器", brokerVersion: BROKER_VERSION, protocolVersion: 1, epoch: 1, server: { kind: "private" } };
 
 function reply(socket: net.Socket, message: Message, result: unknown): void {
   socket.write(JSON.stringify({ id: message.id, result }) + "\n");
@@ -276,7 +279,7 @@ test("缺失管道实测为 ENOENT；拉起真 broker、握手、复用后关闭
   expect(code).toBe("ENOENT");
   const first = await connect();
   expect(first.launched).toBe(true);
-  expect(first.handshake).toMatchObject({ brokerVersion: "0.1.0", protocolVersion: 1, server: { kind: "private" } });
+  expect(first.handshake).toMatchObject({ brokerVersion: BROKER_VERSION, protocolVersion: 1, server: { kind: "private" } });
   expect(Number.isSafeInteger(first.handshake.epoch)).toBe(true);
   const second = await connect();
   expect(second.launched).toBe(false);
@@ -300,7 +303,7 @@ test("空闲旧版本确认关闭并释放管道后替换为真 broker", async (
   const connection = await connect();
   expect(shutdownParams).toEqual({ ifIdle: true });
   expect(connection.launched).toBe(true);
-  expect(connection.handshake.brokerVersion).toBe("0.1.0");
+  expect(connection.handshake.brokerVersion).toBe(BROKER_VERSION);
   await stop(connection);
 }, 30_000);
 
@@ -318,7 +321,7 @@ test.each([
   expect(error.result).toBe("PROTOCOL_MISMATCH");
   expect(error.exitCode).toBe(12);
   expect(error.message).toContain("broker 正忙，等任务结束再试");
-  expect(error.message).toContain("CLI 期望 broker 0.1.0、协议 1");
+  expect(error.message).toContain(`CLI 期望 broker ${BROKER_VERSION}、协议 1`);
   expect(error.message).toContain("当前 broker");
   expect(independent.events.some((event) => event.process)).toBe(false);
   await until(() => sockets.size === 0);
@@ -459,7 +462,7 @@ test("查找顺序：显式路径、入口同目录、仓库开发产物；显�
 test("显式路径必须是文件；真 exe 版本与 Cargo.toml 一致", async () => {
   expect(() => resolveBrokerBin({ CXB_BROKER_BIN: tempDir })).toThrow(CxbError);
   expect(resolveBrokerBin({ CXB_BROKER_BIN: BROKER_BIN })).toBe(resolve(BROKER_BIN));
-  expect(await brokerVersionOf(BROKER_BIN)).toBe("0.5.0");
+  expect(await brokerVersionOf(BROKER_BIN)).toBe(BROKER_VERSION);
   expect(pids.size).toBe(1);
 });
 
