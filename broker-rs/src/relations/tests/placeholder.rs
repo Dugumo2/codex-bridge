@@ -27,7 +27,12 @@ fn placeholder(m: &Machine) -> bool {
         .any(|a| a.key.thread_id == C && a.key.turn_id.is_none())
 }
 
-fn original(m: &Machine) -> (crate::subagent_join::ActivityFact, crate::subagent_join::ResultRef) {
+fn original(
+    m: &Machine,
+) -> (
+    crate::subagent_join::ActivityFact,
+    crate::subagent_join::ResultRef,
+) {
     let ledger = &m.convergences.ledgers[R];
     (
         ledger

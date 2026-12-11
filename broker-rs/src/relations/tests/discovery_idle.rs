@@ -1290,10 +1290,11 @@ fn 整树停止_旧发现结束后的迟到回包不给新发现续期() {
 fn 空闲期限取该操作自己的值() {
     let (mut m, mut mock) = machine();
     let t0 = m.clock.mono_ms;
-    m.runs.runs.get_mut(R).unwrap().convergence_config = Some(crate::subagent_join::ConvergenceConfig {
-        discovery_timeout_ms: 400,
-        ..Default::default()
-    });
+    m.runs.runs.get_mut(R).unwrap().convergence_config =
+        Some(crate::subagent_join::ConvergenceConfig {
+            discovery_timeout_ms: 400,
+            ..Default::default()
+        });
     m.convergences.runs.get_mut(R).unwrap().deadline_mono_ms = t0 + 20_000;
     let (op, actions) = begin_converge(&mut m);
     assert_eq!(
@@ -1338,10 +1339,11 @@ fn 空闲期限取该操作自己的值() {
     // 同一台状态机上的整树停止发现不受收敛配置影响。
     let (mut m, mut mock) = machine();
     let t0 = m.clock.mono_ms;
-    m.runs.runs.get_mut(R).unwrap().convergence_config = Some(crate::subagent_join::ConvergenceConfig {
-        discovery_timeout_ms: 400,
-        ..Default::default()
-    });
+    m.runs.runs.get_mut(R).unwrap().convergence_config =
+        Some(crate::subagent_join::ConvergenceConfig {
+            discovery_timeout_ms: 400,
+            ..Default::default()
+        });
     let (op, actions) = begin_tree(&mut m);
     assert_eq!(m.relations.discoveries[&op].deadline_ms, t0 + DISCOVERY_MS);
     m.clock.mono_ms = t0 + 15_000;

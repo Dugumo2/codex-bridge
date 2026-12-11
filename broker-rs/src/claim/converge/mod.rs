@@ -445,7 +445,7 @@ impl Machine {
             .and_then(|id| record.turns.iter().find(|t| &t.turn_id == id))
             .map(|t| t.status)
             .or(parent_status);
-        // 本次停止引起的中断只证明停止成功；不能改写启动停止之前已锁定的限制原因。
+        // 中断由本次 stop-abandon 产生时，只证明停止成功；不能改写启动停止之前已锁定的限制原因。
         let progress = self
             .convergences
             .progress

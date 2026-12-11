@@ -23,7 +23,7 @@ let connection: BrokerConnection | undefined;
 let broker: ChildProcess | undefined;
 let brokerClosed: Promise<void> | undefined;
 
-describe.skipIf(!windows)("Windows 后台命令清理黑盒", () => {
+describe.skipIf(!windows)("stop-abandon Windows 后台命令黑盒", () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "cxb-stop-cleanup-"));
     processes = new Processes();

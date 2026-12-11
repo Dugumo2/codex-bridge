@@ -11,8 +11,8 @@ use crate::test_support::subagent::SubagentMock;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-mod derived;
 mod background_cleanup;
+mod derived;
 mod gate;
 mod lifecycle;
 mod lineage;

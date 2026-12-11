@@ -211,7 +211,8 @@ mod tests {
         use windows_sys::Win32::System::Threading::{
             OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
         };
-        let dir = std::env::temp_dir().join(format!("cxb-shared-proxy space-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cxb-shared-proxy space-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // cmd 自带命令检验 argv；ping 是实际的孙进程，测试不依赖 Bun 或真实 Codex。
         std::fs::write(

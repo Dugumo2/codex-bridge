@@ -690,7 +690,9 @@ impl Machine {
             )));
             let reason = match report.kind {
                 LoopGuardKind::NoAction => crate::subagent_join::TerminalReason::NoAction,
-                LoopGuardKind::ContinuationLimit => crate::subagent_join::TerminalReason::AutoTurnLimit,
+                LoopGuardKind::ContinuationLimit => {
+                    crate::subagent_join::TerminalReason::AutoTurnLimit
+                }
             };
             self.run_loop_guard(run, report, actions);
             if managed && self.convergence_enabled() {

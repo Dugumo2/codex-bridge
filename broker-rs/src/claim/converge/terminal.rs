@@ -1,8 +1,8 @@
 //! 普通释放与树提交使用同一张终态表；关闭的 lost 由账本关闭流程处理。
 
 use crate::runs::{InterruptReason as I, RunStatus as S, TurnStatus};
-use crate::subagent_join::{TerminalDisposition, TerminalInput, TerminalReason as R};
 use crate::stop::tree::TreeTrigger as T;
+use crate::subagent_join::{TerminalDisposition, TerminalInput, TerminalReason as R};
 
 pub(crate) fn terminal(input: &TerminalInput) -> Option<TerminalDisposition> {
     if input.reason == R::BrokerShutdown {
