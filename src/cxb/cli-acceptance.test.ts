@@ -94,7 +94,7 @@ describe("cxb 黑盒验收", () => {
     ["ls", "--timeout", "60", "--timeout", "60"],
     ["run", "--sandbox", "everything", "hi"],
     ["run", "--approval", "sometimes", "hi"],
-    ["run", "-r", "extreme", "hi"],
+    ["run", "-r", "high;x", "hi"],
   ].map((args) => ({ args })))("非法参数退出 1：%j", async ({ args }) => {
     const r = await cxb(...args);
     expect(r.code).toBe(1);
