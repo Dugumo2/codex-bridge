@@ -1,7 +1,8 @@
 // src/cxb/broker-conn.ts — 查找 cxb-broker、读取版本、拉起、连接与版本握手。
 //
-// 只有管道不存在（ENOENT）才经 `cxb-broker launch` 拉起，同一次连接最多拉起 3 次；管道存在但连上就被断开
-// （broker 关闭中）或管道忙时只退避重连（100 ms 起翻倍、最长 2 秒）。握手声明 capabilities.cxb，版本不符
+// 只有连接地址不存在（ENOENT；Unix 上残留套接字拒绝连接也是 ECONNREFUSED）才经 `cxb-broker launch` 拉起，
+// 同一次连接最多拉起 3 次；地址存在但连上就被断开（broker 关闭中）或忙时只退避重连（100 ms 起翻倍、最长 2 秒）。
+// 握手声明 capabilities.cxb，版本不符
 // 先请求 ifIdle 关闭：忙则 PROTOCOL_MISMATCH（退出 12）；之后照常握手，可复用另一 CLI 拉起的新版。
 // 替换只做一轮。连接受 opts.timeoutMs 与 signal 约束，超时为 BROKER_UNAVAILABLE，取消为 INTERRUPTED。
 
@@ -33,14 +34,20 @@ function unavailable(message: string, cause?: unknown, retryable = false): CxbEr
   return new CxbError("BROKER_UNAVAILABLE", message, { cause, retryable });
 }
 
+/** 当前平台的 broker 可执行文件名；测试夹具统一从这里取，不写死 `.exe`。 */
+export function brokerExeName(): string {
+  return process.platform === "win32" ? "cxb-broker.exe" : "cxb-broker";
+}
+
 /** 显式配置即为唯一选择，不能悄悄回退到另一份可执行文件。 */
 export const resolveBrokerBin: ResolveBrokerBin = (env = process.env) => {
   const explicit = env[CXB_BROKER_BIN_ENV];
+  const executable = brokerExeName();
   const candidates = explicit !== undefined
     ? [explicit === "" ? "" : resolve(explicit)]
     : [
-      join(dirname(resolve(process.argv[1] ?? process.execPath)), "cxb-broker.exe"),
-      resolve(dirname(fileURLToPath(import.meta.url)), "../../broker-rs/target/debug/cxb-broker.exe"),
+      join(dirname(resolve(process.argv[1] ?? process.execPath)), executable),
+      resolve(dirname(fileURLToPath(import.meta.url)), "../../broker-rs/target/debug", executable),
     ];
   for (const candidate of candidates) {
     try {
@@ -273,11 +280,13 @@ export const connectBroker = async (opts: ProbeConnectOptions): Promise<BrokerCo
       } catch (error) {
         active.destroy();
         remaining();
-        if (errorCode(error) === "ENOENT") {
+        const code = errorCode(error);
+        const absent = code === "ENOENT" || (process.platform !== "win32" && code === "ECONNREFUSED");
+        if (absent) {
           if (opts.probe) throw new BrokerNotRunning();
           observedGone = true;
           await launch();
-        } else if (!["EBUSY", "EAGAIN", "ECONNREFUSED", "ECONNRESET"].includes(errorCode(error) ?? "")) {
+        } else if (!["EBUSY", "EAGAIN", "ECONNREFUSED", "ECONNRESET"].includes(code ?? "")) {
           throw error;
         }
         await retry();

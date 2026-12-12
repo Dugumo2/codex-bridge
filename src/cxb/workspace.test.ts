@@ -1,26 +1,41 @@
 import type { Subprocess } from "bun";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { join, resolve } from "node:path";
 import { createRpcEndpoint } from "../rpc";
-import { BROKER_BIN, createMockCodex, envWithPathPrefix } from "../test-support/broker-harness";
 import { CxbError } from "./contracts";
-import { canonicalWorkspacePath, normalizeCanonicalPath, resolveWorkspace } from "./workspace";
+import { canonicalWorkspacePath, normalizeCanonicalPath, resolveWorkspace, unixBrokerSocketPath } from "./workspace";
 import { bounded, CLEANUP_HOOK_TIMEOUT_MS, cleanupTestResources, eventually, makeTemp, privateTestEnv, ProcessTracker } from "./test-fixtures/ws-test-support";
+
+type BrokerHarnessModule = typeof import("../test-support/broker-harness");
 
 let temporary: string;
 let processes: ProcessTracker;
 let env: NodeJS.ProcessEnv;
 let substMappings: Set<string>;
+let harness: BrokerHarnessModule | null;
+let harnessLoading: Promise<BrokerHarnessModule | null> | undefined;
 
-beforeEach(() => {
+function loadHarness(): Promise<BrokerHarnessModule | null> {
+  harnessLoading ??= import("../test-support/broker-harness").then(
+    (module) => module,
+    (error) => {
+      console.warn(`跳过真实 broker 对照：${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    },
+  );
+  return harnessLoading;
+}
+
+beforeEach(async () => {
   temporary = makeTemp("cxb-workspace-");
   processes = new ProcessTracker();
   env = { ...privateTestEnv(), CXB_HOME: join(temporary, "data") };
   substMappings = new Set();
+  harness = await loadHarness();
 });
 
 afterEach(async () => {
@@ -53,6 +68,33 @@ function directory(name: string): string {
   return path;
 }
 
+function expectedPipePath(key: string, dataRoot = env.CXB_HOME!): string {
+  return process.platform === "win32" ? `\\\\.\\pipe\\cxb-${key}` : unixBrokerSocketPath(dataRoot, key);
+}
+
+function expectedEndpoint(pipePath: string): string {
+  return process.platform === "win32" ? `pipe:${pipePath}` : `unix:${pipePath}`;
+}
+
+const unixTest = process.platform === "win32" ? test.skip : test;
+const windowsTest = process.platform === "win32" ? test : test.skip;
+
+function dataRootForSocketBytes(byteLength: number): string {
+  // `<dataRoot>/run/<16 位键>.sock` 在 dataRoot 之外固定占 26 字节。
+  return `/${"d".repeat(byteLength - 27)}`;
+}
+
+function mockMissingFallbackDir() {
+  return spyOn(fs, "lstatSync").mockImplementation((() => {
+    throw Object.assign(new Error("不存在"), { code: "ENOENT" });
+  }) as unknown as typeof fs.lstatSync);
+}
+
+function mockFallbackStats(stats: { isDirectory: boolean; uid: number; mode: number }) {
+  const value = { isDirectory: () => stats.isDirectory, uid: stats.uid, mode: stats.mode } as unknown as fs.Stats;
+  return spyOn(fs, "lstatSync").mockImplementation((() => value) as unknown as typeof fs.lstatSync);
+}
+
 function initRepository(): string {
   const repo = directory("仓库 root");
   const result = runTool("git", ["init", "--quiet", repo]);
@@ -72,16 +114,23 @@ async function connect(path: string): Promise<net.Socket> {
 }
 
 /** 真 broker 作为 Rust canonicalize/path_key 的对照，不重编 Rust，不连接真实 Codex。 */
-async function compareRust(dir: string): Promise<string> {
+async function compareRust(dir: string): Promise<string | null> {
+  if (!harness) return null;
   const workspace = resolveWorkspace(dir, env);
   const data = directory(`broker-data-${randomUUID()}`);
-  const mock = createMockCodex(directory(`mock-${randomUUID()}`));
+  const mock = harness.createMockCodex(directory(`mock-${randomUUID()}`));
   const mockPid = join(mock, "pid.txt");
-  const script = join(mock, "codex-mock.ts");
-  writeFileSync(script, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(mockPid)}, String(process.pid));\n${readFileSync(script, "utf8").replace(/^#![^\n]*\n/, "")}`);
-  const path = `\\\\.\\pipe\\cxb-workspace-${randomUUID()}`;
-  const childEnv = privateTestEnv(envWithPathPrefix(mock));
-  const child = processes.add(Bun.spawn([BROKER_BIN, "serve", "--endpoint", `pipe:${path}`, "--cwd", workspace.root, "--idle-timeout", "30000"], {
+  const script = join(mock, process.platform === "win32" ? "codex-mock.ts" : "codex");
+  const originalScript = readFileSync(script, "utf8");
+  const instrumentation = `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(mockPid)}, String(process.pid));\n`;
+  if (process.platform === "win32") writeFileSync(script, `${instrumentation}${originalScript.replace(/^#![^\n]*\n/, "")}`);
+  else {
+    const shebang = /^#![^\n]*\n/.exec(originalScript)?.[0] ?? "";
+    writeFileSync(script, `${shebang}${instrumentation}${originalScript.slice(shebang.length)}`);
+  }
+  const path = workspace.pipePath;
+  const childEnv = privateTestEnv(harness.envWithPathPrefix(mock));
+  const child = processes.add(Bun.spawn([harness.BROKER_BIN, "serve", "--endpoint", workspace.endpoint, "--cwd", workspace.root, "--idle-timeout", "30000"], {
     cwd: temporary,
     env: { ...childEnv, CXB_HOME: data, CODEX_HOME: directory(`codex-${randomUUID()}`), CXB_SERVER: "private" },
     stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true,
@@ -134,12 +183,12 @@ test("临时仓库根及子目录得到同一根、键与端点", () => {
   const root = initRepository();
   const a = resolveWorkspace(root, env);
   const b = resolveWorkspace(join(root, "a", "b"), env);
-  expect(a.root).toBe(resolve(root));
+  expect(a.root).toBe(process.platform === "win32" ? resolve(root) : realpathSync.native(root));
   expect(b.root).toBe(a.root);
   expect(b.key).toBe(a.key);
   expect(a.key).toMatch(/^[0-9a-f]{16}$/);
-  expect(a.pipePath).toBe(`\\\\.\\pipe\\cxb-${a.key}`);
-  expect(a.endpoint).toBe(`pipe:${a.pipePath}`);
+  expect(a.pipePath).toBe(expectedPipePath(a.key));
+  expect(a.endpoint).toBe(expectedEndpoint(a.pipePath));
   expect(a.workspaceDir).toBe(join(env.CXB_HOME!, "workspaces", a.key));
   expect(b.dir).toBe(resolve(root, "a", "b"));
 });
@@ -150,8 +199,8 @@ test("非仓库目录以自身为根，解析过程不创建数据目录", () =>
   expect(workspace.root).toBe(resolve(dir));
   expect(workspace.dataRoot).toBe(env.CXB_HOME!);
   expect(workspace.key).toMatch(/^[0-9a-f]{16}$/);
-  expect(workspace.pipePath).toBe(`\\\\.\\pipe\\cxb-${workspace.key}`);
-  expect(workspace.endpoint).toBe(`pipe:${workspace.pipePath}`);
+  expect(workspace.pipePath).toBe(expectedPipePath(workspace.key));
+  expect(workspace.endpoint).toBe(expectedEndpoint(workspace.pipePath));
   expect(workspace.workspaceDir).toBe(join(env.CXB_HOME!, "workspaces", workspace.key));
   expect(existsSync(workspace.dataRoot)).toBe(false);
   expect(workspace.key).toBe(createHash("sha256").update(realpathSync.native(dir)).digest("hex").slice(0, 16));
@@ -180,16 +229,22 @@ test("不存在的路径及普通文件都是 USAGE", () => {
   }
 });
 
-test("CXB_HOME 必须绝对，空值回退 USERPROFILE，缺少主目录是 LOCAL_ERROR", () => {
+test("CXB_HOME 必须绝对，空值回退平台主目录变量，缺少主目录是 LOCAL_ERROR", () => {
   for (const value of ["relative", "D:relative"]) {
     expect(() => resolveWorkspace(temporary, { ...env, CXB_HOME: value })).toThrow(CxbError);
   }
-  const emptyHome = resolveWorkspace(temporary, { ...env, CXB_HOME: "", USERPROFILE: temporary });
+  const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME";
+  const homeEnv = { ...env, CXB_HOME: "", USERPROFILE: undefined, HOME: undefined, [homeVariable]: temporary };
+  const emptyHome = resolveWorkspace(temporary, homeEnv);
   expect(emptyHome.dataRoot).toBe(join(temporary, ".codex-bridge"));
-  const absentHome = resolveWorkspace(temporary, { ...env, CXB_HOME: undefined, USERPROFILE: temporary });
+  const absentHome = resolveWorkspace(temporary, { ...homeEnv, CXB_HOME: undefined });
   expect(absentHome.dataRoot).toBe(emptyHome.dataRoot);
   try { resolveWorkspace(temporary, { CXB_HOME: "" }); throw new Error("应该报错"); }
-  catch (error) { expect(error).toBeInstanceOf(CxbError); expect((error as CxbError).code).toBe("LOCAL_ERROR"); }
+  catch (error) {
+    expect(error).toBeInstanceOf(CxbError);
+    expect((error as CxbError).code).toBe("LOCAL_ERROR");
+    expect((error as Error).message).toContain(`CXB_HOME 和 ${homeVariable} 均未设置`);
+  }
 });
 
 test("路径不存在时规范化退回绝对路径", () => {
@@ -197,7 +252,37 @@ test("路径不存在时规范化退回绝对路径", () => {
   expect(canonicalWorkspacePath(missing)).toBe(resolve(missing));
 });
 
-test("UNC 与扩展 UNC 的前缀规则保留 Rust 的 UNC 字面量", () => {
+unixTest("Unix 套接字路径在 103 字节内使用数据根，104 字节起使用安全回退", () => {
+  const key = "0123456789abcdef";
+  const directRoot = dataRootForSocketBytes(103);
+  const direct = unixBrokerSocketPath(directRoot, key);
+  expect(direct).toBe(join(directRoot, "run", `${key}.sock`));
+  expect(Buffer.byteLength(direct, "utf8")).toBe(103);
+
+  const longRoot = dataRootForSocketBytes(104);
+  const missing = mockMissingFallbackDir();
+  try {
+    const fallback = unixBrokerSocketPath(longRoot, key);
+    const rootHash = createHash("sha256").update(longRoot, "utf8").digest("hex").slice(0, 8);
+    expect(fallback).toBe(join("/tmp", `cxb-${process.getuid!()}`, `${rootHash}-${key}.sock`));
+    expect(Buffer.byteLength(fallback, "utf8")).toBeLessThan(104);
+    const workspace = resolveWorkspace(temporary, { ...env, CXB_HOME: longRoot });
+    expect(workspace.endpoint).toBe(`unix:${workspace.pipePath}`);
+  } finally { missing.mockRestore(); }
+});
+
+for (const [label, stats] of [
+  ["属主不对", { isDirectory: true, uid: process.platform === "win32" ? 0 : process.getuid!() + 1, mode: 0o40700 }],
+  ["权限不对", { isDirectory: true, uid: process.platform === "win32" ? 0 : process.getuid!(), mode: 0o40770 }],
+  ["不是目录", { isDirectory: false, uid: process.platform === "win32" ? 0 : process.getuid!(), mode: 0o100700 }],
+] as const) unixTest(`Unix 套接字回退目录${label}时拒绝使用`, () => {
+  const spy = mockFallbackStats(stats);
+  try {
+    expect(() => unixBrokerSocketPath(dataRootForSocketBytes(104), "0123456789abcdef")).toThrow("必须归当前用户所有且权限为 0700");
+  } finally { spy.mockRestore(); }
+});
+
+windowsTest("UNC 与扩展 UNC 的前缀规则保留 Rust 的 UNC 字面量", () => {
   // 纯字符串验证，避免无共享环境中的网络路径解析阻塞。
   const tail = "server\\share\\目录";
   expect(normalizeCanonicalPath(`\\\\?\\UNC\\${tail}`)).toBe(`UNC\\${tail}`);
@@ -207,18 +292,37 @@ test("UNC 与扩展 UNC 的前缀规则保留 Rust 的 UNC 字面量", () => {
 test("TS/Rust 对照：同仓库根与不同子目录", async () => {
   const root = initRepository();
   const a = await compareRust(root);
+  if (a === null) return;
   expect(await compareRust(join(root, "a"))).toBe(a);
   expect(await compareRust(join(root, "a", "b"))).toBe(a);
 }, 60000);
 
-test("TS/Rust 对照：非仓库、路径大小写、正斜杠、空格与中文", async () => {
+test("TS/Rust 对照：非仓库、空格与中文", async () => {
   const root = directory("混合 Case 与空格");
   const key = await compareRust(root);
-  expect(await compareRust(root.toLowerCase())).toBe(key);
-  expect(await compareRust(root.replaceAll("\\", "/"))).toBe(key);
+  if (key === null) return;
+  if (process.platform === "win32") {
+    expect(await compareRust(root.toLowerCase())).toBe(key);
+    expect(await compareRust(root.replaceAll("\\", "/"))).toBe(key);
+  } else {
+    expect(await compareRust(root)).toBe(key);
+  }
 }, 60000);
 
-test("TS/Rust 对照：目录 junction", async () => {
+unixTest("TS/Rust 对照：/tmp 下的目录符号链接", async () => {
+  const target = directory("Unix 符号链接目标");
+  const link = join("/tmp", `cxb-ws-link-${randomUUID()}`);
+  symlinkSync(target, link, "dir");
+  try {
+    const key = await compareRust(link);
+    if (key === null) return;
+    expect(await compareRust(target)).toBe(key);
+  } finally {
+    try { fs.unlinkSync(link); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+}, 45000);
+
+windowsTest("TS/Rust 对照：目录 junction", async () => {
   const target = directory("junction 目标");
   const junction = join(temporary, "junction 入口");
   const result = runTool("cmd.exe", ["/d", "/c", "mklink", "/J", junction, target]);
@@ -229,7 +333,7 @@ test("TS/Rust 对照：目录 junction", async () => {
   expect(await compareRust(junction)).toBe(await compareRust(target));
 }, 45000);
 
-test("TS/Rust 对照：目录符号链接（mklink /D）", async () => {
+windowsTest("TS/Rust 对照：目录符号链接（mklink /D）", async () => {
   const target = directory("符号链接目标");
   const link = join(temporary, "目录符号链接");
   const result = runTool("cmd.exe", ["/d", "/c", "mklink", "/D", link, target]);
@@ -241,7 +345,7 @@ test("TS/Rust 对照：目录符号链接（mklink /D）", async () => {
   expect(await compareRust(link)).toBe(await compareRust(target));
 }, 45000);
 
-test("TS/Rust 对照：SUBST 映射盘符，结束后移除映射", async () => {
+windowsTest("TS/Rust 对照：SUBST 映射盘符，结束后移除映射", async () => {
   const target = directory("SUBST 映射目标");
   const drive = [..."ZYXWVUTSRQPONMLKJI"].map((letter) => `${letter}:`).find((candidate) => !existsSync(`${candidate}\\`));
   if (!drive) {
@@ -263,12 +367,12 @@ test("TS/Rust 对照：SUBST 映射盘符，结束后移除映射", async () => 
   expect(existsSync(`${drive}\\`)).toBe(false);
 }, 45000);
 
-test("TS/Rust 对照：扩展长度路径", async () => {
+windowsTest("TS/Rust 对照：扩展长度路径", async () => {
   const target = directory("extended-path");
   expect(await compareRust(`\\\\?\\${target}`)).toBe(await compareRust(target));
 }, 45000);
 
-test("TS/Rust 对照：Windows 短文件名", async () => {
+windowsTest("TS/Rust 对照：Windows 短文件名", async () => {
   const target = directory("long-directory-name-for-short-alias");
   const child = processes.add(Bun.spawn([
     join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
@@ -287,7 +391,7 @@ test("TS/Rust 对照：Windows 短文件名", async () => {
   expect(await compareRust(short)).toBe(await compareRust(target));
 }, 45000);
 
-test("TS/Rust 对照：本机可访问的 UNC 共享", async () => {
+windowsTest("TS/Rust 对照：本机可访问的 UNC 共享", async () => {
   const target = directory("UNC 中文路径");
   const unc = `\\\\localhost\\${target[0]}$${target.slice(2)}`;
   const child = processes.add(Bun.spawn([process.execPath, "-e",

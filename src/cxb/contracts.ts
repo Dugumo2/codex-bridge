@@ -93,7 +93,7 @@ export interface CxbErrorJson {
 
 // ─── 工作区与数据目录（workspace.ts 实现）──────────────────────────
 
-/** 环境变量：数据根目录本身（与 Rust store::data_root 一致：设了就直接用，否则 %USERPROFILE%\.codex-bridge）。 */
+/** 环境变量：数据根目录本身（与 Rust store::data_root 一致：设了就直接用，否则 Windows 为 %USERPROFILE%\.codex-bridge，其他平台为 $HOME/.codex-bridge）。 */
 export const CXB_HOME_ENV = "CXB_HOME";
 
 export interface WorkspaceInfo {
@@ -103,13 +103,13 @@ export interface WorkspaceInfo {
   root: string;
   /** 工作区键：与 Rust `store::path_key(canonicalize(root))` 逐字相同的 16 位小写十六进制。 */
   key: string;
-  /** 数据根目录（`CXB_HOME` 或 `%USERPROFILE%\.codex-bridge`）。 */
+  /** 数据根目录（`CXB_HOME` 或用户主目录下的 `.codex-bridge`）。 */
   dataRoot: string;
-  /** `<dataRoot>\workspaces\<key>`（broker 写，CLI 只读）。 */
+  /** `<dataRoot>/workspaces/<key>`（broker 写，CLI 只读；Windows 路径分隔符按平台）。 */
   workspaceDir: string;
-  /** 命名管道完整路径 `\\.\pipe\cxb-<key>`。 */
+  /** broker 连接地址：Windows 为命名管道完整路径，其他平台为 Unix domain socket 路径。键名保留兼容。 */
   pipePath: string;
-  /** broker `--endpoint` 参数：`pipe:` + pipePath。 */
+  /** broker `--endpoint` 参数：Windows 为 `pipe:` + pipePath，其他平台为 `unix:` + pipePath。 */
   endpoint: string;
 }
 
@@ -199,7 +199,7 @@ export interface ConnectOptions {
  */
 export type ConnectBroker = (opts: ConnectOptions) => Promise<BrokerConnection>;
 
-/** 查找 cxb-broker：CXB_BROKER_BIN → 与 CLI 同目录的 cxb-broker.exe（安装形态）→ 仓库内 broker-rs\target\debug；都没有抛 BROKER_UNAVAILABLE。 */
+/** 查找 cxb-broker：CXB_BROKER_BIN → 与 CLI 同目录的 broker 可执行文件（安装形态）→ 仓库内 broker-rs/target/debug；Windows 文件名带 .exe，其他平台不带。都没有抛 BROKER_UNAVAILABLE。 */
 export type ResolveBrokerBin = (env?: NodeJS.ProcessEnv) => string;
 
 // ─── broker 返回的数据类型（字段与 Rust runs/types.rs、inbox/mod.rs 逐一对应）──

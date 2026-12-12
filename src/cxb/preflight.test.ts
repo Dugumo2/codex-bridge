@@ -43,7 +43,11 @@ test("缺省路径与缺文件为正常；解析失败或不可读只在详细�
   expect((await approvalPreflight("never", { CODEX_HOME: dir })).status).toBe("ok");
   mkdirSync(join(dir, ".codex"));
   writeFileSync(join(dir, ".codex", "config.toml"), "[mcp_servers.a]\n");
-  expect((await approvalPreflight("never", { USERPROFILE: dir })).status).toBe("warn");
+  const emptyHome = join(dir, "另一个主目录");
+  mkdirSync(emptyHome);
+  const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME";
+  const homeEnv = { USERPROFILE: emptyHome, HOME: emptyHome, [homeVariable]: dir };
+  expect((await approvalPreflight("never", homeEnv)).status).toBe("warn");
   writeFileSync(join(dir, "config.toml"), "broken = [");
   const result = await approvalPreflight("never", { CODEX_HOME: dir });
   expect(result.status).toBe("unavailable");

@@ -40,7 +40,8 @@ export async function approvalPreflight(policy: ApprovalPolicyName, env: NodeJS.
   options: PreflightOptions = {}): Promise<ApprovalPreflightResult> {
   try {
     const getEnv = (name: string) => Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1];
-    const source = join(getEnv("CODEX_HOME") || join(getEnv("USERPROFILE") || homedir(), ".codex"), "config.toml");
+    const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME";
+    const source = join(getEnv("CODEX_HOME") || join(getEnv(homeVariable) || homedir(), ".codex"), "config.toml");
     const limit = options.deadline === undefined ? READ_LIMIT_MS : Math.min(READ_LIMIT_MS, Math.max(0, options.deadline - performance.now()));
     let raw: string;
     try { raw = await bounded(readFile(source, "utf8"), limit, options.signal); } catch (error) {

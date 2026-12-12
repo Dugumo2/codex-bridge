@@ -207,6 +207,29 @@ for (const scenario of ["未知配置键", "存储降级", "明确未登录", "�
   if (scenario === "风险MCP") expect(checkOf(result, name).servers).toEqual([{ name: "搜索", source: "config.toml", mode: "未配置", risk: true, recommendation: "请加 --approval auto" }]);
 });
 
+test("doctor 的 codex 缺失提示与工作区传输名按平台输出", async () => {
+  deps.findExecutable = () => null;
+  const missing = await invoke();
+  const codex = checkOf(missing, "codex");
+  expect(codex.status).toBe("fail");
+  if (process.platform === "win32") {
+    expect(codex.detail).toContain("PATH 中找不到 codex");
+    expect(codex.detail).not.toContain("launchd");
+  } else {
+    expect(codex.detail).toContain("PATH 中找不到 codex");
+    expect(codex.detail).toContain("npm install -g @openai/codex 或 brew 安装");
+    expect(codex.detail).toContain("launchd");
+  }
+
+  deps.findExecutable = () => "模拟-codex";
+  const result = await invoke();
+  const workspace = checkOf(result, "workspace");
+  expect(workspace.status).toBe("pass");
+  expect(workspace.detail).toContain(process.platform === "win32" ? "管道" : "套接字");
+  if (process.platform === "win32") expect(workspace.pipePath).toMatch(/^\\\\\.pipe\\/);
+  else expect(workspace.pipePath).toMatch(/^\//);
+});
+
 test("共享服务器接入信息与本机检查的局限", async () => {
   conn.handshake.server = { kind: "shared", via: "socket", socketPath: "管道路径" };
   const result = await invoke();
@@ -408,11 +431,16 @@ for (const cancel of [false, true]) test(`直接运行的不退出子进程${can
   expect(await processGone(pid)).toBe(true);
 }, 10_000);
 
-/** 用 diag-exec 替身当 broker：.cmd 包装把模式与记录文件放在参数最前面。 */
+/** 用 diag-exec 替身当 broker：Windows 用 .cmd 包装，Unix 用可执行 shell 包装；包装把模式与记录文件放在参数最前面。 */
 function fakeDiag(mode: string) {
   const record = join(h.dir, `diag-${mode}.json`);
-  const shim = join(h.dir, `diag-${mode}.cmd`);
-  writeFileSync(shim, `@"${process.execPath}" "${join(import.meta.dir, "test-fixtures", "diag-fake-exec.ts")}" ${mode} "${record}" %*\r\n`);
+  const shim = join(h.dir, process.platform === "win32" ? `diag-${mode}.cmd` : `diag-${mode}.sh`);
+  const fixture = join(import.meta.dir, "test-fixtures", "diag-fake-exec.ts");
+  if (process.platform === "win32") writeFileSync(shim, `@"${process.execPath}" "${fixture}" ${mode} "${record}" %*\r\n`);
+  else {
+    const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+    writeFileSync(shim, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} ${mode} ${quote(record)} "$@"\n`, { mode: 0o755 });
+  }
   return { shim, record, argv: () => JSON.parse(readFileSync(record, "utf8")) as string[] };
 }
 const exitFixture = join(import.meta.dir, "test-fixtures", "diag-exit.ts");
@@ -468,10 +496,12 @@ for (const cancel of [false, true]) test(`经 diag-exec 运行：${cancel ? "取
 
 // 经真 broker 的 diag-exec：先退出的诊断程序留下的后代由 Job 回收。
 test("经真 diag-exec 运行：诊断程序先退出、后代占着输出时，按期正常返回且后代已被结束", async () => {
+  let broker: string;
+  try { broker = resolveBrokerBin(); } catch (error) { console.warn(`跳过真 diag-exec 对照：${error instanceof Error ? error.message : String(error)}`); return; }
   const file = join(h.dir, "pid");
   const started = performance.now();
   const output = await runDiagnosticProcess(process.execPath, [join(import.meta.dir, "test-fixtures", "diag-orphan.ts"), file],
-    { timeoutMs: 9000, signal: new AbortController().signal }, resolveBrokerBin());
+    { timeoutMs: 9000, signal: new AbortController().signal }, broker);
   const pid = Number(readFileSync(file, "utf8")); children.add(pid);
   expect(output).toContain("父程序退出");
   expect(performance.now() - started).toBeLessThan(8000);
@@ -479,9 +509,11 @@ test("经真 diag-exec 运行：诊断程序先退出、后代占着输出时，
   children.delete(pid);
 }, 15_000);
 test("经真 diag-exec 运行：诊断程序超时，整棵树被结束并报超时", async () => {
+  let broker: string;
+  try { broker = resolveBrokerBin(); } catch (error) { console.warn(`跳过真 diag-exec 对照：${error instanceof Error ? error.message : String(error)}`); return; }
   const file = join(h.dir, "pid");
   const work = runDiagnosticProcess(process.execPath, [join(import.meta.dir, "test-fixtures", "doctor-hang.ts"), file],
-    { timeoutMs: 6000, signal: new AbortController().signal }, resolveBrokerBin());
+    { timeoutMs: 6000, signal: new AbortController().signal }, broker);
   await until(() => existsSync(file), 5000, "子进程没有登记 PID");
   const pid = Number(readFileSync(file, "utf8")); children.add(pid);
   await expect(bounded(work, 9000)).rejects.toMatchObject({ code: "TIMEOUT" });

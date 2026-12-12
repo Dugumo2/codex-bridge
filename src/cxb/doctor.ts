@@ -229,7 +229,10 @@ export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): Comman
       await check("cxb", "fail", async () => ({ status: "pass", detail: `cxb ${config.clientVersion}，Bun ${Bun.version}` }));
       await check("codex", "fail", async (limit) => {
         codex = deps.findExecutable("codex");
-        if (!codex) throw new CxbError("LOCAL_ERROR", "PATH 中找不到 codex");
+        if (!codex) {
+          const missing = "PATH 中找不到 codex";
+          throw new CxbError("LOCAL_ERROR", process.platform === "win32" ? missing : `${missing}；请用 npm install -g @openai/codex 或 brew 安装，并注意 GUI 或 launchd 环境的 PATH 可能不同`);
+        }
         // codex 经 broker 的 diag-exec 在 Job 里运行，broker 找不到时不直接运行（无法保证回收进程树）。
         diagBroker = deps.resolveBrokerBin();
         const version = await runProcess(codex, ["--version"], limit, diagBroker);
@@ -246,7 +249,8 @@ export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): Comman
       });
       await check("workspace", "fail", async () => {
         for (const directory of new Set([ctx.workspace.root, ctx.workspace.dataRoot, ctx.workspace.workspaceDir])) deps.probeWritable(directory);
-        return { status: "pass", detail: `目录可原子写入；工作区 ${ctx.workspace.root}；键 ${ctx.workspace.key}；管道 ${ctx.workspace.pipePath}`, root: ctx.workspace.root, key: ctx.workspace.key, pipePath: ctx.workspace.pipePath, dataRoot: ctx.workspace.dataRoot };
+        const transport = process.platform === "win32" ? "管道" : "套接字";
+        return { status: "pass", detail: `目录可原子写入；工作区 ${ctx.workspace.root}；键 ${ctx.workspace.key}；${transport} ${ctx.workspace.pipePath}`, root: ctx.workspace.root, key: ctx.workspace.key, pipePath: ctx.workspace.pipePath, dataRoot: ctx.workspace.dataRoot };
       });
       await check("brokerBinary", "fail", async (limit) => {
         brokerBin = deps.resolveBrokerBin();
