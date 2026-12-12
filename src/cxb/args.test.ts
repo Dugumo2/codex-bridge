@@ -129,7 +129,12 @@ describe("参数边界与全局选项", () => {
     expect(result.globals.verbose).toBe(true);
   });
 
-  for (const [name, values] of [["reasoning", config.reasoningEfforts], ["sandbox", config.sandboxModes], ["approval", config.approvalModes]] as const) {
+  test.each([...config.reasoningEfforts, "persistent", "turbo"])("reasoning 接受任意合法写法 %s，由模型目录与服务器判断", (raw) => {
+    expect(parseArgv(["run", "--reasoning", raw, "提示"]).globals.reasoning).toBe(raw);
+  });
+  test.each(["不支持", "a b", "high;x"])("reasoning 拒绝非法写法 %s", (raw) => { expectUsage(["run", `--reasoning=${raw}`, "提示"]); });
+
+  for (const [name, values] of [["sandbox", config.sandboxModes], ["approval", config.approvalModes]] as const) {
     test.each([...values])(`${name} 接受配置中的枚举 %s`, (raw) => {
       expect(parseArgv(["run", `--${name}`, raw, "提示"]).globals[name]).toBe(raw);
     });
@@ -272,7 +277,7 @@ describe("十一条命令的语法与取值", () => {
     ["reply", "ap_123", "YES"], ["reply", "ap_123", "Accept"], ["reply", "gd_123", "Reject"], ["reply", "old_id", "回答"],
     ["reply", "qu_123", "{\"问题\":[\"一\",\"二\"]}"], ["reply", "mc_123", "{\"字段\":1}"], ["reply", "qu_123", "-"],
     ["config"], ["config", "--unset"], ["config", "model"], ["config", "model", "--unset"], ["config", "templates"],
-    ["config", "model", "provider/gpt:v1[1m]"], ["config", "reasoning", "max"], ["config", "sandbox", "read-only"],
+    ["config", "model", "provider/gpt:v1[1m]"], ["config", "reasoning", "max"], ["config", "reasoning", "persistent"], ["config", "sandbox", "read-only"],
     ["config", "approval", "auto"], ["config", "memory", "true"], ["config", "memory", "false"],
     ["config", "server", "private"], ["config", "broker-idle-timeout", "300"],
   ]))("接受边界组合：%j", ({ argv }) => { expect(parseArgv(argv).command).toBe(argv[0] as CommandName); });

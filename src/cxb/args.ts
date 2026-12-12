@@ -4,7 +4,7 @@
 // 消息不带 `cxb: error:` 前缀（由 output.ts 统一加）。被删命令与旧名报错并给替代命令，不接受为隐藏别名。
 
 import { resolve } from "node:path";
-import { config, validateId, type ApprovalMode, type ReasoningEffort, type SandboxMode } from "../config";
+import { config, EFFORT_PATTERN, validateId, type ApprovalMode, type ReasoningEffort, type SandboxMode } from "../config";
 import { CONFIG_SCHEMA, isConfigKey } from "./config-schema";
 import { CxbError } from "./contracts";
 import { parseMcpNames } from "./mcp-select";
@@ -141,6 +141,11 @@ function model(value: string, label: string): string {
   return value;
 }
 
+function effort(value: string, label: string): string {
+  if (!EFFORT_PATTERN.test(value)) usage(`${label} 含有非法强度字符（只允许字母、数字及 . _ -）。`);
+  return value;
+}
+
 function id(value: string, label: string): string {
   try {
     return validateId(value);
@@ -185,7 +190,7 @@ export const GLOBAL_OPTIONS: readonly OptionSpec[] = [
   value("dir", ["-d", "--dir"], "目录", "工作区目录，默认当前目录。", (v, l) => resolve(nonempty(v, l))),
   value("timeout", ["--timeout"], "秒", `等待期限，默认 ${config.defaultTimeout} 秒；最大 ${config.maxTimeoutSeconds} 秒。`, integer(config.maxTimeoutSeconds), config.defaultTimeout),
   { ...value("model", ["-m", "--model"], "名称", "模型名；run 续跑默认沿用线程原模型，新开按 config 或自动选择；允许字母、数字及 . _ - / : [ ]。", model), repeat: "overwrite" },
-  { ...value("reasoning", ["-r", "--reasoning"], "级别", `推理级别：${config.reasoningEfforts.join("|")}；run 续跑默认沿用原强度；换模型不带 -r 时按 config 或自动选择（最高 xhigh），无法确定时要求 -r。`, choice(config.reasoningEfforts)), repeat: "overwrite" },
+  { ...value("reasoning", ["-r", "--reasoning"], "级别", `推理级别，常见值 ${config.reasoningEfforts.join("|")}；以模型目录为准（cxb doctor -v 列出），目录未列出的值照样提交、由服务器判断；run 续跑默认沿用原强度；换模型不带 -r 时按 config 或自动选择（最高 xhigh），无法确定时要求 -r。`, effort), repeat: "overwrite" },
   { ...value("sandbox", ["-s", "--sandbox"], "模式", `沙箱：${config.sandboxModes.join("|")}；默认 workspace-write。`, choice(config.sandboxModes), config.defaultSandbox), repeat: "overwrite" },
   { ...value("approval", ["--approval"], "策略", `审批：${config.approvalModes.join("|")}；默认 never。`, choice(config.approvalModes), config.defaultApprovalPolicy), repeat: "overwrite" },
 ];
