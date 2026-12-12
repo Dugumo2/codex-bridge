@@ -2,10 +2,8 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** 夹具查找 broker 时使用的平台文件名。 */
-export function brokerExeName(): string {
-  return process.platform === "win32" ? "cxb-broker.exe" : "cxb-broker";
-}
+/** 夹具查找 broker 时使用与 CLI 相同的平台文件名。 */
+export { brokerExeName } from "../cxb/broker-conn";
 
 /** 同时提供 Windows 与 Unix 风格的主目录变量，让被测代码和第三方程序都留在隔离目录里。 */
 export function homeEnv(dir: string): NodeJS.ProcessEnv {
