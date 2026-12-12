@@ -348,6 +348,8 @@ impl Machine {
                 self.derived_release_slot(&key);
             }
             StatusResult::Active(ids) if !ids.is_empty() => {
+                // 与单线程停止一致：又读到活动轮时，之前的后台清理结论作废，轮结束后重做。
+                op.background.invalidate();
                 op.turn_ended = false;
                 op.stopped = false;
                 op.backoff = 0;

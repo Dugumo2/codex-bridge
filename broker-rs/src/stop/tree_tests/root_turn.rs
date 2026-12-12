@@ -162,6 +162,7 @@ fn 匹配根轮不能覆盖独立认领外部绑定或冲突() {
             "外部绑定",
             "同轮外部绑定",
             "显式冲突",
+            "他轮显式冲突",
             "成员冲突",
         ] {
             let mut s = sibling(shared);
@@ -177,6 +178,9 @@ fn 匹配根轮不能覆盖独立认领外部绑定或冲突() {
                 "外部绑定" => binding(&mut s, "另一轮", "外部运行", BindingStatus::Bound),
                 "同轮外部绑定" => binding(&mut s, WAKE, "外部运行", BindingStatus::Bound),
                 "显式冲突" => binding(&mut s, WAKE, R, BindingStatus::Conflict("冲突".into())),
+                "他轮显式冲突" => {
+                    binding(&mut s, "另一轮", R, BindingStatus::Conflict("冲突".into()))
+                }
                 _ => {
                     s.m.relations
                         .contexts
@@ -230,10 +234,10 @@ fn 分页期间活动变化丢弃旧根轮并重读() {
     s.hold.push((TURNS.into(), C.into()));
     let id = stop(&mut s, false);
     s.reply_status_read(TURNS, C, Ok(json!({"data":[{"id":WAKE,"status":"inProgress","rootTurnId":T}],"nextCursor":"下一页"})));
-    s.turn_completed(C, WAKE, "completed");
-    s.turn_started(C, "外部轮");
-    s.turn_roots.insert("外部轮".into(), json!("另一根轮"));
-    s.reply_status_read(TURNS, C, Ok(json!({"data":[],"nextCursor":null})));
+    // 同一轮仍在跑，但重读时已不带根轮：上一份快照里的根轮不能沿用。
+    s.turn_roots.remove(WAKE);
+    s.turn_started(C, "插队轮");
+    s.turn_completed(C, "插队轮", "completed");
     s.release(TURNS, C);
     rejected(&mut s, id);
 }

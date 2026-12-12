@@ -74,6 +74,16 @@ describe("停止报告与中断说明", () => {
     expect(lines).toContain("后台命令清理未确认");
     expect(lines).not.toContain("未中断");
   });
+  test("子轮仍在跑时即使后台清理也是冲突，仍说明未中断", () => {
+    const base = report().root;
+    const member = { ...base, thread: "child-c", phase: "unconfirmed" as const, check: { ...base.check, turnEnded: false },
+      backgroundCleanup: { scope: "受管后台命令", state: "conflict", discovered: 0, terminationResults: {},
+        remaining: [], lastVerifiedAt: null, failureReason: "后置核实期间授权或连接代际变化" } };
+    const lines = stopReportLines(report({ phase: "unconfirmed", members: { "child-c": member },
+      conflicts: [{ thread: "child-c", reason: "外部轮：未绑定" }] })).join("\n");
+    expect(lines).toContain("外部轮：未绑定），未中断");
+    expect(lines).not.toContain("后台命令清理未确认");
+  });
   test("确认：父线程与子代理分别报告", () => {
     expect(stopReportLines(report())).toEqual(["父线程已停；2 个子代理已停"]);
   });
