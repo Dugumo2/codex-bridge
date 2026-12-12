@@ -15,7 +15,7 @@
 
 **cxb** lets [Claude Code](https://docs.anthropic.com/en/docs/claude-code) hand work to [OpenAI Codex](https://github.com/openai/codex) and get the result back in the same session. You can run tasks, review code, continue a thread, answer Codex's approvals and questions, and wait for Codex sub-agents to finish. Everything is plain commands with stable exit codes and JSON output.
 
-> Status: 0.5.0. **Windows only.** Tested with Codex CLI 0.173.0 and Bun 1.4.5.
+> Status: 0.5.1. **Windows only.** Tested with Codex CLI 0.177.1 and Bun 1.4.5.
 
 ## Why
 

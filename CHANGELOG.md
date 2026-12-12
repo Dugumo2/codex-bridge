@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 A Chinese version is available in [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## [0.5.1] - 2026-12-12
+
+This release makes `cxb stop` reliable for runs where sub-agents assign work to each other, accepts reasoning efforts that new models add, and shows which MCP servers a running thread is actually connected to.
+
+### Added
+
+- `cxb show <thread>` reports the MCP servers the thread is actually connected to, for example `MCP 实际连接：已连接 context7；已关闭 backlog、serena` (connected / disabled). JSON output carries `mcpStatus`. The status is read from the thread's existing connections and starts no new servers. Threads that have already finished and are no longer loaded show nothing extra, so their output is unchanged.
+
+### Changed
+
+- `-r` and `cxb config reasoning` accept any well-formed effort name, such as the new `persistent`, instead of a fixed list. The model catalog decides: an effort the catalog does not list is still sent as given, with a notice, and the server makes the final call. Automatic selection still picks only from known efforts, up to `xhigh`.
+- `doctor` points to `cxb show <thread>` for the actual MCP connection state of a running thread.
+
+### Fixed
+
+- `cxb stop` now also interrupts sub-agent turns that were started by another sub-agent (for example a sibling's `followup_task`), and turns that a sub-agent starts on its own right after being interrupted. Previously these turns kept running and the stop was reported as unconfirmed after 40 seconds. A turn is interrupted only when it can be traced back to the run being stopped; turns from other runs or other clients are left alone. This applies to both private and shared app-servers.
+- When stopping a single run (`--run`), background commands whose owner can be proven are terminated even if the same list contains commands of unknown owner; the unknown ones are still reported as a conflict.
+
+### Known limitations
+
+- Turns that sub-agents start for each other are still reported as `归属未确认` (attribution unconfirmed) and are not included in the final summary, although `cxb stop` can now stop them. For complete results, route such work through the parent thread.
+
 ## [0.5.0] - 2026-12-12
 
 This release focuses on the reliability of runs that use sub-agents. It improves how results are attributed to sub-agents, how the CLI waits for them to finish, how long sub-agent discovery may take, and how oversized messages are handled. Output whose owner cannot be confirmed is now listed in the result coverage instead of being silently dropped.
@@ -97,5 +119,6 @@ First public release.
 - `bun run test:shards` runs the CLI test suite in 3 parallel shards, cutting the run time from about 21 minutes to about 7.4 minutes.
 - Test temporary directories follow `TEMP` and `TMP`. The install script builds inside the repository by default.
 
+[0.5.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Dugumo2/codex-bridge/releases/tag/v0.4.0
