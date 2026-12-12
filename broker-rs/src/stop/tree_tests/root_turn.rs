@@ -439,3 +439,43 @@ fn 指定运行只清理根轮授权的后台命令() {
         }
     }
 }
+
+/// 后置核实期间又读到未授权的活动轮：之前的后台清理结论作废，不能残留与「子轮未结束」矛盾的状态。
+#[test]
+fn 后置核实读到活动轮时作废旧后台清理结论() {
+    let mut s = sibling(false);
+    s.turn_completed(C, WAKE, "completed");
+    s.hold.push(("turn/interrupt".into(), P.into()));
+    s.hold
+        .push(("thread/backgroundTerminals/list".into(), C.into()));
+    stop(&mut s, false);
+    let key = (s.tree_op().expect("树停止存在"), C.to_owned());
+    s.hold.push(("thread/read".into(), C.into()));
+    s.hold.push((TURNS.into(), C.into()));
+    s.release("thread/backgroundTerminals/list", C);
+    assert!(
+        s.m.trees.aux.derived[&key].background.verifying,
+        "空列表后应进入后置核实"
+    );
+    // 不发 turn/started：核实读取到达前服务器已开出外部轮；同时撤掉成员的后台清理授权。
+    s.turns
+        .entry(C.into())
+        .or_default()
+        .push(("外部轮".into(), "inProgress".into()));
+    s.m.relations
+        .contexts
+        .get_mut(R)
+        .unwrap()
+        .members
+        .get_mut(C)
+        .unwrap()
+        .conflict = Some("冲突".into());
+    s.release("thread/read", C);
+    s.release(TURNS, C);
+    assert!(sent(&s).is_empty());
+    let op = &s.m.trees.aux.derived[&key];
+    assert!(!op.turn_ended);
+    assert!(op.conflicts.iter().any(|c| c.starts_with("外部轮")));
+    assert_eq!(op.background.report.state, "pending");
+    assert!(op.background.report.failure_reason.is_none());
+}
