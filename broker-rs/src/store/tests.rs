@@ -516,7 +516,8 @@ fn 轮转前后逐行保留时间戳运行编号与事件格式() {
     );
     let block = line.repeat(1024);
     for _ in 0..16 {
-        disk.append_log("runs/rotate.log", block.as_bytes()).unwrap();
+        disk.append_log("runs/rotate.log", block.as_bytes())
+            .unwrap();
     }
     for file in ["runs/rotate.log", "runs/rotate.log.1"] {
         let text = fs::read_to_string(temp.dir().join(file)).unwrap();
