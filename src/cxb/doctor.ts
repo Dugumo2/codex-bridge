@@ -344,7 +344,8 @@ export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): Comman
         ];
         const closing = `配置名单：mcp-disabled=${mcpDisabled.join(",") || "无"}，mcp-when-never=${mcpWhenNever}`
           + `；预计有效关闭名单：${closingUnverified ? "未能核实" : selection.off.join("、") || "无"}`
-          + `；无法核实或无效的名字：${names.join("；") || (closingUnverified ? "未能核实" : "无")}`;
+          + `；无法核实或无效的名字：${names.join("；") || (closingUnverified ? "未能核实" : "无")}`
+          + "；运行中线程的实际连接状态用 cxb show <线程> 查看";
         return { status: riskStatus === "ok" && !closingUnverified && !names.length ? "pass" : "warn", detail: `${riskStatus === "unavailable" ? "未能检查 MCP 审批风险" : `有效审批 ${ctx.parsed.globals.approval}；${riskStatus === "warn" ? "MCP 工具可能被拒绝" : "未发现审批风险"}`}；${closing}`,
           servers: servers.map((server) => ({ name: server.name, source: server.source, mode: server.effectiveMode, risk: server.risk, recommendation: server.suggestion })),
           mcpDisabled, mcpWhenNever, mcpEffectiveDisabled: selection.off, mcpUnknown: selection.unknown,

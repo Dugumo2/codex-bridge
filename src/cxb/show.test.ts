@@ -74,6 +74,33 @@ describe("show 本地读取", () => {
       stopOutcome: null, continuedFrom: null, updatedAt: 2000 });
     expect(t.cleanup.size).toBe(0);
   });
+  test("运行中显示 MCP 实际连接状态并写入 JSON，查询带 threadId", async () => {
+    ledger(dir, [runResult({ state: "running" })]);
+    const t = context(dir, ["show", "abcd", "--json"]);
+    const asked: Array<Record<string, unknown>> = [];
+    t.fake.handle = (method, params) => {
+      if (method === "mcpServerStatus/list") {
+        asked.push(params);
+        return { data: [{ name: "context7", runtimeStatus: "connected" }, { name: "serena", runtimeStatus: "disabled" }], nextCursor: null };
+      }
+      return method === "broker/runs/modelSummaries" ? { runs: [] } : { diagnostic: null };
+    };
+    expect(await show(t.ctx)).toBe(5);
+    expect(asked).toEqual([{ threadId: "thread-test", detail: "toolsAndAuthOnly", limit: 100 }]);
+    expect(t.notices).toContain("MCP 实际连接：已连接 context7；已关闭 serena");
+    expect(t.json[0].mcpStatus).toEqual({ servers: [{ name: "context7", status: "connected" }, { name: "serena", status: "disabled" }] });
+  });
+  test("已结束线程未加载时不显示 MCP 行、JSON 不带该字段", async () => {
+    ledger(dir);
+    const t = context(dir, ["show", "abcd", "--json"]);
+    t.fake.handle = (method) => {
+      if (method === "mcpServerStatus/list") throw new CxbError("BROKER_UNAVAILABLE", "远端错误", { cause: new Error("thread not found: thread-test") });
+      return { runs: [] };
+    };
+    expect(await show(t.ctx)).toBe(0);
+    expect(t.notices.join()).not.toContain("MCP 实际连接");
+    expect("mcpStatus" in t.json[0]).toBe(false);
+  });
   for (const state of ["running", "stopping", "pending"] as const) test(`${state} 提示等待并退出 5`, async () => {
     const run = runResult(state === "pending" ? {} : { state });
     if (state === "pending") run.turns[0]!.ready = "pending";
