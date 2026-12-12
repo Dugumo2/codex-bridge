@@ -23,17 +23,20 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
-tokio = { version = "=1.53.1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time", "sync", "process"] }
+tokio = { version = "=1.53.1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time", "sync", "process", "signal"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-win32job = "2.0.3"
 
 [target.'cfg(windows)'.dependencies]
+win32job = "2.0.3"
 # 第 1 档：Windows AF_UNIX 客户端，版本按实测结果固定（try_clone 已实测）。
 uds_windows = "=1.2.1"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Console"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tokio = { version = "=1.53.1", features = ["test-util"] }

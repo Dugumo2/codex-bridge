@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use serde::Serialize;
 
+#[cfg(unix)]
+#[path = "diag/unix.rs"]
+mod unix;
 #[cfg(windows)]
 #[path = "diag/windows.rs"]
 mod windows;
@@ -80,7 +83,9 @@ pub fn run(args: &DiagArgs) -> i32 {
     }
     #[cfg(windows)]
     let result = windows::execute(args);
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    let result = unix::execute(args);
+    #[cfg(not(any(windows, unix)))]
     let result: Result<Outcome, String> = Err("当前平台不支持诊断代运行".into());
     let outcome = result.unwrap_or_else(|reason| Outcome::Failed { reason });
     if let Err(error) = write_status(&args.status_file, &outcome) {

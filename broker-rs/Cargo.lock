@@ -224,6 +224,7 @@ version = "0.5.2"
 dependencies = [
  "clap",
  "futures-util",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

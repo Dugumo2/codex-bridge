@@ -1,12 +1,16 @@
 //! 由进程级测试单独编译的无依赖夹具；所有同步点有期限。
 
-use std::ffi::c_void;
 use std::io::{Read, Write};
+#[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[cfg(any(windows, target_os = "macos"))]
+use std::os::raw::c_void;
+
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn GetCurrentProcess() -> *mut c_void;
@@ -19,16 +23,92 @@ extern "system" {
     ) -> i32;
 }
 
-fn register(root: &Path, pid: u32, handle: *mut c_void) {
+#[cfg(windows)]
+fn windows_created(handle: *mut c_void) -> u64 {
     let (mut created, mut exit, mut kernel, mut user) = (0, 0, 0, 0);
     assert_ne!(
         unsafe { GetProcessTimes(handle, &mut created, &mut exit, &mut kernel, &mut user) },
         0,
         "读取进程创建时间失败"
     );
+    created
+}
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct ProcBsdInfo {
+    pbi_flags: u32,
+    pbi_status: u32,
+    pbi_xstatus: u32,
+    pbi_pid: u32,
+    pbi_ppid: u32,
+    pbi_uid: u32,
+    pbi_gid: u32,
+    pbi_ruid: u32,
+    pbi_rgid: u32,
+    pbi_svuid: u32,
+    pbi_svgid: u32,
+    rfu_1: u32,
+    pbi_comm: [i8; 16],
+    pbi_name: [i8; 32],
+    pbi_nfiles: u32,
+    pbi_pgid: u32,
+    pbi_pjobc: u32,
+    e_tdev: u32,
+    e_tpgid: u32,
+    pbi_nice: i32,
+    pbi_start_tvsec: u64,
+    pbi_start_tvusec: u64,
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn proc_pidinfo(
+        pid: i32,
+        flavor: i32,
+        arg: u64,
+        buffer: *mut c_void,
+        buffersize: i32,
+    ) -> i32;
+}
+
+#[cfg(target_os = "macos")]
+fn unix_created(pid: u32) -> u64 {
+    const PROC_PIDTBSDINFO: i32 = 3;
+    let mut info: ProcBsdInfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<ProcBsdInfo>() as i32;
+    let written = unsafe {
+        proc_pidinfo(
+            pid as i32,
+            PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut ProcBsdInfo).cast(),
+            size,
+        )
+    };
+    assert_eq!(written, size, "读取进程创建时间失败");
+    info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn unix_created(_pid: u32) -> u64 {
+    0
+}
+
+fn publish(root: &Path, pid: u32, created: u64) {
     let pending = root.join(format!("{pid}.pending"));
     std::fs::write(&pending, format!("{pid} {created}")).expect("写入进程登记");
     std::fs::rename(pending, root.join(format!("{pid}.identity"))).expect("发布进程登记");
+}
+
+#[cfg(windows)]
+fn register(root: &Path, pid: u32, handle: *mut c_void) {
+    publish(root, pid, windows_created(handle));
+}
+
+#[cfg(unix)]
+fn register(root: &Path, pid: u32) {
+    publish(root, pid, unix_created(pid));
 }
 
 fn wait_file(path: &Path) {
@@ -58,7 +138,10 @@ fn main() {
         std::path::PathBuf::from(std::env::var_os("CXB_DIAG_FIXTURE_ROOT").expect("夹具目录"));
     let mode = std::env::var("CXB_DIAG_FIXTURE_MODE").expect("夹具模式");
     if mode != "leaf" {
+        #[cfg(windows)]
         register(&root, std::process::id(), unsafe { GetCurrentProcess() });
+        #[cfg(unix)]
+        register(&root, std::process::id());
     }
     if mode == "leaf" {
         std::fs::write(root.join("leaf.ready"), "已持有输出句柄").unwrap();
@@ -73,8 +156,11 @@ fn main() {
             .stderr(Stdio::inherit())
             .spawn()
             .expect("创建后代");
-        // 使用创建时取得的句柄登记，不能仅保存可能复用的 PID。
+        // 登记创建时间，不能仅保存可能复用的 PID。
+        #[cfg(windows)]
         register(&root, child.id(), child.as_raw_handle());
+        #[cfg(unix)]
+        register(&root, child.id());
         wait_file(&root.join("leaf.ready"));
         std::fs::write(root.join("tree.ready"), "父子均已登记").unwrap();
         wait_file(&root.join("parent.release"));
