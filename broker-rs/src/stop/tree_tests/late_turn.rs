@@ -181,11 +181,11 @@ fn 整树停止确认后成员线程同根自动开轮被补停并记录() {
 
 /// 私有服务器上退订后，上游不再推送该线程的 turn/started，看守就看不到自动开轮。
 #[test]
-fn 整树停止确认后看守期间成员线程保持订阅() {
+fn 整树停止确认后看守期间根线程和成员线程保持订阅() {
     let mut misses = Vec::new();
     for shared in [false, true] {
         let mut s = sibling(shared);
-        let before = s.requests(&s.log, "thread/unsubscribe", C).len();
+        let before = [P, C].map(|t| s.requests(&s.log, "thread/unsubscribe", t).len());
         let id = s
             .call(OWNER, "broker/threads/stop", json!({"threadId": P}))
             .0;
@@ -193,11 +193,13 @@ fn 整树停止确认后看守期间成员线程保持订阅() {
         let r = s.response(&s.log, id).expect("停止应有回包")["result"].clone();
         assert_eq!(r["stopOutcome"], "confirmed", "{r}");
         s.advance(60_000);
-        let after = s.requests(&s.log, "thread/unsubscribe", C).len();
-        if after != before {
-            misses.push(format!(
-                "共享={shared}：确认停止后退订了成员线程（thread/unsubscribe {before} -> {after}）"
-            ));
+        for (thread, before) in [P, C].into_iter().zip(before) {
+            let after = s.requests(&s.log, "thread/unsubscribe", thread).len();
+            if after != before {
+                misses.push(format!(
+                    "共享={shared}：确认停止后退订了 {thread}（thread/unsubscribe {before} -> {after}）"
+                ));
+            }
         }
     }
     assert!(misses.is_empty(), "{misses:#?}");
