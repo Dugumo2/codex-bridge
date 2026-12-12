@@ -827,6 +827,21 @@ process.stdin.on("end", () => process.exit(0));
       | { id: number; result?: Record<string, unknown>; error?: { code: number; message: string; data?: Record<string, unknown> } }
       | undefined;
 
+  /**
+   * 等停止操作结束、线程释放。停止在确认前还要读后台终端、thread/read 和 goal 做核实，
+   * 这期间 ThreadSummary 是 stopping，turn/start 按同一条件回 -32001；变回 idle 才能开工。
+   * 这个查询和随后的 turn/start 走同一条连接，broker 按序处理，所以看到 idle 后开工不会撞上停止。
+   */
+  const waitThreadIdle = async (client: TestClient, threadId: string) => {
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      const { threads } = await client.request("broker/threads/list", {}) as { threads: { threadId: string; state: string }[] };
+      if (threads.find((t) => t.threadId === threadId)?.state === "idle") return;
+      if (Date.now() >= deadline) throw new Error(`线程 ${threadId} 没有在 5 秒内结束停止`);
+      await Bun.sleep(10);
+    }
+  };
+
   const expectBusy = async (client: TestClient, threadId: string) => {
     const error = await client.request("turn/start", { threadId, input: [{ type: "text", text: "next" }] })
       .catch((e: unknown) => e) as Error & { code?: number };
@@ -1069,14 +1084,15 @@ process.stdin.on("end", () => process.exit(0));
         await owner.exited;
         // 断开处理的可观察信号：broker 发出暂停，暂停回包被扣住（就绪等待，不是重试）。
         await waitFor(() => readStopLog(logPath).some((e) => e.ev === "held" && e.what === "pause"), 5000);
-        // 放行暂停回包：release 的回包排在它后面，回来时 broker 已处理完暂停回包、按判定释放了线程。
+        // 放行暂停回包：release 的回包排在它后面，回来时 broker 已读到暂停回包。
         expect(await other.request("mock/release", { what: "pause" })).toEqual({ released: 1 });
         expect(recvs(readStopLog(logPath), "thread/goal/set")[0].params).toEqual({ threadId: "thread-d1", status: "paused" });
         // 放行自动续跑：goal 已暂停，Codex 不再开下一轮。此时线程上没有任何 turn，mock 不会因「已有 turn」而跳过续跑，
         // 所以没有新 started 才能证明是暂停起了作用。
         expect(await other.request("mock/release", { what: "continuation" })).toEqual({ released: 1 });
         expect(readStopLog(logPath).filter((e) => e.ev === "started").map((e) => e.turnId)).toEqual(["turn-1"]);
-        // 不空等 40 秒：暂停确认后线程马上可用；两轮之间没有 turn，不发中断。
+        // 不空等 40 秒：暂停确认、核实读完后线程马上可用；两轮之间没有 turn，不发中断。
+        await waitThreadIdle(other, "thread-d1");
         await other.request("turn/start", { threadId: "thread-d1", input: [{ type: "text", text: "next" }] });
         // mock 先回 turn/start、再宣布 turn-2，等日志里出现 turn-2 再断言完整列表。
         await waitFor(() => readStopLog(logPath).some((e) => e.ev === "started" && e.turnId === "turn-2"));
@@ -1106,6 +1122,7 @@ process.stdin.on("end", () => process.exit(0));
         expect(await other.request("mock/release", { what: "resume" })).toEqual({ released: 1 });
         // 订阅恢复回来之后也不补发：被取消的 start 不会到 Codex。若 broker 错发，它会排在下面这个
         // turn/start 之前写给 mock，所以只数到一个 turn/start、且参数是 fresh，就证明没有补发。
+        await waitThreadIdle(other, "thread-d2");
         await other.request("turn/start", { threadId: "thread-d2", input: [{ type: "text", text: "fresh" }] });
         const starts = recvs(readStopLog(logPath), "turn/start");
         expect(starts).toHaveLength(1);
