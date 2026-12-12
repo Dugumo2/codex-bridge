@@ -200,6 +200,8 @@ pub struct TreeWork {
     pub historical_unloaded: bool,
     /// 停止范围内的运行；首个是提交终态的主运行。`--run R` 时只有 R。
     pub runs: BTreeSet<String>,
+    /// 按运行保留已证自有根轮。首次交付可能释放认领，后续清理仍须核对来源。
+    pub root_turns: BTreeMap<String, BTreeSet<String>>,
     pub root_thread: String,
     /// 根线程走派生停止（无认领或 FinishingTree）；否则走现有单线程停止并只回报根状态。
     pub root_derived: bool,
@@ -441,6 +443,31 @@ impl Machine {
 
     // ─── 发起与合并 ──────────────────────────────────────────────────
 
+    fn tree_owned_roots(&self, run: &str) -> BTreeSet<String> {
+        let mut roots = BTreeSet::new();
+        if let Some(record) = self.runs.runs.get(run) {
+            if record.joined {
+                return roots;
+            }
+            let start = &record.start_confirmation;
+            if start.confirmed && start.owned == Some(true) {
+                roots.extend(start.turn_id.iter().cloned());
+            }
+            roots.extend(record.turns.iter().map(|t| t.turn_id.clone()));
+        }
+        // 认领中的已结束轮次有数量上限，自动续跑的父轮也从对账记录取证。
+        if let Some(parents) = self.runs.reconciliation.parents.get(run) {
+            roots.extend(parents.iter().map(|p| p.turn.clone()));
+        }
+        for claim in self.claims.values() {
+            if claim.run_id.as_deref() == Some(run) && !claim.joined() && !claim.settling() {
+                roots.extend(claim.owned_turns.iter().cloned());
+            }
+        }
+        roots.remove("");
+        roots
+    }
+
     /// 发起整树停止：立根屏障、冻结清理策略、停根、对已知成员发起派生停止、发现扩展集合。
     pub fn begin_tree_stop(&mut self, request: TreeStopRequest, actions: &mut Vec<Action>) -> u64 {
         if let Some(join) = self
@@ -540,6 +567,10 @@ impl Machine {
                 committed: previously_ended,
             },
         );
+        let root_turns = runs
+            .iter()
+            .map(|r| (r.clone(), self.tree_owned_roots(r)))
+            .collect();
         self.trees.aux.work.insert(
             tree_op,
             TreeWork {
@@ -550,6 +581,7 @@ impl Machine {
                         .token
                         .is_none(),
                 runs,
+                root_turns,
                 root_thread: root_thread.clone(),
                 root_derived,
                 root_stop_gen: None,

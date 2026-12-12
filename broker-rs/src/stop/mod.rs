@@ -1475,6 +1475,19 @@ impl Machine {
         turn: &str,
         ended: bool,
     ) {
+        // 已发出的根轮可能在停止开始后才定案，只补入原先覆盖该运行的操作。
+        if let Some(run) = self
+            .claims
+            .get(thread)
+            .filter(|c| c.claim_id == claim_id)
+            .and_then(|c| c.run_id.as_ref())
+        {
+            for work in self.trees.aux.work.values_mut() {
+                if let Some(roots) = work.root_turns.get_mut(run) {
+                    roots.insert(turn.to_owned());
+                }
+            }
+        }
         let mut diagnostic = None;
         if let Some(id) = self.stop_key(thread) {
             let op = self.stops.operations.get_mut(&id).unwrap();

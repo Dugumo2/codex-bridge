@@ -155,6 +155,8 @@ pub(crate) struct ReadState {
     cursors: HashSet<String>,
     /// Activity 按倒序收集到的活动轮次。
     active: Vec<String>,
+    /// 仅供派生停止核对本次活动快照，不跨读取复用。
+    active_roots: BTreeMap<String, String>,
     /// clientId 查询的有界候选，前轮本身也必须检查（start 可能被 steer）。
     client_candidates: Vec<String>,
 }
@@ -260,6 +262,7 @@ impl Machine {
                 cursor: None,
                 cursors: HashSet::new(),
                 active: Vec::new(),
+                active_roots: BTreeMap::new(),
             },
         );
         self.issue_status_page(read_id, actions);
@@ -267,7 +270,12 @@ impl Machine {
     }
 
     /// 按调用方分派完成结果；有效性（round、generation、token 是否当前）由各处理函数自己判断。
-    pub fn status_read_done(&mut self, done: StatusDone, actions: &mut Vec<Action>) {
+    fn status_read_done(
+        &mut self,
+        done: StatusDone,
+        active_roots: &BTreeMap<String, String>,
+        actions: &mut Vec<Action>,
+    ) {
         self.stop_diag_status_done(&done);
         #[cfg(test)]
         self.status_reads.observed.push(done.clone());
@@ -282,7 +290,9 @@ impl Machine {
             StatusCaller::LateSettlement { .. } => self.late_settlement_status_done(done, actions),
             StatusCaller::Settlement { .. } => self.settlement_status_done(done, actions),
             StatusCaller::JoinedCheck { .. } => self.joined_check_done(done, actions),
-            StatusCaller::DerivedStopVerify { .. } => self.derived_stop_verify_done(done, actions),
+            StatusCaller::DerivedStopVerify { .. } => {
+                self.derived_stop_verify_done(done, active_roots, actions)
+            }
         }
     }
 
@@ -372,6 +382,7 @@ impl Machine {
                 caller: read.caller,
                 result,
             },
+            &read.active_roots,
             actions,
         );
     }
@@ -662,6 +673,7 @@ impl Machine {
         read.cursor = None;
         read.cursors.clear();
         read.active.clear();
+        read.active_roots.clear();
         read.client_candidates.clear();
         actions.push(Action::Debug(format!(
             "线程 {} 活动版本变化，状态读取 {read_id} 第 {} 次重读",
@@ -775,12 +787,21 @@ impl Machine {
                 }
             };
         }
-        read.active.extend(
-            page.turns
-                .iter()
-                .filter(|(_, status, _)| *status == StatusTurn::InProgress)
-                .map(|(id, _, _)| id.clone()),
-        );
+        for (id, status, turn) in page.turns {
+            if status != StatusTurn::InProgress {
+                continue;
+            }
+            if matches!(read.caller, StatusCaller::DerivedStopVerify { .. }) {
+                if let Some(root) = turn
+                    .get("rootTurnId")
+                    .and_then(Value::as_str)
+                    .filter(|root| !root.trim().is_empty())
+                {
+                    read.active_roots.insert(id.clone(), root.to_owned());
+                }
+            }
+            read.active.push(id);
+        }
         if let Some(cursor) = page.next {
             read.cursor = Some(cursor);
             return Step::Next;

@@ -219,28 +219,25 @@ impl Background {
             self.report.failure_reason = None;
             return;
         }
-        for item in &page {
+        // 同页可有不同归属。仅终止有证据的命令，重新列举后仍有未知命令则保留冲突。
+        let mut conflict = false;
+        for (item, id) in page.iter().zip(&self.report.remaining) {
             if !item
                 .get("itemId")
                 .and_then(Value::as_str)
                 .is_some_and(&authorized)
             {
-                self.fail(
-                    "conflict",
-                    "命令 itemId 无法归属到授权运行，未扩大清理范围".into(),
-                );
-                return;
+                conflict = true;
+            } else if !self.attempted.contains(id) {
+                self.queue.push_back(id.clone());
             }
         }
-        // 一轮每编号只尝试一次，仍在列表中的命令交下一核实周期，避免失败后忙循环。
-        self.queue = self
-            .report
-            .remaining
-            .iter()
-            .filter(|id| !self.attempted.contains(*id))
-            .cloned()
-            .collect();
-        if self.queue.is_empty() {
+        if self.queue.is_empty() && conflict {
+            self.fail(
+                "conflict",
+                "命令 itemId 无法归属到授权运行，未扩大清理范围".into(),
+            );
+        } else if self.queue.is_empty() {
             self.fail("unconfirmed", "受管后台命令仍在列表中".into());
         }
     }
