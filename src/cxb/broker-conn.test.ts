@@ -136,7 +136,7 @@ beforeEach(async () => {
   const mockDir = harness ? harness.createMockCodex(tempDir) : tempDir;
   if (harness) {
     // 模拟 app-server 也记录实际 PID；broker 的进程树回收后逐一核实。
-    const mockScript = join(mockDir, process.platform === "win32" ? "codex-mock.ts" : "codex");
+    const mockScript = join(mockDir, "codex-mock.ts");
     fs.appendFileSync(mockScript, `\nimport { appendFileSync as recordPid } from "node:fs";\nrecordPid(${JSON.stringify(join(tempDir, "mock-pids"))}, String(process.pid) + "\\n");\n`);
   }
   options = {

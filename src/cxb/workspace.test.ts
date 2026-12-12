@@ -120,14 +120,11 @@ async function compareRust(dir: string): Promise<string | null> {
   const data = directory(`broker-data-${randomUUID()}`);
   const mock = harness.createMockCodex(directory(`mock-${randomUUID()}`));
   const mockPid = join(mock, "pid.txt");
-  const script = join(mock, process.platform === "win32" ? "codex-mock.ts" : "codex");
+  // 两个平台的 codex 入口都转发到 codex-mock.ts；记录 PID 的代码只能写进这个脚本。
+  const script = join(mock, "codex-mock.ts");
   const originalScript = readFileSync(script, "utf8");
   const instrumentation = `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(mockPid)}, String(process.pid));\n`;
-  if (process.platform === "win32") writeFileSync(script, `${instrumentation}${originalScript.replace(/^#![^\n]*\n/, "")}`);
-  else {
-    const shebang = /^#![^\n]*\n/.exec(originalScript)?.[0] ?? "";
-    writeFileSync(script, `${shebang}${instrumentation}${originalScript.slice(shebang.length)}`);
-  }
+  writeFileSync(script, `${instrumentation}${originalScript.replace(/^#![^\n]*\n/, "")}`);
   const path = workspace.pipePath;
   const childEnv = privateTestEnv(harness.envWithPathPrefix(mock));
   const child = processes.add(Bun.spawn([harness.BROKER_BIN, "serve", "--endpoint", workspace.endpoint, "--cwd", workspace.root, "--idle-timeout", "30000"], {
