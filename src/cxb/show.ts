@@ -101,6 +101,13 @@ function runDiagnosticLines(run: RunResult): string[] {
       ? `已发出 ${new Date(diagnostics.interruptSentAt!).toISOString()}（${reply}）` : "未发出";
     lines.push(`停止诊断：${stopStageDescription(diagnostics, run.stopCheck)}；开始 ${new Date(diagnostics.startedAt).toISOString()}；interrupt ${interrupt}`);
   }
+  for (const late of (run.stopDiagnostics?.lateTurns ?? []).slice(-5)) {
+    const thread = clean(late.threadId.slice(0, 8));
+    const turn = clean(late.turnId.slice(0, 8));
+    const outcome = late.outcome === "stopping" ? "补停中"
+      : late.outcome === "stopped" ? "已补停" : `补停未确认（${clean(late.reason ?? "原因未知")}）`;
+    lines.push(`确认停止后线程 ${thread} 又自动开了一轮 ${turn}，${outcome}`);
+  }
   const children = run.childUpstreamErrors ?? [];
   for (const child of children.slice(0, 5)) {
     const error = child.upstreamError;

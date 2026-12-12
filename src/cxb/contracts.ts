@@ -262,6 +262,11 @@ export type StopRpcOutcome = "ok" | "error" | "timeout";
 export interface StopRpcIssue {
   method: string; kind: "error" | "timeout"; at: number; message: string;
 }
+/** 停止确认后同根自动开轮的补停记录。 */
+export interface LateTurnStop {
+  threadId: string; turnId: string; rootTurnId: string; startedAt: number;
+  outcome: "stopping" | "stopped" | "unconfirmed"; reason: string | null; settledAt: number | null;
+}
 /** 根停止的阶段时间；确认时间对应整个停止范围。 */
 export interface StopDiagnostics {
   reason: NonNullable<RunResult["interruptReason"]>; startedAt: number;
@@ -269,6 +274,7 @@ export interface StopDiagnostics {
   interruptSent: boolean; interruptSentAt: number | null; interruptReply: StopRpcOutcome | null;
   interruptRepliedAt: number | null; turnEndedAt: number | null;
   unconfirmedAt: number | null; confirmedAt: number | null; rpcIssues: StopRpcIssue[];
+  lateTurns?: LateTurnStop[];
 }
 export interface ChildUpstreamError {
   threadId: string; parentThreadId: string; upstreamError: UpstreamError;
