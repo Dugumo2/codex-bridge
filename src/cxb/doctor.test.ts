@@ -226,7 +226,7 @@ test("doctor 的 codex 缺失提示与工作区传输名按平台输出", async 
   const workspace = checkOf(result, "workspace");
   expect(workspace.status).toBe("pass");
   expect(workspace.detail).toContain(process.platform === "win32" ? "管道" : "套接字");
-  if (process.platform === "win32") expect(workspace.pipePath).toMatch(/^\\\\\.pipe\\/);
+  if (process.platform === "win32") expect(workspace.pipePath).toMatch(/^\\\\\.\\pipe\\/);
   else expect(workspace.pipePath).toMatch(/^\//);
 });
 
