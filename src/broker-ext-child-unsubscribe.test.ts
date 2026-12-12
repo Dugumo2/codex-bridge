@@ -3,7 +3,7 @@
  * broker 释放根线程时要把已无活动的子线程一并退订，否则子线程连同它的整套 MCP 服务一直不卸载。
  * 走子代理汇总夹具（生产默认启用收敛）：
  * - 子线程先结束、父轮再结束：运行结束前不退订子线程，结束后根与子线程各退订一次；
- * - 用户停止整树：子线程被中断，运行收尾后子线程退订一次；
+ * - 用户停止整树：子线程被中断，停后看守期间保持订阅，根上新运行收尾后子线程退订一次；
  * - 父线程不等子代理就结束、后代完成后汇总：汇总期间不退订子线程，运行结束后退订一次。
  * 未启用子代理汇总时的整树停止与清理结束再扫由 Rust 单测 `claim::tests::child_unsub` 覆盖。
  * broker 只支持 Windows：其他平台整组跳过（不加载夹具）。
@@ -173,14 +173,29 @@ describe.skipIf(!RUNNABLE)("broker-ext 子线程订阅随根释放", () => {
     }
   }, 60_000);
 
-  test("用户停止整树：子线程被中断，运行收尾后子线程退订一次", async () => {
+  test("用户停止整树：子线程被中断，停后看守期间保持订阅，根上新运行收尾后子线程退订一次", async () => {
     const s = new subagentJoin!.SubagentJoinHarness();
     try {
+      const root = subagentJoin!.SUBAGENT_JOIN_ROOT;
       await s.open(); await s.start(); await s.spawn(CHILD);
       const observer = await s.connect();
-      await observer.request("broker/threads/stop", { threadId: subagentJoin!.SUBAGENT_JOIN_ROOT }, 45_000);
+      await observer.request("broker/threads/stop", { threadId: root }, 45_000);
       await s.until(async () => (await s.state()).threads[CHILD].interrupts.length > 0, 8_000, "子线程被中断");
       await s.until(async () => s.ended().length === 1, 15_000, "运行结束");
+      // 确认停止后看守保留子线程订阅，才能收到上游同根自动开轮并补停。
+      await s.observe(1_000);
+      expect(unsubscribes(await s.state())).not.toContain(CHILD);
+      expect((await s.state()).subscriptions.broker).toContain(CHILD);
+      const second: any = await s.owner.request("turn/start", { threadId: root, input: [{ type: "text", text: "继续" }], model: "original-model", effort: "high" });
+      expect(second.runId).not.toBe(s.runId);
+      await s.until(async () => (await s.state()).threads[root].turns.at(-1)?.status === "inProgress", 8_000, "新运行父轮开始");
+      expect(unsubscribes(await s.state())).not.toContain(CHILD);
+      const endedSecond = () => s.notes("broker/run/ended").some((n: any) => n.run?.runId === second.runId);
+      const startsBefore = (await s.starts()).length;
+      await s.finish(root);
+      await s.until(async () => endedSecond() || (await s.starts()).length > startsBefore, 10_000, "新运行汇总或结束");
+      if (!endedSecond()) await s.finish(root, "已核实");
+      await s.until(async () => endedSecond(), 10_000, "新运行结束");
       await s.until(async () => unsubscribes(await s.state()).includes(CHILD), 8_000, "子线程退订");
       await s.observe(300);
       expect(count(unsubscribes(await s.state()), CHILD)).toBe(1);
