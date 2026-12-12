@@ -6,7 +6,6 @@
  * - 另一运行的子线程报错只记到那个运行；
  * - review 未归属期间到达的子线程事件只记账一次；
  * - 子线程持续进展时父运行不判无进展（依赖无进展计时）。
- * broker 只支持 Windows：其他平台整组跳过（不加载夹具）。
  */
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
@@ -16,8 +15,7 @@ import type { Subprocess } from "bun";
 import type { TestClient as Client } from "./test-support/broker-harness";
 import { reapTestProcess } from "./test-support/process-identity";
 
-const RUNNABLE = process.platform === "win32";
-const harness = RUNNABLE ? await import("./test-support/broker-harness") : null;
+const harness = await import("./test-support/broker-harness");
 
 type Diagnostic = { count: number; willRetry: boolean | null; category: string; httpStatusCode: number | null; turnId: string | null };
 type ChildError = { threadId: string; parentThreadId: string; upstreamError: Diagnostic };
@@ -68,7 +66,7 @@ afterEach(async () => {
 const PARENT = "thread-001";
 const UNAUTHORIZED = { message: "unauthorized", codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } } };
 
-describe.skipIf(!RUNNABLE)("broker-ext 子线程报错归入父运行", () => {
+describe("broker-ext 子线程报错归入父运行", () => {
   const h = harness!;
   const clients: Client[] = [];
 

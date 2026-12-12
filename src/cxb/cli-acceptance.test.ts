@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Processes, alive, privateEnv, removeTemp, until, type Ran } from "./test-fixtures/main-test-support";
 import { waitForProcessGone } from "../test-support/process-identity";
+import { homeEnv } from "../test-support/platform-fixtures";
 
 const MAIN = join(import.meta.dir, "main.ts");
 /** 单个子进程的期限：到期结束它并让用例失败。 */
@@ -37,8 +38,7 @@ async function cxb(...args: string[]): Promise<Ran> {
     limitMs: RUN_LIMIT_MS,
     env: {
       ...privateEnv(process.env),
-      USERPROFILE: join(sandbox, "profile"),
-      HOME: join(sandbox, "profile"),
+      ...homeEnv(join(sandbox, "profile")),
       CXB_HOME: join(sandbox, "cxb-home"),
     },
   });

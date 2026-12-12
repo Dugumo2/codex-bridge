@@ -13,6 +13,8 @@ import { SubagentJoinHarness, SUBAGENT_JOIN_ROOT as P } from "../test-support/su
 import { readRunLog, readRunRecord, readThreadIndex } from "./ledger";
 import { resolveWorkspace } from "./workspace";
 import { upstreamBaselineCli } from "./test-fixtures/upstream-baseline";
+import { killSpawnedProcess } from "../test-support/process-identity";
+import { homeEnv } from "../test-support/platform-fixtures";
 
 type H = SubagentJoinHarness;
 const mark = () => `SUBAGENT_JOIN_${randomUUID().replaceAll("-", "")}`;
@@ -62,11 +64,11 @@ async function nextRun(h: H) {
 }
 async function cli(h: H, main: string, args: string[], timeout = 10000, onStdout?: (stdout: string) => void) {
   const proc = Bun.spawn([process.execPath, main, ...args, "--dir", h.tempDir], {
-    cwd: h.tempDir, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true,
-    env: { ...envWithPathPrefix(h.tempDir), CXB_HOME: h.home, CODEX_HOME: join(h.tempDir, "cli-codex-home"), USERPROFILE: h.tempDir, HOME: h.tempDir },
+    cwd: h.tempDir, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, detached: process.platform !== "win32",
+    env: { ...envWithPathPrefix(h.tempDir), CXB_HOME: h.home, CODEX_HOME: join(h.tempDir, "cli-codex-home"), ...homeEnv(h.tempDir) },
   });
   h.spawnedProcesses.push(proc);
-  const timer = setTimeout(() => proc.kill(), timeout);
+  const timer = setTimeout(() => killSpawnedProcess(proc), timeout);
   // 保留完整双流，同时让调用方用已读到的输出建立启动栅栏，不以固定睡眠猜测进程就绪。
   const stdout = (async () => {
     const reader = proc.stdout.getReader();

@@ -16,7 +16,7 @@ describe("黑盒模拟服务器后台命令协议", () => {
       if (kind === "createMockCodex") createMockCodex(dir, { backgroundTerminals: options });
       else writeMockCodexScript(dir, readFileSync(join(import.meta.dir, "test-fixtures/e2e-codex.ts"), "utf8"));
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("MOCK_")));
-      const child = spawn(process.execPath, [join(dir, process.platform === "win32" ? "codex-mock.ts" : "codex"), "app-server"], {
+      const child = spawn(process.execPath, [join(dir, "codex-mock.ts"), "app-server"], {
         env: { ...env, MOCK_BACKGROUND_TERMINALS: JSON.stringify(options) }, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
       });
       const closed = new Promise<void>((resolve, reject) => { child.once("close", () => resolve()); child.once("error", reject); });

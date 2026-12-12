@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BROKER_BIN, createMockCodex, endpointFor, envWithPathPrefix, testSocketPath } from "./test-support/broker-harness";
 import { processGone, reapTestProcess } from "./test-support/process-identity";
+import { homeEnv, writeCodexShim } from "./test-support/platform-fixtures";
 
 type Frame = { id?: number; method?: string; params?: Record<string, unknown>; result?: any; error?: { code: number; message: string; data?: { reason?: string } } };
 let dir: string;
@@ -147,14 +148,14 @@ async function start(): Promise<{ client: Rpc; exited: Promise<void> }> {
   baseObserver ||= readFileSync(join(dir, "observe.ts"), "utf8");
   writeFileSync(join(dir, "observe.ts"), baseObserver + transportObserver);
   // 只调整临时启动器，mock 源文件保持 createMockCodex 生成的原样。
-  writeFileSync(join(mock, "codex.cmd"), `@echo off\r\n"${process.execPath}" --preload "%~dp0observe.ts" "%~dp0codex-mock.ts" %*\r\n`);
+  writeCodexShim(mock, [process.execPath, "--preload", join(mock, "observe.ts"), join(mock, "codex-mock.ts")]);
   const env = Object.fromEntries(Object.entries(envWithPathPrefix(mock)).filter(([key]) => {
     const name = key.toUpperCase();
     return !["CXB_HOME", "CODEX_HOME", "USERPROFILE", "HOME", "CXB_SERVER"].includes(name)
       && !/SOCKET|ENDPOINT/.test(name) && !name.startsWith("MOCK_");
   }));
   Object.assign(env, { CXB_HOME: join(dir, "data"), CODEX_HOME: join(dir, "codex-home"),
-    USERPROFILE: join(dir, "profile"), HOME: join(dir, "profile"), CXB_SERVER: "private" });
+    ...homeEnv(join(dir, "profile")), CXB_SERVER: "private" });
   const path = testSocketPath(dir);
   const child = spawn(BROKER_BIN, ["serve", "--cwd", dir, "--endpoint", endpointFor(path), "--idle-timeout", "60000"], {
     env, cwd: dir, windowsHide: true, stdio: "ignore",

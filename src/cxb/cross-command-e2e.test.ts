@@ -14,6 +14,7 @@ import type { BrokerConnection } from "./contracts";
 import { Processes, alive, bounded, privateEnv, removeTemp, until, type Ran } from "./test-fixtures/main-test-support";
 import { reapTestProcess } from "../test-support/process-identity";
 import { resolveWorkspace } from "./workspace";
+import { homeEnv } from "../test-support/platform-fixtures";
 
 const MAIN = join(import.meta.dir, "main.ts");
 const MOCK = join(import.meta.dir, "test-fixtures", "e2e-codex.ts");
@@ -67,8 +68,7 @@ function cliEnv(scenario: string): NodeJS.ProcessEnv {
   return {
     ...env,
     PATH: `${join(sandbox, "mock")}${delimiter}${inheritedPath}`,
-    USERPROFILE: join(sandbox, "profile"),
-    HOME: join(sandbox, "profile"),
+    ...homeEnv(join(sandbox, "profile")),
     CXB_HOME: join(sandbox, "cxb-home"),
     CODEX_HOME: join(sandbox, "codex-home"),
     CXB_BROKER_BIN: BROKER_BIN,

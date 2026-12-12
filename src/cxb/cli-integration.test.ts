@@ -11,6 +11,7 @@ import { brokerVersionOf, connectBroker } from "./broker-conn";
 import { resolveWorkspace } from "./workspace";
 import { Processes, alive, bounded, privateEnv, removeTemp, until } from "./test-fixtures/main-test-support";
 import { waitForProcessGone } from "../test-support/process-identity";
+import { homeEnv } from "../test-support/platform-fixtures";
 
 const CONNECT_LIMIT_MS = 30_000;
 const TEST_LIMIT_MS = 65_000;
@@ -53,7 +54,7 @@ beforeEach(() => {
   env = {
     ...privateEnv(envWithPathPrefix(mockDir)),
     CXB_HOME: join(root, "cxb-home"), CODEX_HOME: join(root, "codex-home"),
-    USERPROFILE: join(root, "profile"), HOME: join(root, "profile"),
+    ...homeEnv(join(root, "profile")),
     CXB_BROKER_BIN: BROKER_BIN, CXB_TEST_PID_REGISTRY: registry,
   };
 });

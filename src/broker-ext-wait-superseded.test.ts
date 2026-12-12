@@ -3,10 +3,10 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bounded } from "./cxb/wait-run";
+import { homeEnv } from "./test-support/platform-fixtures";
 
-const RUNNABLE = process.platform === "win32";
-const subagentJoin = RUNNABLE ? await import("./test-support/subagent-join-harness") : null;
-const brokerHarness = RUNNABLE ? await import("./test-support/broker-harness") : null;
+const subagentJoin = await import("./test-support/subagent-join-harness");
+const brokerHarness = await import("./test-support/broker-harness");
 type Harness = InstanceType<NonNullable<typeof subagentJoin>["SubagentJoinHarness"]>;
 const harnesses: Harness[] = [];
 const tasks: Promise<unknown>[] = [];
@@ -50,9 +50,9 @@ function cli(s: Harness, args: string[]) {
   const preload = join(s.tempDir, `旁读-${index}.mjs`), events = join(s.tempDir, `管道-${index}.jsonl`);
   writeFileSync(preload, observer);
   const proc = Bun.spawn([process.execPath, "--preload", preload, join(import.meta.dir, "cxb/main.ts"), ...args, "--dir", s.tempDir], {
-    cwd: s.tempDir, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true,
+    cwd: s.tempDir, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, detached: process.platform !== "win32",
     env: { ...brokerHarness!.envWithPathPrefix(s.tempDir), CXB_HOME: s.home, CODEX_HOME: join(s.tempDir, "cli-codex-home"),
-      USERPROFILE: s.tempDir, HOME: s.tempDir, CXB_WAIT_TEST_EVENTS: events },
+      ...homeEnv(s.tempDir), CXB_WAIT_TEST_EVENTS: events },
   });
   s.spawnedProcesses.push(proc);
   const exited = proc.exited.then(code => ({ code, at: Date.now() }));
@@ -81,7 +81,7 @@ afterAll(async () => {
   await bounded(Promise.all(tasks), 5000);
 }, 60_000);
 
-describe.skipIf(!RUNNABLE)("broker-ext 独占线程等待", () => {
+describe("broker-ext 独占线程等待", () => {
   for (const json of [false, true]) test(`后等待登记后一秒内旧等待退出，新等待正常完成：${json ? "JSON" : "文本"}`, async () => {
     const s = fixture();
     try {

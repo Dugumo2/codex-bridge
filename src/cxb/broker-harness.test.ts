@@ -12,7 +12,7 @@ test("模拟脚本按标记内联一次且不依赖导入格式", () => {
   const dir = mkdtempSync(join(tmpdir(), "cxb-inline-"));
   try {
     writeMockCodexScript(dir, `${begin}\r\nimport {\r\n  fixtureSender, longResumeTurns,\r\n} from '../../test-support/resume-history';\r\n${end}\r\nfixtureSender();\r\n`);
-    const script = readFileSync(join(dir, process.platform === "win32" ? "codex-mock.ts" : "codex"), "utf8");
+    const script = readFileSync(join(dir, "codex-mock.ts"), "utf8");
     expect(script.split("function fixtureSender()")).toHaveLength(2);
     expect(script.split("function longResumeTurns()")).toHaveLength(2);
     expect(script).not.toContain(begin);
@@ -42,6 +42,6 @@ test("不需要恢复历史内联的模拟脚本保持原内容", () => {
   try {
     const script = 'process.stdout.write("模拟脚本");\n';
     writeMockCodexScript(dir, script);
-    expect(readFileSync(join(dir, process.platform === "win32" ? "codex-mock.ts" : "codex"), "utf8")).toBe(script);
+    expect(readFileSync(join(dir, "codex-mock.ts"), "utf8")).toBe(script);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

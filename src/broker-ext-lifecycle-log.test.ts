@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { Subprocess } from "bun";
 import { endpointFor, exitsWithin, spawnBroker, TestClient, testSocketPath, waitForSocket, writeMockCodexScript } from "./test-support/broker-harness";
+import { homeEnv } from "./test-support/platform-fixtures";
 
 let dir: string;
 let home: string;
@@ -46,7 +47,7 @@ for await (const chunk of Bun.stdin.stream()) {
 async function start(): Promise<TestClient> {
   writeMockCodexScript(dir, mock);
   const sock = testSocketPath(dir);
-  const env: Record<string, string> = { CXB_HOME: home, HOME: home, USERPROFILE: home, CODEX_HOME: join(home, "codex"), CXB_SERVER: "private" };
+  const env: Record<string, string> = { CXB_HOME: home, ...homeEnv(home), CODEX_HOME: join(home, "codex"), CXB_SERVER: "private" };
   const proc = spawnBroker({ tempDir: dir, spawnedProcesses: processes }, endpointFor(sock), dir, { cwd: dir, env });
   for (const stream of [proc.stdout, proc.stderr]) {
     if (stream && typeof stream !== "number") {

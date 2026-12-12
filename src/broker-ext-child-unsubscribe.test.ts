@@ -6,14 +6,12 @@
  * - 用户停止整树：子线程被中断，停后看守期间保持订阅，根上新运行收尾后子线程退订一次；
  * - 父线程不等子代理就结束、后代完成后汇总：汇总期间不退订子线程，运行结束后退订一次。
  * 未启用子代理汇总时的整树停止与清理结束再扫由 Rust 单测 `claim::tests::child_unsub` 覆盖。
- * broker 只支持 Windows：其他平台整组跳过（不加载夹具）。
  */
 import { tmpdir } from "node:os";
 import { describe, expect, test } from "bun:test";
 import { createSubagentJoinMock, type RpcMessage } from "./test-support/subagent-join-mock";
 
-const RUNNABLE = process.platform === "win32";
-const subagentJoin = RUNNABLE ? await import("./test-support/subagent-join-harness") : null;
+const subagentJoin = await import("./test-support/subagent-join-harness");
 const CHILD = "child-1";
 
 const unsubscribes = (state: any): string[] =>
@@ -151,7 +149,7 @@ describe("子线程释放夹具：四环节独立控制", () => {
   });
 });
 
-describe.skipIf(!RUNNABLE)("broker-ext 子线程订阅随根释放", () => {
+describe("broker-ext 子线程订阅随根释放", () => {
   test("子线程先结束、父轮再结束：运行结束前不退订子线程，结束后根与子线程各退订一次", async () => {
     const s = new subagentJoin!.SubagentJoinHarness();
     try {

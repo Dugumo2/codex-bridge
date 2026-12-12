@@ -1,5 +1,5 @@
 /**
- * 模型沿用端到端：Windows、真实 CLI / broker、既有模拟上游。
+ * 模型沿用端到端：真实 CLI / broker、既有模拟上游。
  * 先完整执行六步再分别断言，避免前面的失败遮住后续步骤。
  * 只观察请求、输出与落盘记录；不调用待测模型解析函数，也不伪造 broker 账本。
  */
@@ -14,6 +14,7 @@ import { EXIT, type BrokerConnection } from "./contracts";
 import { Processes, alive, bounded, privateEnv, removeTemp, until, type Ran } from "./test-fixtures/main-test-support";
 import { waitForProcessGone } from "../test-support/process-identity";
 import { resolveWorkspace } from "./workspace";
+import { homeEnv } from "../test-support/platform-fixtures";
 
 const ASTRA = "gpt-6-astra";
 const MODEL_B = "gpt-6.1-sol";
@@ -43,7 +44,7 @@ function catalog(): Model[] {
   }));
 }
 
-describe("模型沿用 Windows 黑盒（真 broker）", () => {
+describe("模型沿用黑盒（真 broker）", () => {
   let sandbox = "";
   const processes = new Processes();
   const knownBoots = new Set<number>();
@@ -68,7 +69,7 @@ describe("模型沿用 Windows 黑盒（真 broker）", () => {
       base[key] = value;
     }
     return { ...base, PATH: `${join(sandbox, "mock")}${delimiter}${path}`,
-      USERPROFILE: join(sandbox, "profile"), HOME: join(sandbox, "profile"),
+      ...homeEnv(join(sandbox, "profile")),
       CXB_HOME: join(sandbox, "cxb-home"), CODEX_HOME: join(sandbox, "codex-home"), CXB_BROKER_BIN: BROKER_BIN,
       CXB_SERVER: "private", MOCK_E2E_SCENARIO: "complete", MOCK_E2E_LOG: join(sandbox, "mock.jsonl"),
       MOCK_E2E_MODEL_INHERIT: JSON.stringify({ models: catalog(), responseModel: RESPONSE, responseEffort: "low" }),

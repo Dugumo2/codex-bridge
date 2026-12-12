@@ -25,7 +25,7 @@ function start(fixture: Fixture, statusRead: StatusReadMockOptions | undefined, 
   if (fixture === "broker") createMockCodex(h.dir, { statusRead });
   if (fixture === "e2e") writeMockCodexScript(h.dir, readFileSync(join(import.meta.dir, "test-fixtures/e2e-codex.ts"), "utf8"));
   const script = fixture === "run" ? join(import.meta.dir, "test-fixtures", "run-app-server.ts")
-    : join(h.dir, process.platform === "win32" ? "codex-mock.ts" : "codex");
+    : join(h.dir, "codex-mock.ts");
   const child = h.spawn([process.execPath, script, "app-server"], { ...h.env,
     RUN_FIXTURE_OPTIONS: JSON.stringify({ statusRead, ...extra }),
     MOCK_STATUS_READ: JSON.stringify(statusRead ?? {}), MOCK_E2E_SCENARIO: "complete" });

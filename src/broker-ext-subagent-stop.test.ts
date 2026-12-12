@@ -6,7 +6,6 @@
  * - 有子树的父线程拒绝归档（threadBusy + hasSubtree）。
  * 两个模拟接管的请求不重叠：子线程的 thread/read 由子代理模拟先接管（状态字段按子线程轮次给出），
  * 父线程的 thread/read 与所有 thread/turns/list 由状态读取模拟接管。
- * broker 只支持 Windows：其他平台没有可运行的被测 broker，整组跳过（不加载夹具）。
  */
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync } from "node:fs";
@@ -16,8 +15,7 @@ import type { Subprocess } from "bun";
 import type { TestClient as Client } from "./test-support/broker-harness";
 import { SubagentJoinHarness } from "./test-support/subagent-join-harness";
 
-const RUNNABLE = process.platform === "win32";
-const harness = RUNNABLE ? await import("./test-support/broker-harness") : null;
+const harness = await import("./test-support/broker-harness");
 
 let tempDir: string;
 const spawnedProcesses: Subprocess[] = [];
@@ -36,7 +34,7 @@ afterEach(async () => {
 const PARENT = "thread-001";
 const PARENT_TURN = "turn-001";
 
-describe.skipIf(!RUNNABLE)("broker-ext 子代理停止与门禁", () => {
+describe("broker-ext 子代理停止与门禁", () => {
   const h = harness!;
 
   async function startBroker() {

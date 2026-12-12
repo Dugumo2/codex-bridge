@@ -1,4 +1,4 @@
-/** Windows 真 broker + CLI 入口：后台命令清理与显式放弃树清理。 */
+/** 真 broker + CLI 入口：后台命令清理与显式放弃树清理。 */
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -9,9 +9,10 @@ import type { BrokerConnection } from "./contracts";
 import { resolveWorkspace } from "./workspace";
 import { Processes, bounded, removeTemp } from "./test-fixtures/main-test-support";
 import type { BackgroundTerminalsMockOptions, BackgroundTerminalSeed, BackgroundThreadScenario } from "../test-support/background-terminals-mock";
+import { killProcessGroup } from "../test-support/process-identity";
+import { homeEnv } from "../test-support/platform-fixtures";
 
-const windows = process.platform === "win32";
-const harness = windows ? await import("../test-support/broker-harness") : null;
+const harness = await import("../test-support/broker-harness");
 const PARENT = "thread-e2e";
 const CHILD = "child-background";
 const PREFIX = "thread/backgroundTerminals/";
@@ -23,7 +24,7 @@ let connection: BrokerConnection | undefined;
 let broker: ChildProcess | undefined;
 let brokerClosed: Promise<void> | undefined;
 
-describe.skipIf(!windows)("stop-abandon Windows 后台命令黑盒", () => {
+describe("stop-abandon 后台命令黑盒", () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "cxb-stop-cleanup-"));
     processes = new Processes();
@@ -35,7 +36,7 @@ describe.skipIf(!windows)("stop-abandon Windows 后台命令黑盒", () => {
     env = Object.fromEntries(Object.entries(harness!.envWithPathPrefix(join(dir, "mock"))).filter(([key]) =>
       !/^(MOCK_.*|CXB_HOME|CODEX_HOME|HOME|USERPROFILE|CXB_SERVER.*)$/i.test(key)));
     Object.assign(env, { CXB_HOME: join(dir, "cxb-home"), CODEX_HOME: join(dir, "codex-home"),
-      HOME: join(dir, "profile"), USERPROFILE: join(dir, "profile"), CXB_SERVER: "private",
+      ...homeEnv(join(dir, "profile")), CXB_SERVER: "private",
       CXB_BROKER_BIN: harness!.BROKER_BIN, TEMP: tmpdir(), TMP: tmpdir(),
       MOCK_SUBAGENTS: JSON.stringify({ enabled: true }), MOCK_STATUS_READ: JSON.stringify({ historyMode: "paged" }),
       MOCK_E2E_SCENARIO: "hold", MOCK_E2E_LOG: join(dir, "mock.log") });
@@ -44,8 +45,11 @@ describe.skipIf(!windows)("stop-abandon Windows 后台命令黑盒", () => {
     const errors: unknown[] = [];
     try { await connection?.rpc.request("broker/shutdown", {}, { timeoutMs: 5000 }); } catch (error) { errors.push(error); }
     try { await connection?.close(); } catch (error) { errors.push(error); }
-    // 测试直接持有 serve 句柄；关闭其 Job 回收模拟服务器，避免长用例中旧 PID 被复用。
-    if (broker?.exitCode === null && broker.signalCode === null) broker.kill("SIGKILL");
+    // 测试直接持有 serve 句柄；Windows Job／Unix 进程组回收模拟服务器，避免长用例中旧 PID 被复用。
+    if (broker?.exitCode === null && broker.signalCode === null) {
+      if (process.platform === "win32") broker.kill("SIGKILL");
+      else if (broker.pid) killProcessGroup(broker.pid);
+    }
     try { if (brokerClosed) await bounded(brokerClosed, 10_000, "测试 broker 退出超时"); } catch (error) { errors.push(error); }
     try { await processes.cleanup(); } catch (error) { errors.push(error); }
     if (processes.allExited()) await removeTemp(dir);
@@ -64,7 +68,7 @@ describe.skipIf(!windows)("stop-abandon Windows 后台命令黑盒", () => {
     env.MOCK_BACKGROUND_TERMINALS = JSON.stringify(options);
     const workspace = resolveWorkspace(join(dir, "ws"), env);
     broker = spawn(harness!.BROKER_BIN, ["serve", "--endpoint", workspace.endpoint, "--cwd", workspace.root, "--idle-timeout", "60000"],
-      { cwd: workspace.root, env, windowsHide: true, stdio: ["ignore", "ignore", "ignore"] });
+      { cwd: workspace.root, env, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "ignore", "ignore"] });
     brokerClosed = new Promise<void>((resolve, reject) => { broker!.once("close", () => resolve()); broker!.once("error", reject); });
     void brokerClosed.catch(() => {});
     await harness!.waitForSocket(workspace.pipePath);

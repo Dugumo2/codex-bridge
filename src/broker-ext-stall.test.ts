@@ -8,6 +8,7 @@ import {
   waitFor, waitForSocket,
 } from "./test-support/broker-harness";
 import { reapTestProcess } from "./test-support/process-identity";
+import { homeEnv } from "./test-support/platform-fixtures";
 
 // 真实 broker 的无进展期限、访问报错即停与停止诊断。
 
@@ -97,7 +98,7 @@ function records(): Run[] {
  */
 function stallMock(): string {
   const mock = createMockCodex(tempDir, { backgroundTerminals: { enabled: true }, statusRead: { historyMode: "paged" }, sendTurnCompleted: false });
-  const script = join(mock, process.platform === "win32" ? "codex-mock.ts" : "codex");
+  const script = join(mock, "codex-mock.ts");
   const original = readFileSync(script, "utf8");
   const startMarker = 'case "turn/start": {\n        const threadId = msg.params?.threadId || "thread-001";';
   const interruptMarker = 'case "turn/interrupt":\n        appendFileSync(';
@@ -159,7 +160,7 @@ async function startBroker(): Promise<string> {
   mkdirSync(profile, { recursive: true });
   spawnBroker({ tempDir, spawnedProcesses }, endpointFor(socket), stallMock(), {
     cwd: tempDir, idleTimeout: 120_000,
-    env: { CXB_HOME: home, USERPROFILE: profile, HOME: profile, TEMP: process.env.TEMP ?? tmpdir(), TMP: process.env.TMP ?? tmpdir() },
+    env: { CXB_HOME: home, ...homeEnv(profile), TEMP: process.env.TEMP ?? tmpdir(), TMP: process.env.TMP ?? tmpdir() },
   });
   await waitForSocket(socket, 15_000);
   return socket;

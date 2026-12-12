@@ -10,6 +10,7 @@ import { show } from "./show";
 import { bounded, until } from "./test-fixtures/main-test-support";
 import { CliBroker } from "./test-fixtures/cli-broker";
 import { context } from "./test-fixtures/cli-unit";
+import { brokerExeName, homeEnv } from "../test-support/platform-fixtures";
 
 const ROOT = "thread-001";
 
@@ -33,7 +34,7 @@ class TreeBroker extends CliBroker {
         && !/SOCKET|ENDPOINT/.test(name) && !name.startsWith("MOCK_");
     }));
     Object.assign(this.env, { CXB_HOME: join(this.dir, "data"), CODEX_HOME: join(this.dir, "codex"),
-      HOME: join(this.dir, "profile"), USERPROFILE: join(this.dir, "profile"), CXB_SERVER: "private",
+      ...homeEnv(join(this.dir, "profile")), CXB_SERVER: "private",
       CXB_BROKER_BIN: BROKER_BIN, MOCK_TREE_REGISTRY: registry });
     this.connection = await connectBroker({ workspace: this.workspace, brokerBin: BROKER_BIN,
       expectedBrokerVersion: await brokerVersionOf(BROKER_BIN), timeoutMs: 15_000, env: this.env,
@@ -77,7 +78,7 @@ class TreeBroker extends CliBroker {
   }
 }
 
-describe.skipIf(process.platform !== "win32")("静态树日志真实 broker", () => {
+describe("静态树日志真实 broker", () => {
   let broker: TreeBroker;
   beforeEach(async () => { broker = new TreeBroker(); await broker.setup(); }, 25_000);
   afterEach(async () => { await broker.cleanup(); }, 40_000);
@@ -123,7 +124,7 @@ describe.skipIf(process.platform !== "win32")("静态树日志真实 broker", ()
     await broker.inject(ROOT, "turn/completed", { turn: { id: run.turn.id, status: "completed", items: [], error: null } });
     await broker.hasRow((row) => row.event === "轮次完成" && row.source?.threadId === ROOT && row.source.turnId === run.turn.id);
     await broker.stopServer();
-    broker.env.CXB_BROKER_BIN = join(broker.dir, "不存在的-broker.exe");
+    broker.env.CXB_BROKER_BIN = join(broker.dir, `不存在的-${brokerExeName()}`);
     const tree = await broker.cli(["show", ROOT, "--log", "--tree", "--full", "--json"]);
     expect(tree.code).toBe(0);
     const result = JSON.parse(tree.stdout);

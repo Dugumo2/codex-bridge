@@ -6,7 +6,7 @@
  * 全程不发 `thread/read{includeTurns:true}`，broker 不因超限退出。双连接：owner 与旁观连接共用同一个 broker。
  *
  * 共享服务器是本文件内的进程内模拟（Bun.serve 挂在 AF_UNIX 套接字上，所有 WebSocket 连接共用同一份线程状态），
- * 「桌面端」的轮次由用例直接驱动。broker 只支持 Windows：其他平台整组跳过。
+ * 「桌面端」的轮次由用例直接驱动。
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
@@ -19,8 +19,8 @@ import { show } from "./show";
 import { bounded, Processes, removeTemp } from "./test-fixtures/main-test-support";
 import { context } from "./test-fixtures/cli-unit";
 import { resolveWorkspace } from "./workspace";
+import { homeEnv } from "../test-support/platform-fixtures";
 
-const RUNNABLE = process.platform === "win32";
 const THREAD = "long-history-thread";
 const HISTORY_TURNS = 3072;
 /** 每轮条目前置的推理条目数，等于条目页大小，使关键条目必然落在第二页以后。 */
@@ -214,7 +214,7 @@ function servePagedShared(socketPath: string) {
   };
 }
 
-describe.skipIf(!RUNNABLE)("共享模式长历史黑盒：吸收判定、joined 核实与 show --server", () => {
+describe("共享模式长历史黑盒：吸收判定、joined 核实与 show --server", () => {
   let dir = "";
   let server: ReturnType<typeof servePagedShared> | null = null;
   let env: NodeJS.ProcessEnv = {};
@@ -233,8 +233,8 @@ describe.skipIf(!RUNNABLE)("共享模式长历史黑盒：吸收判定、joined 
       return !["CXB_HOME", "CODEX_HOME", "HOME", "USERPROFILE", "CXB_SERVER"].includes(name)
         && !/SOCKET|ENDPOINT/.test(name) && !name.startsWith("MOCK_");
     }));
-    Object.assign(env, { CXB_HOME: join(dir, "data"), CODEX_HOME: join(dir, "codex"), USERPROFILE: join(dir, "profile"),
-      HOME: join(dir, "profile"), CXB_SERVER: "shared", CXB_SERVER_SOCKET: socket, CXB_BROKER_BIN: BROKER_BIN });
+    Object.assign(env, { CXB_HOME: join(dir, "data"), CODEX_HOME: join(dir, "codex"), ...homeEnv(join(dir, "profile")),
+      CXB_SERVER: "shared", CXB_SERVER_SOCKET: socket, CXB_BROKER_BIN: BROKER_BIN });
     connections = [];
     processes = new Processes();
   });

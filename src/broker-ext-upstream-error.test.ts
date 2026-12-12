@@ -8,6 +8,7 @@ import {
   waitFor, waitForSocket,
 } from "./test-support/broker-harness";
 import { reapTestProcess } from "./test-support/process-identity";
+import { homeEnv } from "./test-support/platform-fixtures";
 
 type Diagnostic = {
   count: number; willRetry: boolean | null; category: string; httpStatusCode: number | null;
@@ -82,7 +83,7 @@ async function startBroker(mock: string): Promise<{ socket: string; proc: Subpro
   mkdirSync(profile, { recursive: true });
   const proc = spawnBroker({ tempDir, spawnedProcesses }, endpointFor(socket), mock, {
     cwd: tempDir, idleTimeout: 60_000,
-    env: { CXB_HOME: home, USERPROFILE: profile, HOME: profile, TEMP: process.env.TEMP ?? tmpdir(), TMP: process.env.TMP ?? tmpdir() },
+    env: { CXB_HOME: home, ...homeEnv(profile), TEMP: process.env.TEMP ?? tmpdir(), TMP: process.env.TMP ?? tmpdir() },
   });
   await waitForSocket(socket, 15_000);
   return { socket, proc };
@@ -90,7 +91,7 @@ async function startBroker(mock: string): Promise<{ socket: string; proc: Subpro
 
 function mockWithErrors(): string {
   const mock = createMockCodex(tempDir, { sendTurnCompleted: false });
-  const script = join(mock, process.platform === "win32" ? "codex-mock.ts" : "codex");
+  const script = join(mock, "codex-mock.ts");
   const original = readFileSync(script, "utf8");
   const marker = 'case "turn/start": {\n        const threadId = msg.params?.threadId || "thread-001";';
   expect(original.split(marker)).toHaveLength(2);

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BROKER_BIN, createMockCodex, endpointFor, envWithPathPrefix, testSocketPath } from "./test-support/broker-harness";
 import { processGone, reapTestProcess } from "./test-support/process-identity";
+import { writeCodexShim } from "./test-support/platform-fixtures";
 
 type Frame = { id?: number; method?: string; params?: Record<string, unknown>; result?: any; error?: { code: number; message: string; data?: { reason?: string } } };
 let dir: string;
@@ -145,7 +146,7 @@ async function rpcError(promise: Promise<unknown>): Promise<unknown> {
 async function start(): Promise<{ client: Rpc; exited: Promise<void> }> {
   const mock = createMockCodex(dir, { sendTurnCompleted: false });
   // 只调整临时启动器，mock 源文件保持 createMockCodex 生成的原样。
-  writeFileSync(join(mock, "codex.cmd"), `@echo off\r\n"${process.execPath}" --preload "%~dp0observe.ts" "%~dp0codex-mock.ts" %*\r\n`);
+  writeCodexShim(mock, [process.execPath, "--preload", join(mock, "observe.ts"), join(mock, "codex-mock.ts")]);
   const env = Object.fromEntries(Object.entries(envWithPathPrefix(mock)).filter(([key]) => {
     const name = key.toUpperCase();
     return !["CXB_HOME", "CODEX_HOME", "CXB_SERVER"].includes(name)

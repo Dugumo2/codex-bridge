@@ -5,7 +5,6 @@
  * - detach 后子事项进收件箱，保留来源和原期限；
  * - watch 快照与 broker/run/childChanged 的 revision 规则；
  * - 重启后不恢复回答权。
- * broker 只支持 Windows：其他平台没有可运行的被测 broker，整组跳过（不加载夹具）。
  */
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
@@ -14,8 +13,7 @@ import { tmpdir } from "node:os";
 import type { Subprocess } from "bun";
 import type { TestClient as Client } from "./test-support/broker-harness";
 
-const RUNNABLE = process.platform === "win32";
-const harness = RUNNABLE ? await import("./test-support/broker-harness") : null;
+const harness = await import("./test-support/broker-harness");
 
 let tempDir: string;
 const spawnedProcesses: Subprocess[] = [];
@@ -34,7 +32,7 @@ afterEach(async () => {
 const APPROVAL = "item/commandExecution/requestApproval";
 const PARENT = "thread-001";
 
-describe.skipIf(!RUNNABLE)("broker-ext 子代理", () => {
+describe("broker-ext 子代理", () => {
   const h = harness!;
 
   async function startBroker(home = join(tempDir, "cxb-home")) {
