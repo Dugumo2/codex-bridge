@@ -65,6 +65,15 @@ describe("开发者指令", () => {
 });
 
 describe("停止报告与中断说明", () => {
+  test("子轮已停但仍有未知后台命令时只说明清理冲突", () => {
+    const member = { ...report().root, thread: "child-c", phase: "unconfirmed" as const,
+      backgroundCleanup: { scope: "受管后台命令", state: "conflict", discovered: 2, terminationResults: { "1": true },
+        remaining: ["2"], lastVerifiedAt: null, failureReason: "未知命令" } };
+    const lines = stopReportLines(report({ phase: "unconfirmed", members: { "child-c": member },
+      conflicts: [{ thread: "child-c", reason: "未知命令" }] })).join("\n");
+    expect(lines).toContain("后台命令清理未确认");
+    expect(lines).not.toContain("未中断");
+  });
   test("确认：父线程与子代理分别报告", () => {
     expect(stopReportLines(report())).toEqual(["父线程已停；2 个子代理已停"]);
   });

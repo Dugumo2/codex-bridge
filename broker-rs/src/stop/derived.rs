@@ -4,7 +4,7 @@
 //! - 先读 goal：v1（能力为 true）按现有规则制动 active goal，`--clear` 时清除；v2（能力为 false）
 //!   不发 goal 写入，读到仍 active（或要求清除而目标仍在）时标「能力限制」；
 //! - 再用读取层的 Activity 查询核实（`StatusCaller::DerivedStopVerify`）：
-//!   `Idle` 成立；`Active(ids)` 只中断已绑定到本次范围的轮次，未绑定的记冲突；
+//!   `Idle` 成立；`Active(ids)` 优先核对绑定，未绑定的子轮须同时核对根轮与当前管理证据；
 //!   `Active([])` 15 秒后再核实；`Unknown` 退避后再核实；
 //! - 每次中断前重新核对绑定与授权；中断发出、等待确认时让出名额；
 //! - 子线程的新轮次经 `on_unclaimed_turn` → `on_member_changed` 纳入同一次停止。
@@ -16,7 +16,12 @@ use crate::claim::{Action, Machine, Operation, RequestContext, State};
 use crate::relations::{AgentVersion, Authority, BindingStatus};
 use crate::runs::{StopCheck, StopDiagSend};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+enum InterruptBasis {
+    Proven,
+    RootTurn(String),
+}
 
 /// 核实结果未知时的退避（毫秒），最后一档与 15 秒周期相同。
 pub const DERIVED_BACKOFF_MS: [u64; 4] = [1_000, 2_000, 4_000, TREE_VERIFY_MS];
@@ -87,6 +92,8 @@ pub struct DerivedOp {
     pub clear_done: bool,
     pub capability_limited: bool,
     pub interrupted: BTreeSet<String>,
+    /// 仅供本次停止清理对应轮的后台命令，不能据此中断下一轮或授予汇总归属。
+    command_roots: BTreeMap<String, String>,
     pub interrupts_pending: usize,
     /// 活动但不属于本次范围（未绑定、属于别的运行或已撤权）的轮次与原因。
     pub conflicts: BTreeSet<String>,
@@ -120,6 +127,7 @@ impl DerivedOp {
             clear_done: false,
             capability_limited: false,
             interrupted: BTreeSet::new(),
+            command_roots: BTreeMap::new(),
             interrupts_pending: 0,
             conflicts: BTreeSet::new(),
             turn_ended: false,
@@ -250,7 +258,12 @@ impl Machine {
     }
 
     /// 读取层 Activity 查询的完成回调（`StatusCaller::DerivedStopVerify`）。
-    pub fn derived_stop_verify_done(&mut self, done: StatusDone, actions: &mut Vec<Action>) {
+    pub(crate) fn derived_stop_verify_done(
+        &mut self,
+        done: StatusDone,
+        active_roots: &BTreeMap<String, String>,
+        actions: &mut Vec<Action>,
+    ) {
         let StatusCaller::DerivedStopVerify {
             tree_op,
             thread,
@@ -339,16 +352,27 @@ impl Machine {
                 op.stopped = false;
                 op.backoff = 0;
                 op.conflicts.clear();
-                let ids: Vec<String> = ids;
                 let mut sent = 0;
                 for turn in ids {
-                    match self.derived_authorized(&key, &turn) {
-                        Ok(()) => {
+                    let basis = self.derived_authorized(
+                        &key,
+                        &turn,
+                        active_roots.get(&turn).map(String::as_str),
+                    );
+                    let op = self.trees.aux.derived.get_mut(&key).expect("派生停止存在");
+                    op.command_roots.remove(&turn);
+                    match basis {
+                        Ok(basis) => {
+                            if let InterruptBasis::RootTurn(root) = basis {
+                                actions.push(Action::Debug(format!(
+                                    "子线程 {thread} 轮次 {turn} 与根轮 {root} 匹配，已发送中断"
+                                )));
+                                op.command_roots.insert(turn.clone(), root);
+                            }
                             self.derived_interrupt(&key, &turn, actions);
                             sent += 1;
                         }
                         Err(reason) => {
-                            let op = self.trees.aux.derived.get_mut(&key).expect("派生停止存在");
                             op.conflicts.insert(format!("{turn}：{reason}"));
                         }
                     }
@@ -488,9 +512,13 @@ impl Machine {
         }
     }
 
-    /// 中断前核对：根线程只中断本次结束快照里证明过的轮次；子线程的轮次必须仍绑定到本次范围内的运行，
-    /// 且该运行没有撤权。
-    pub(crate) fn derived_authorized(&self, key: &(u64, String), turn: &str) -> Result<(), String> {
+    /// 根线程沿用结束屏障的证明。子轮已有绑定或显式冲突时，根轮不能覆盖其结论。
+    fn derived_authorized(
+        &self,
+        key: &(u64, String),
+        turn: &str,
+        root: Option<&str>,
+    ) -> Result<InterruptBasis, String> {
         let op = self.trees.aux.derived.get(key).ok_or("派生停止已结束")?;
         let work = self.trees.aux.work.get(&key.0).ok_or("树停止已结束")?;
         if op.root {
@@ -504,23 +532,59 @@ impl Machine {
             if !op.target.proven_turns.contains(turn) {
                 return Err("未证明属于本次运行".into());
             }
-            return Ok(());
+            return Ok(InterruptBasis::Proven);
         }
-        let Some(binding) = self.binding(&key.1, turn) else {
-            return Err("未绑定".into());
-        };
-        match &binding.status {
-            BindingStatus::Bound => {}
-            BindingStatus::Unbound => return Err("未绑定".into()),
-            BindingStatus::Conflict(reason) => return Err(format!("冲突：{reason}")),
+        if let Some(binding) = self.binding(&key.1, turn) {
+            match binding.status {
+                BindingStatus::Bound => {
+                    if !work.runs.contains(&binding.run_id) {
+                        return Err(format!("属于其他运行 {}", binding.run_id));
+                    }
+                    return match self.manage_context(&binding.run_id) {
+                        Some(context) if context.authority != Authority::Revoked => {
+                            Ok(InterruptBasis::Proven)
+                        }
+                        _ => Err("运行已撤权".into()),
+                    };
+                }
+                BindingStatus::Conflict(reason) => return Err(format!("冲突：{reason}")),
+                BindingStatus::Unbound => {}
+            }
         }
-        if !work.runs.contains(&binding.run_id) {
-            return Err(format!("属于其他运行 {}", binding.run_id));
+        root.filter(|id| self.derived_root_allowed(key, id))
+            .map(|id| InterruptBasis::RootTurn(id.to_owned()))
+            .ok_or_else(|| "未绑定".into())
+    }
+
+    /// 血缘只决定核实范围。根轮与成员管理证据必须来自同一运行，且不得越过独立认领。
+    fn derived_root_allowed(&self, key: &(u64, String), root: &str) -> bool {
+        let work = &self.trees.aux.work[&key.0];
+        let thread = &key.1;
+        if self.trees.operations[&key.0].cancelled
+            || self.claims.contains_key(thread)
+            || self.relations.bindings.values().any(|b| {
+                b.thread_id == *thread
+                    && match b.status {
+                        BindingStatus::Conflict(_) => true,
+                        BindingStatus::Bound => !work.runs.contains(&b.run_id),
+                        BindingStatus::Unbound => false,
+                    }
+            })
+            || work.runs.iter().any(|run| {
+                self.manage_context(run)
+                    .and_then(|c| c.members.get(thread))
+                    .is_some_and(|m| m.conflict.is_some())
+            })
+        {
+            return false;
         }
-        match self.manage_context(&binding.run_id) {
-            Some(context) if context.authority != Authority::Revoked => Ok(()),
-            _ => Err("运行已撤权".into()),
-        }
+        work.root_turns.iter().any(|(run, roots)| {
+            roots.contains(root)
+                && self
+                    .manage_context(run)
+                    .is_some_and(|c| c.authority != Authority::Revoked)
+                && self.current_management_evidence(run, thread)
+        })
     }
 
     pub(crate) fn derived_invalidate_background(
@@ -614,12 +678,13 @@ impl Machine {
                 self.trees.operations[tree_op].request.scope,
                 super::tree::TreeScope::Run { .. }
             );
-            let runs = self.trees.aux.work[tree_op].runs.clone();
             let allowed: BTreeSet<String> = self
                 .stops
                 .command_turns
                 .keys()
-                .filter(|(t, item)| t == thread && self.background_item_owned(thread, item, &runs))
+                .filter(|(t, item)| {
+                    narrow && t == thread && self.derived_background_item_owned(&key, item)
+                })
                 .map(|(_, item)| item.clone())
                 .collect();
             let authority = self.derived_background_authority(&key);
@@ -831,6 +896,19 @@ impl Machine {
             })
     }
 
+    /// 仅补充已中断轮的命令，列举与实际终止之间重新核对管理权和冲突。
+    fn derived_background_item_owned(&self, key: &(u64, String), item: &str) -> bool {
+        let runs = &self.trees.aux.work[&key.0].runs;
+        if self.background_item_owned(&key.1, item, runs) {
+            return true;
+        }
+        self.stops
+            .command_turns
+            .get(&(key.1.clone(), item.into()))
+            .and_then(|turn| self.trees.aux.derived[key].command_roots.get(turn))
+            .is_some_and(|root| self.derived_root_allowed(key, root))
+    }
+
     fn derived_background_next(&mut self, key: &(u64, String), actions: &mut Vec<Action>) {
         let narrow = self
             .trees
@@ -843,15 +921,7 @@ impl Machine {
             .derived
             .get(key)
             .and_then(|d| d.background.pending_item())
-            .is_none_or(|item| {
-                !narrow
-                    || self
-                        .trees
-                        .aux
-                        .work
-                        .get(&key.0)
-                        .is_some_and(|w| self.background_item_owned(&key.1, item, &w.runs))
-            });
+            .is_none_or(|item| !narrow || self.derived_background_item_owned(key, item));
         let authorized = self.derived_background_authority(key) && item_owned;
         let op = self.trees.aux.derived.get_mut(key).expect("派生停止存在");
         if !authorized {

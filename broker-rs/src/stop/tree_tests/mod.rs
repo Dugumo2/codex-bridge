@@ -16,6 +16,7 @@ mod derived;
 mod gate;
 mod lifecycle;
 mod lineage;
+mod root_turn;
 mod tree;
 
 pub(super) const P: &str = "父线程";
@@ -31,6 +32,7 @@ pub(super) struct Sim {
     pub mock: SubagentMock,
     /// 每线程的轮次 (id, status)，按开始顺序。
     pub turns: BTreeMap<String, Vec<(String, String)>>,
+    pub turn_roots: BTreeMap<String, Value>,
     pub goals: BTreeMap<String, Value>,
     pub background: BTreeMap<String, Vec<Value>>,
     pub background_supported: bool,
@@ -55,10 +57,15 @@ pub(super) struct Sim {
 impl Sim {
     /// 私有模式，cxb 连接 1 在父线程 P 上开运行 R、首轮 T 已开始。
     pub fn new() -> Self {
+        Self::with_server(false)
+    }
+
+    fn with_server(shared: bool) -> Self {
         let mut sim = Sim {
-            m: Machine::new(false),
+            m: Machine::new(shared),
             mock: SubagentMock::default(),
             turns: BTreeMap::new(),
+            turn_roots: BTreeMap::new(),
             goals: BTreeMap::new(),
             background: BTreeMap::new(),
             background_supported: true,
@@ -461,7 +468,13 @@ impl Sim {
                 let active = self.active(&thread);
                 let page: Vec<(&str, &str)> =
                     active.iter().map(|t| (t.as_str(), "inProgress")).collect();
-                events.push(reply(Ok(turns_page(&page, None))));
+                let mut result = turns_page(&page, None);
+                for turn in result["data"].as_array_mut().unwrap() {
+                    if let Some(root) = self.turn_roots.get(turn["id"].as_str().unwrap()) {
+                        turn["rootTurnId"] = root.clone();
+                    }
+                }
+                events.push(reply(Ok(result)));
             }
             ("thread/read", Operation::Stop(..)) => {
                 let turns: Vec<Value> = self

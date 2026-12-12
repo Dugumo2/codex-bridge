@@ -47,7 +47,11 @@ export function stopReportLines(report: ChildrenStopReport): string[] {
     if (member.backgroundCleanup) lines.push(...backgroundLines(member.thread, member.backgroundCleanup));
   }
   for (const [thread, missing] of Object.entries(report.discovery.missing ?? {})) lines.push(`  缺证据：${safe(thread)}（${missing.map(safe).join("、")}）`);
-  for (const conflict of report.conflicts) lines.push(`  冲突：子线程 ${safe(conflict.thread)}（${safe(conflict.reason)}），未中断`);
+  for (const conflict of report.conflicts) {
+    const background = report.members?.[conflict.thread]?.backgroundCleanup;
+    const outcome = background?.state === "conflict" ? "后台命令清理未确认" : "未中断";
+    lines.push(`  冲突：子线程 ${safe(conflict.thread)}（${safe(conflict.reason)}），${outcome}`);
+  }
   for (const thread of report.capabilityLimited) {
     lines.push(`  能力限制：子线程 ${safe(thread)} 存在能力限制，目标或受管后台命令尚未核验${report.root.clearRequested ? "，未能清除" : ""}`);
   }
