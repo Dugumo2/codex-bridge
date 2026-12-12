@@ -2,16 +2,19 @@
 //!
 //! - serve 的父进程（launch）随即退出，serve 不在任何调用方的进程树里，按父子关系杀树
 //!   （Claude Code 停止后台任务）牵连不到它。
-//! - 直接调 `CreateProcessW` 且**不继承任何句柄**：std 的 `Command` 在 Windows 上恒以
+//! - Windows 直接调 `CreateProcessW` 且**不继承任何句柄**：std 的 `Command` 在 Windows 上恒以
 //!   `bInheritHandles=TRUE` 创建（`library/std/src/sys/process/windows.rs`），能关掉它的
 //!   `inherit_handles` 尚未稳定。继承下去的话，launch 从调用方继承来的可继承句柄（例如调用方的
 //!   stdout 管道）会被 serve 一直持有，调用方等管道 EOF 就要卡到 broker 退出。
-//!   所以 serve 没有标准句柄；它的 stderr 输出被丢弃，文件日志在存储初始化后照常写。
-//! - 先带 `CREATE_BREAKAWAY_FROM_JOB` 创建，失败再去掉重试一次；结果以隐藏参数
-//!   `--launched-breakaway` 传给 serve，只作检测依据，存活判定由 serve 自查（[`crate::job`]）。
+//!   Unix 的描述符缺省带 CLOEXEC，`std::process::Command` 已把 stdin、stdout、stderr 接空设备。
+//!   两边 serve 都没有调用方的标准句柄；它的 stderr 输出被丢弃，文件日志在存储初始化后照常写。
+//! - Windows 先带 `CREATE_BREAKAWAY_FROM_JOB` 创建，失败再去掉重试一次；Unix 先在 `pre_exec`
+//!   里 `setsid()`，失败再去掉这一步重试。结果以隐藏参数 `--launched-breakaway` 传给 serve，
+//!   只作检测依据，存活判定由 serve 自查（[`crate::job`]）。
 //! - 成功时 stdout 打一行 `{"pid":<候选 serve 的进程号>,"breakaway":<bool>}`。这个进程号只是刚创建的
-//!   候选：它可能抢不到管道名而退出 0，也可能握手失败退出 1；调用方仍要连管道判断就绪。
+//!   候选：它可能抢不到端点而退出 0，也可能握手失败退出 1；调用方仍要连端点判断就绪。
 
+#[cfg(windows)]
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
@@ -106,6 +109,7 @@ pub fn report_line(launched: &Launched) -> String {
 }
 
 /// 以 NUL 结尾的 UTF-16；内嵌 NUL 拒绝。
+#[cfg(windows)]
 fn wide(value: &OsStr) -> io::Result<Vec<u16>> {
     use std::os::windows::ffi::OsStrExt;
     let mut result: Vec<u16> = value.encode_wide().collect();
@@ -121,6 +125,7 @@ fn wide(value: &OsStr) -> io::Result<Vec<u16>> {
 
 /// 按 Windows 参数解析规则（CommandLineToArgvW 与 MSVCRT 一致的部分）拼命令行：每个参数都加引号，
 /// 引号前与参数尾部的反斜杠加倍，参数里的引号转义。返回以 NUL 结尾、可写的 UTF-16 缓冲。
+#[cfg(windows)]
 pub fn command_line(arguments: &[&OsStr]) -> io::Result<Vec<u16>> {
     use std::os::windows::ffi::OsStrExt;
     let mut result = Vec::new();
@@ -159,6 +164,7 @@ pub fn command_line(arguments: &[&OsStr]) -> io::Result<Vec<u16>> {
 
 /// 以 `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`（可选加 `CREATE_BREAKAWAY_FROM_JOB`）创建进程，
 /// 不继承句柄、不设标准句柄；成功后关闭进程与线程句柄（不影响子进程），返回进程号。
+#[cfg(windows)]
 pub fn create_detached(
     exe: &Path,
     arguments: &[std::ffi::OsString],
@@ -215,23 +221,63 @@ pub fn create_detached(
     Ok(information.dwProcessId)
 }
 
+/// Unix 上直接执行 argv，不经过 shell；标准输入、输出与错误都接空设备。
+/// `breakaway` 为 true 时在 `pre_exec` 里 `setsid()`，serve 因此离开调用方的进程组与会话；
+/// 失败时由 [`launch_with`] 去掉这一步重试，并把结果按原形状报告为 `breakaway: false`。
+#[cfg(unix)]
+pub fn create_detached(
+    exe: &Path,
+    arguments: &[std::ffi::OsString],
+    cwd: &Path,
+    breakaway: bool,
+) -> io::Result<u32> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let mut command = Command::new(exe);
+    command
+        .args(arguments)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if breakaway {
+        // 安全依据：pre_exec 只调 async-signal-safe 的 setsid；失败后 spawn 返回错误，不会启动半初始化的 serve。
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+    }
+    command.spawn().map(|child| child.id())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use std::ffi::OsString;
+    #[cfg(windows)]
     use std::os::windows::ffi::OsStringExt;
     use std::time::Duration;
 
+    #[cfg(windows)]
     #[link(name = "shell32")]
     extern "system" {
         fn CommandLineToArgvW(line: *const u16, count: *mut i32) -> *mut *mut u16;
     }
+    #[cfg(windows)]
     #[link(name = "kernel32")]
     extern "system" {
         fn LocalFree(memory: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
     }
 
     /// 用系统的解析函数把命令行拆回参数（只作交叉校验；真实子进程的校验在集成测试里）。
+    #[cfg(windows)]
     fn split(line: &[u16]) -> Vec<OsString> {
         let mut count = 0;
         // 安全依据：line 以 NUL 结尾；返回的数组按文档用 LocalFree 释放一次。
@@ -254,6 +300,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn 命令行转义经系统解析原样还原() {
         let cases = [
@@ -275,6 +322,7 @@ mod tests {
         assert_eq!(parsed, cases.iter().map(OsString::from).collect::<Vec<_>>());
     }
 
+    #[cfg(windows)]
     #[test]
     fn 参数含空字符被拒() {
         assert!(command_line(&[OsStr::new("a\0b")]).is_err());

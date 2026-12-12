@@ -82,6 +82,8 @@ pub enum CoreMsg {
         conn_epoch: u64,
         result: Result<crate::rollout::RolloutChunk, crate::rollout::RolloutError>,
     },
+    /// 进程外部的正常关闭请求（Unix 信号；不参与客户端协议）。
+    ShutdownRequested,
 }
 
 /// 共享关闭的等待阶段。
@@ -300,6 +302,7 @@ impl Core {
                 tracing::error!(%reason, "存储写入任务退出，降级继续服务");
             }
             CoreMsg::RunsDeadline => self.finalize_shutdown(),
+            CoreMsg::ShutdownRequested => self.begin_shutdown(0),
             CoreMsg::StoreDrained(report) => {
                 if self.shutdown_stage == Some(ShutdownStage::Draining) {
                     if !report.abandoned.is_empty() {

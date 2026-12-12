@@ -1,8 +1,8 @@
 //! `cxb-broker serve` 的启动流程。
 //!
 //! 顺序：
-//! 1. 创建 Job 并把自身加入（失败只告警）；
-//! 2. **先抢管道名**（工作区互斥）：抢不到说明已有 broker 在服务这个工作区，静默退出 0，什么都不启动；
+//! 1. 接入平台级进程回收（Windows 创建 Job 并把自身加入，Unix 为无操作；失败只告警）；
+//! 2. **先抢本机端点**（工作区互斥）：抢不到说明已有 broker 在服务这个工作区，静默退出 0，什么都不启动；
 //! 3. 立即启动接入循环：客户端此后就能连上，消息在 core 邮箱里排队；
 //! 4. 按选档结果接入 app-server（auto 依次试共享第 1、2 档，再拉起私有 app-server）并完成握手；
 //!    失败时写明原因、以 1 退出，排队的连接随进程退出断开；
@@ -34,6 +34,39 @@ pub fn run(config: ServeConfig, launched_breakaway: Option<bool>) -> Result<i32,
     code
 }
 
+/// Unix 信号走 core 邮箱，和空闲关闭进入同一条正常关闭流程。
+/// 在 core 启动前安装：启动期间收到的信号会先排在邮箱里，core 一运行就处理。
+#[cfg(unix)]
+fn spawn_signal_shutdown(mailbox: mpsc::UnboundedSender<CoreMsg>) {
+    use tokio::signal::unix::{signal, SignalKind};
+
+    fn stream(kind: SignalKind, label: &str) -> Option<tokio::signal::unix::Signal> {
+        match signal(kind) {
+            Ok(stream) => Some(stream),
+            Err(error) => {
+                tracing::warn!(%error, signal = label, "无法监听关闭信号，broker 只能靠客户端或空闲关闭");
+                None
+            }
+        }
+    }
+
+    let mut terminate = stream(SignalKind::terminate(), "SIGTERM");
+    let mut interrupt = stream(SignalKind::interrupt(), "SIGINT");
+    let mut hangup = stream(SignalKind::hangup(), "SIGHUP");
+    if terminate.is_none() || interrupt.is_none() || hangup.is_none() {
+        return;
+    }
+    tokio::spawn(async move {
+        let received = tokio::select! {
+            _ = terminate.as_mut().unwrap().recv() => "SIGTERM",
+            _ = interrupt.as_mut().unwrap().recv() => "SIGINT",
+            _ = hangup.as_mut().unwrap().recv() => "SIGHUP",
+        };
+        tracing::info!(signal = received, "收到关闭信号，broker 正常关闭");
+        let _ = mailbox.send(CoreMsg::ShutdownRequested);
+    });
+}
+
 async fn serve(config: ServeConfig, launched_breakaway: Option<bool>) -> Result<i32, BrokerError> {
     let parent_job = crate::job::detect_parent_job(launched_breakaway);
     // Job 句柄保存在进程级静态变量里，活到进程退出；进程退出时由系统关闭，Job 里的子进程随之结束。
@@ -41,20 +74,25 @@ async fn serve(config: ServeConfig, launched_breakaway: Option<bool>) -> Result<
         tracing::warn!(error = %e, "无法把 broker 加入 Job，子进程只能靠关闭流程回收");
     }
 
-    let pipe_name = match &config.endpoint {
-        Endpoint::Pipe(name) => name.clone(),
+    let (transport_name, endpoint) = match &config.endpoint {
+        Endpoint::Pipe(name) => (name.clone(), format!("pipe:{name}")),
         Endpoint::Unix(path) => {
-            return Err(BrokerError::UnsupportedEndpoint(format!(
-                "unix:{}",
-                path.display()
-            )));
+            let path = path.to_string_lossy().into_owned();
+            (path.clone(), format!("unix:{path}"))
         }
     };
+    let supported = match &config.endpoint {
+        Endpoint::Pipe(_) => cfg!(windows),
+        Endpoint::Unix(_) => cfg!(unix),
+    };
+    if !supported {
+        return Err(BrokerError::UnsupportedEndpoint(endpoint));
+    }
 
-    let listener = match PipeListener::bind_first(&pipe_name) {
+    let listener = match PipeListener::bind_first(&transport_name) {
         Ok(listener) => listener,
         Err(BindError::Taken) => {
-            eprintln!("[cxb-broker] {pipe_name} 已被另一个 broker 占用，本进程退出");
+            eprintln!("[cxb-broker] {transport_name} 已被另一个 broker 占用，本进程退出");
             return Ok(0);
         }
         Err(BindError::Io(e)) => return Err(e.into()),
@@ -65,7 +103,9 @@ async fn serve(config: ServeConfig, launched_breakaway: Option<bool>) -> Result<
     let accept = spawn_accept_loop(listener, ConnConfig::default(), move |ev| {
         let _ = conn_mailbox.send(CoreMsg::Conn(ev));
     });
-    tracing::info!(pipe = %pipe_name, idle_timeout_ms = config.idle_timeout.as_millis() as u64, "已占用管道名，等待 app-server 握手");
+    #[cfg(unix)]
+    spawn_signal_shutdown(mailbox.clone());
+    tracing::info!(endpoint = %transport_name, idle_timeout_ms = config.idle_timeout.as_millis() as u64, "已占用本机端点，等待 app-server 握手");
 
     let options = PrivateOptions {
         cwd: config.cwd.clone(),
@@ -80,7 +120,7 @@ async fn serve(config: ServeConfig, launched_breakaway: Option<bool>) -> Result<
     tracing::info!(mode = ?resolved.mode, source = %resolved.source, socket = %resolved.socket_path.display(), "选定 app-server 接入方式");
     let (connection, storage) = tokio::join!(
         select::connect_app_server(&resolved, options),
-        open_store(&config, &pipe_name, mailbox.clone(), &parent_job)
+        open_store(&config, &endpoint, mailbox.clone(), &parent_job)
     );
     let (store, loaded) = match storage {
         Ok(value) => value,
@@ -116,8 +156,12 @@ async fn serve(config: ServeConfig, launched_breakaway: Option<bool>) -> Result<
         user_agent = user_agent.as_deref().unwrap_or(""),
         "app-server 握手完成"
     );
+    #[cfg(windows)]
+    let listening_endpoint = &transport_name;
+    #[cfg(unix)]
+    let listening_endpoint = &endpoint;
     eprintln!(
-        "[cxb-broker] Listening on {pipe_name} (idle timeout: {}ms)",
+        "[cxb-broker] Listening on {listening_endpoint} (idle timeout: {}ms)",
         config.idle_timeout.as_millis()
     );
 
@@ -200,7 +244,7 @@ async fn open_store(
             pid: std::process::id(),
             proc_start_ft,
             epoch: 0,
-            endpoint: format!("pipe:{endpoint}"),
+            endpoint: endpoint.to_owned(),
             broker_version: env!("CARGO_PKG_VERSION").into(),
             survives_parent_job: Some(parent_job.survives),
             parent_job: Some(parent_job.evidence.clone()),
