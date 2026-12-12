@@ -7,6 +7,7 @@ import { modelLabel, rerouteLabel, runModelDisplay, threadModelDisplay, type Mod
 import { lifecycleHint, lifecycleLabel } from "./lifecycle";
 import type { CommandContext, CommandHandler } from "./main";
 import { redactParams } from "./server-requests";
+import { mcpStatusLine, readMcpStatus, type McpStatus } from "./mcp-status";
 import { resolveThreadLocal, resolveThreadViaBroker, type ThreadRef } from "./thread-ref";
 import { waitRun } from "./wait-run";
 import { convergenceFields, resultPending, resultTurn, selectedResultFields } from "./run-result";
@@ -117,6 +118,20 @@ function newInterruptFields(run: RunResult) {
     ? { interruptReason: run.interruptReason } : {};
 }
 
+/** 线程的 MCP 实际连接状态；连不上 broker 时不查（模型读取已提示降级）。读不到且运行已结束时不显示、不进 JSON，旧线程输出不变。 */
+async function readThreadMcp(ctx: CommandContext, ref: ThreadRef, connect: () => Promise<BrokerRpc>, run: RunResult): Promise<McpStatus | undefined> {
+  let rpc: BrokerRpc;
+  try { rpc = await connect(); } catch (error) {
+    if (error instanceof CxbError && error.code === "INTERRUPTED") throw error;
+    return undefined;
+  }
+  const status = await readMcpStatus(rpc, ref.threadId, 3000);
+  const active = run.state === "running" || run.state === "stopping";
+  if ("unavailable" in status && !active) return undefined;
+  ctx.out.notice(mcpStatusLine(status));
+  return status;
+}
+
 async function localResult(ctx: CommandContext, ref: ThreadRef, connect: () => Promise<BrokerRpc>) {
   const index = readThreadIndex(ctx.workspace.workspaceDir).find((entry) => entry.threadId === ref.threadId)!;
   const disk = readAllRuns(ctx.workspace.workspaceDir);
@@ -126,6 +141,7 @@ async function localResult(ctx: CommandContext, ref: ThreadRef, connect: () => P
   const model = await readThreadModel(ctx, ref, sharedConnect, index.model, disk);
   modelNotice(ctx, model);
   if (!run) throw new CxbError("NOT_FOUND", "线程没有运行记录", { id: ref.threadId });
+  const mcp = await readThreadMcp(ctx, ref, sharedConnect, run);
   let onlineDiagnostic: { convergenceDiagnostic: ConvergenceDiagnostic | null; convergenceDiagnosticStatus: "current" | "none" | "unavailable" } | undefined;
   if (run.state === "running" || run.state === "stopping") {
     try {
@@ -148,14 +164,14 @@ async function localResult(ctx: CommandContext, ref: ThreadRef, connect: () => P
     ctx.out.notice(`结果尚未就绪，请用 cxb wait ${ref.shortId ?? ref.threadId}`);
     showUpstream(ctx, run, stage?.output);
     ctx.out.resultJson({ ok: true, command: "show", ...ref, ...model, mode: "result", runId: run.runId, state: run.state,
-      ...convergenceFields(run), ...onlineDiagnostic, ...selectedResultFields(run), ...upstreamFields(run), ...diagnosticFields(run), ...newInterruptFields(run), ...(stage ? { result: stage.output, stageResult: true } : {}),
+      ...convergenceFields(run), ...onlineDiagnostic, ...(mcp ? { mcpStatus: mcp } : {}), ...selectedResultFields(run), ...upstreamFields(run), ...diagnosticFields(run), ...newInterruptFields(run), ...(stage ? { result: stage.output, stageResult: true } : {}),
       stopOutcome: run.stopOutcome, childrenStop: run.childrenStop, backgroundCleanup: run.backgroundCleanup });
     return 5 as const;
   }
   ctx.out.result(last?.output ?? "");
   showUpstream(ctx, run, last?.output);
   ctx.out.resultJson({ ok: true, command: "show", ...ref, ...model, mode: "result", runId: run.runId, state: run.state,
-    status: run.status, ready: last?.ready ?? null, result: last?.output ?? "", outputSource: last?.outputSource ?? "none", ...convergenceFields(run), ...selectedResultFields(run), ...upstreamFields(run), ...diagnosticFields(run),
+    status: run.status, ready: last?.ready ?? null, result: last?.output ?? "", outputSource: last?.outputSource ?? "none", ...convergenceFields(run), ...(mcp ? { mcpStatus: mcp } : {}), ...selectedResultFields(run), ...upstreamFields(run), ...diagnosticFields(run),
     childrenStop: run.childrenStop, backgroundCleanup: run.backgroundCleanup, interruptReason: run.interruptReason, stopOutcome: run.stopOutcome, continuedFrom: run.continuedFrom, updatedAt: index.updatedAt });
   if (!last) {
     const failure = ref.shortId ? ownLogLines(readRunLog(ctx.workspace.workspaceDir, ref.shortId) ?? [])
