@@ -15,7 +15,7 @@
 
 **cxb** 让 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 把活交给 [OpenAI Codex](https://github.com/openai/codex)，结果直接回到同一个会话。可以派任务、审查代码、续聊、回答 Codex 中途的审批和提问，并等 Codex 的子代理全部做完。全部是普通命令，退出码稳定，支持 JSON 输出。
 
-> 状态：0.5.0。**目前只支持 Windows。** 已用 Codex CLI 0.173.0、Bun 1.4.5 测试。
+> 状态：0.5.1。**目前只支持 Windows。** 已用 Codex CLI 0.177.1、Bun 1.4.5 测试。
 
 ## 为什么需要它
 
