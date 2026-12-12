@@ -93,6 +93,19 @@ test("决策表：非法显式强度仍按用法错误退出 1", () => {
     throw new Error("应当拒绝非法强度");
   } catch (error) { expect(error).toMatchObject({ code: "USAGE", exitCode: 1 }); }
 }, 5000);
+test("决策表：目录列出的新强度 persistent 显式指定不提示", () => {
+  const result = select({ models: [model("astra", ["high", "persistent"])], reasoning: "persistent", explicit: new Set(["reasoning"]) });
+  expect(result).toMatchObject({ reasoning: "persistent", reasoningSource: "-r 指定" });
+  expect(result.notices).toEqual([]);
+}, 5000);
+test("决策表：config 默认为目录列出的 persistent 时照用", () => {
+  const result = select({ models: [model("astra", ["high", "persistent"])], inherited: { ...inherited, effort: null }, reasoning: "persistent" });
+  expect(result).toMatchObject({ reasoning: "persistent", reasoningSource: "config 默认" });
+}, 5000);
+test("决策表：自动选择不会选中不认识的新强度", () => {
+  const result = select({ models: [model("astra", ["high", "persistent"])], inherited: { ...inherited, effort: null } });
+  expect(result).toMatchObject({ reasoning: "high", reasoningSource: "自动选择" });
+}, 5000);
 test("决策表：目录仅列 ultra 时不突破自动上限且提示", () => {
   const result = select({ models: [model("astra", ["ultra"])], inherited: { ...inherited, effort: null } });
   expect(result.reasoning).toBeUndefined();

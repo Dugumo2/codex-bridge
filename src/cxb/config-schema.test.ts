@@ -32,6 +32,8 @@ describe("配置键表", () => {
       expect(CONFIG_SCHEMA[key].validate("不存在")).toBe(false);
     }
     for (const value of ["", "有空格 model", "name;command", "name\n"]) expect(CONFIG_SCHEMA.model.validate(value)).toBe(false);
+    for (const value of ["", "a b", "high;x", "high\n"]) expect(CONFIG_SCHEMA.reasoning.validate(value)).toBe(false);
+    for (const value of ["persistent", "high", "ultra"]) expect(CONFIG_SCHEMA.reasoning.parse(value)).toBe(value);
     expect(CONFIG_SCHEMA["broker-idle-timeout"].validate("9007199254740992")).toBe(false);
     expect(CONFIG_SCHEMA["broker-idle-timeout"].parse("2147484")).toBe(2_147_484);
   });

@@ -74,9 +74,12 @@ describe("validateEffort", () => {
     }
   });
 
-  test("throws on invalid effort", () => {
-    expect(() => validateEffort("turbo")).toThrow();
-    expect(() => validateEffort("")).toThrow();
+  test("目录新增的强度（如 persistent）不在已知表里也接受", () => {
+    for (const level of ["persistent", "turbo", "x-high_2.0"]) expect(validateEffort(level)).toBe(level);
+  });
+
+  test("只拒绝非法写法", () => {
+    for (const level of ["", " ", "a b", "高", "high;x", "high\0"]) expect(() => validateEffort(level)).toThrow();
   });
 
   test("returns undefined for undefined input", () => {

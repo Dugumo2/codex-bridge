@@ -1,7 +1,7 @@
 // src/cxb/config-schema.ts — cxb 持久配置键表：命令行字符串与存储值分别校验；
 // 参数解析（args.ts）与 config 命令共用这一份。
 
-import { config } from "../config";
+import { config, EFFORT_PATTERN } from "../config";
 import { CxbError } from "./contracts";
 import { parseMcpNames } from "./mcp-select";
 
@@ -58,7 +58,8 @@ function secondsOrZero(max: number): ConfigKeySpec {
 export const CONFIG_SCHEMA = Object.freeze({
   model: spec("非空模型名（字母、数字及 . _ - / : [ ]）",
     (value) => typeof value === "string" && /^[a-zA-Z0-9._\-/:\[\]]+$/.test(value)),
-  reasoning: enumeration(config.reasoningEfforts),
+  reasoning: spec("非空强度名（字母、数字及 . _ -），以模型目录为准",
+    (value) => typeof value === "string" && EFFORT_PATTERN.test(value)),
   sandbox: enumeration(config.sandboxModes),
   approval: enumeration(config.approvalModes),
   timeout: seconds(config.maxTimeoutSeconds),

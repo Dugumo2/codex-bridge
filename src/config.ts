@@ -12,15 +12,15 @@ const MODEL_ALIASES: Record<string, string> = {
 
 // ─── Effort levels ──────────────────────────────────────────────────────────
 
-// The full effort enum the app server accepts, ascending. Not every model
-// advertises every level in its `supportedReasoningEfforts`.
-const VALID_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
+// 已知强度的升序表，只用于自动选择排序和帮助文字，不是白名单：上游允许模型自定义强度
+// （0.177.1 的 ReasoningEffort::Custom），用户指定的值以模型目录与服务器为准。
+const KNOWN_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
 
 // ─── Config object ──────────────────────────────────────────────────────────
 
 export const config = {
   // Reasoning effort levels
-  reasoningEfforts: VALID_EFFORTS,
+  reasoningEfforts: KNOWN_EFFORTS,
   // Highest level auto-selection will settle on. Levels above it stay reachable
   // through an explicit -r flag or user config, but are never chosen for you.
   autoEffortCeiling: "xhigh" as const,
@@ -49,7 +49,7 @@ export const config = {
 
 Object.freeze(config);
 
-export type ReasoningEffort = (typeof config.reasoningEfforts)[number];
+export type ReasoningEffort = string;
 export type SandboxMode = (typeof config.sandboxModes)[number];
 
 /** Wire shape of a sandbox mode: thread/start's `sandbox` accepts the
@@ -97,18 +97,14 @@ export function resolveModel(model: string | undefined): string | undefined {
   return MODEL_ALIASES[model] ?? model;
 }
 
-/**
- * Validate reasoning effort against known levels.
- * Throws on invalid. Returns undefined for undefined input.
- */
+/** 强度名只查字符；是否被模型支持由模型目录提示、由服务器裁决。 */
+export const EFFORT_PATTERN = /^[a-zA-Z0-9._-]+$/;
+
+/** 校验推理强度的写法；undefined 原样返回，非法写法抛错。 */
 export function validateEffort(effort: string | undefined): ReasoningEffort | undefined {
   if (effort === undefined) return undefined;
-  if (!(VALID_EFFORTS as readonly string[]).includes(effort)) {
-    throw new Error(
-      `Invalid effort level "${effort}". Valid levels: ${VALID_EFFORTS.join(", ")}`,
-    );
-  }
-  return effort as ReasoningEffort;
+  if (!EFFORT_PATTERN.test(effort)) throw new Error("推理强度只允许字母、数字及 . _ -");
+  return effort;
 }
 
 // ─── Template metadata ─────────────────────────────────────────────────────
