@@ -85,52 +85,6 @@ impl Machine {
         }
     }
 
-    /// 停后看守解除时释放它保留住的旧树订阅。看守成员快照本身已证明属于这棵树的运行，
-    /// 所以不能套用 `run_root_released`：根线程的新认领不应把上一棵树确认停止后的成员继续挂住。
-    pub(crate) fn release_guard_children(
-        &mut self,
-        threads: &BTreeSet<String>,
-        actions: &mut Vec<Action>,
-    ) {
-        if self.closing {
-            return;
-        }
-        for thread in threads {
-            let attached = self
-                .relations
-                .attachments
-                .get(thread)
-                .is_some_and(|a| a.valid && a.conn_epoch == self.relations.conn_epoch);
-            let active_turn = self
-                .relations
-                .aux
-                .observed
-                .get(thread)
-                .is_some_and(|turns| turns.iter().any(|t| t.started && !t.completed));
-            let unsubscribe_pending = self
-                .relations
-                .aux
-                .released
-                .get(thread)
-                .is_some_and(|r| !r.resume && r.result == SubscriptionResult::Pending);
-            if attached
-                && !active_turn
-                && !unsubscribe_pending
-                && !self.claims.contains_key(thread)
-                && !self.tree_busy(Some(thread))
-                && !self.stop_guard_holds(thread)
-                && !self.relation_needs_subscription(thread)
-                && !self
-                    .records
-                    .get(thread)
-                    .is_some_and(|r| r.goal_active || r.subscribed)
-                && self.child_release_capacity(thread, actions)
-            {
-                self.child_send_subscription(thread, false, actions);
-            }
-        }
-    }
-
     fn child_context(&mut self, thread: &str, method: &str) -> RequestContext {
         let op = self.relations.aux.next();
         RequestContext {

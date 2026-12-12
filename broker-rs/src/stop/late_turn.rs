@@ -10,8 +10,8 @@ use crate::runs::{LateTurnOutcome, LateTurnStop};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-/// 看守保留时长；`None` 表示不设时限。调整时只改这一处。
-pub const STOP_GUARD_HOLD_MS: Option<u64> = None;
+/// 看守保留时长：确认后到期即解除看守、恢复普通退订；`None` 表示不设时限。调整时只改这一处。
+pub const STOP_GUARD_HOLD_MS: Option<u64> = Some(600_000);
 const MAX_STOP_GUARDS: usize = 64;
 const MAX_GUARD_HANDLED: usize = 256;
 const MAX_INTERRUPT_ERROR_CHARS: usize = 120;
@@ -530,7 +530,6 @@ impl Machine {
             key: TimerKey::StopGuardExpire(guard),
         });
         self.release_idle_children(None, actions);
-        self.release_guard_children(&guard_state.threads, actions);
         let thread = guard_state.root_thread;
         if !self.claims.contains_key(&thread) {
             if let Some(claim_id) = self.records.get(&thread).map(|record| record.last_claim_id) {

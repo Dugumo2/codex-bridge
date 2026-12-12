@@ -1,6 +1,7 @@
 //! 整树停止确认之后，成员线程上同根的自动开轮仍须补停。
 use super::*;
 use crate::runs::LateTurnOutcome;
+use crate::stop::late_turn::STOP_GUARD_HOLD_MS;
 use crate::stop::tree::TREE_VERIFY_MS;
 use crate::store::StoreOp;
 
@@ -228,9 +229,10 @@ fn 停后看守只认集合内非空字符串根轮() {
 }
 
 #[test]
-fn 根线程开始新运行后看守解除并恢复普通退订() {
+fn 根线程开始新运行后看守解除且旧成员随新运行保持订阅() {
     for shared in [false, true] {
         let mut s = confirmed_stop(shared);
+        s.advance(60_000);
         let before = s.requests(&s.log, "thread/unsubscribe", C).len();
         s.client(
             OWNER,
@@ -247,11 +249,53 @@ fn 根线程开始新运行后看守解除并恢复普通退订() {
             !interrupted(&actions, C, LATE),
             "共享={shared}：看守解除后不应补停"
         );
-        s.advance(1);
+        s.advance(60_000);
+        let after = s.requests(&s.log, "thread/unsubscribe", C).len();
+        assert_eq!(
+            after, before,
+            "共享={shared}：根线程新运行期间旧成员应按普通规则保持订阅"
+        );
+        assert!(
+            s.m.relations.attachments.get(C).is_some_and(|a| a.valid),
+            "共享={shared}：新运行期间旧成员应保持挂接"
+        );
+    }
+}
+
+#[test]
+fn 看守到期后解除并恢复普通退订() {
+    let Some(hold) = STOP_GUARD_HOLD_MS else {
+        return;
+    };
+    for shared in [false, true] {
+        let mut s = confirmed_stop(shared);
+        let before = s.requests(&s.log, "thread/unsubscribe", C).len();
+        // 确认发生在停止请求之后的核实窗口内，到期时刻不早于 now - TREE_VERIFY_MS + hold。
+        s.advance(hold - TREE_VERIFY_MS - 1);
+        assert!(
+            !s.m.trees.aux.guards.is_empty(),
+            "共享={shared}：到期前看守应保留"
+        );
+        assert_eq!(
+            s.requests(&s.log, "thread/unsubscribe", C).len(),
+            before,
+            "共享={shared}：到期前不应退订成员"
+        );
+        s.advance(TREE_VERIFY_MS + 1);
+        assert!(
+            s.m.trees.aux.guards.is_empty(),
+            "共享={shared}：到期应解除看守"
+        );
+        let actions = auto_turn(&mut s, C, LATE, Some(json!(T)));
+        assert!(
+            !interrupted(&actions, C, LATE),
+            "共享={shared}：到期解除后不应补停"
+        );
+        s.advance(60_000);
         let after = s.requests(&s.log, "thread/unsubscribe", C).len();
         assert!(
             after > before,
-            "共享={shared}：解除后应恢复普通退订（{before} -> {after}）"
+            "共享={shared}：到期解除后应恢复普通退订（{before} -> {after}）"
         );
     }
 }
