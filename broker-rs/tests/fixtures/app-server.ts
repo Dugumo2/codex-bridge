@@ -1,8 +1,17 @@
 // 真实子进程夹具：固定模式控制失败，运行目录记录启动次数和实际 bun PID。
+import { spawn } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
 
 const mode = process.env.MOCK_PAGING_MODE ?? process.argv[2] ?? "normal";
 appendFileSync("attempts.log", `${process.pid}\n`);
+if (mode === "hold-open") {
+  const descendant = process.platform === "win32"
+    ? spawn("ping", ["-n", "30", "127.0.0.1"], { stdio: "ignore" })
+    : spawn("sleep", ["30"], { stdio: "ignore" });
+  writeFileSync("descendant.pid", String(descendant.pid));
+  descendant.unref();
+  setInterval(() => {}, 1000);
+}
 const send = (message: unknown) => process.stdout.write(JSON.stringify(message) + "\n");
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -159,5 +168,5 @@ for await (const chunk of process.stdin) {
   }
 }
 writeFileSync("stdin-closed.log", String(process.pid));
-// 正常关闭必须让管道 EOF 和真正的进程退出都可观察。
-process.exit(0);
+// 正常关闭必须让管道 EOF 和真正的进程退出都可观察；hold-open 则由客户端强制回收。
+if (mode !== "hold-open") process.exit(0);

@@ -210,6 +210,26 @@ async fn 真实进程握手请求通知服务端请求和关闭回收() {
     ));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn 强制结束私有_app_server_时孙进程也被回收() {
+    let fixture = Fixture::new();
+    let connection = connect_private(fixture.options("hold-open", None))
+        .await
+        .unwrap();
+    let descendant: u32 = std::fs::read_to_string(fixture.cwd.join("descendant.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(process_alive(descendant).await);
+
+    close(&connection).await;
+
+    assert_gone(fixture.attempts()[0]).await;
+    assert_gone(descendant).await;
+}
+
 #[tokio::test]
 async fn 握手前退出只重试一次并附带原样_stderr() {
     let fixture = Fixture::new();

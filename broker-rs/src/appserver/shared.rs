@@ -1,17 +1,15 @@
 //! 第 1 档：直连 Codex 共享 app-server 的 AF_UNIX 控制 socket。
 //!
 //! 传输约定：
-//! - Winsock 非阻塞连接在异步任务里轮询，避免留下不可取消的同步 connect 线程。连接成功后
+//! - Windows 上 Winsock 非阻塞连接在异步任务里轮询，避免留下不可取消的同步 connect 线程。连接成功后
 //!   交给 uds_windows，`try_clone` 出读写两个句柄，各一个专用线程，把字节搬进、搬出
-//!   `tokio::io::duplex` 的一端，另一端交给 [`super::ws::client_over`]。
-//!   桥接只搬字节、不碰帧，所以不存在两个线程交错写帧的问题；
-//! - socket 始终非阻塞（克隆句柄共享模式）；收发遇到 WouldBlock 后以 20 毫秒的 select 等待就绪，
+//!   `tokio::io::duplex` 的一端，另一端交给 [`super::ws::client_over`]。桥接只搬字节、不碰帧；
+//! - Unix 上使用 tokio 的非阻塞 `UnixStream` 直接连接并交给 [`super::ws::client_over`]；
+//! - Windows 的 socket 始终非阻塞（克隆句柄共享模式）；收发遇到 WouldBlock 后以 20 毫秒的 select 等待就绪，
 //!   每次醒来检查停止信号。任一方向结束都发布停止并 shutdown(Both)，不依赖 shutdown 唤醒阻塞 send；
-//! - **连接阶段本身必须有界**：调用方 3 秒后取消 future 时，不能只丢弃结果接收端、
-//!   等同步 `connect` 自己返回。用非阻塞连接加有界等待（例如 socket 设为非阻塞后 `connect`，
-//!   WSAEWOULDBLOCK 时用 `select`/`WSAPoll` 等到期限），或其他能在期限内让连接线程退出的办法；
-//!   连接线程在期限后连上时也要自行关闭 socket。测试要扣住**连接阶段**（例如 listener 不 accept、
-//!   backlog 占满）验证线程退出，不只取消已连接后的握手；
+//! - **连接阶段本身必须有界，最长 3 秒**：调用方取消 future 时，非阻塞连接随 future 丢弃而关闭，
+//!   不留下继续连接的线程或任务；期限后连上也不会被使用。测试要扣住**连接阶段**
+//!   （例如 listener 不 accept、backlog 占满）验证期限，不只取消已连接后的握手；
 //! - 不用 `Path::exists` 预判 socket 是否存在：Windows 上 AF_UNIX 重解析点的元数据不可靠
 //!   （bun 的 existsSync 对它返回 false），一律直接连接、按错误判定；
 //! - 握手（[`super::initialize`]）成功才算这一档成功，`ServerInfo::Shared{socket_path, via: Socket}`。
@@ -68,8 +66,83 @@ pub async fn connect_socket(
     }
     #[cfg(not(windows))]
     {
-        let _ = (socket_path, request_timeout_ms);
-        Err("当前平台未实现共享 AF_UNIX 字节桥接".into())
+        let stream = unix::connect(socket_path).await?;
+        let (client, events) =
+            super::ws::client_over(stream, || async {}, Some(request_timeout_ms)).await?;
+        let mut guard = super::ws::StartupGuard(Some(client.clone()));
+        let user_agent = match super::initialize(&client).await {
+            Ok(agent) => agent,
+            Err(error) => {
+                client.close().await;
+                return Err(format!("共享 socket initialize 失败：{error}"));
+            }
+        };
+        guard.0 = None;
+        Ok(AppConnection {
+            handle: super::AppHandle { inner: client },
+            events,
+            user_agent,
+            server: super::ServerInfo::Shared {
+                socket_path: socket_path.to_string_lossy().into_owned(),
+                via: super::SharedVia::Socket,
+            },
+        })
+    }
+}
+
+#[cfg(not(windows))]
+mod unix {
+    use std::path::Path;
+
+    /// 非阻塞连接；future 被取消或超时后立即丢弃，连接不会继续留存。
+    pub(super) async fn connect(path: &Path) -> Result<tokio::net::UnixStream, String> {
+        bounded(path, tokio::net::UnixStream::connect(path)).await
+    }
+
+    async fn bounded<F>(path: &Path, connect: F) -> Result<tokio::net::UnixStream, String>
+    where
+        F: std::future::Future<Output = std::io::Result<tokio::net::UnixStream>>,
+    {
+        match tokio::time::timeout(super::super::select::TIER_TIMEOUT, connect).await {
+            Ok(Ok(stream)) => Ok(stream),
+            Ok(Err(error)) => Err(format!("连接 {} 失败：{error}", path.display())),
+            Err(_) => Err(format!(
+                "连接 {} 超过 {} 秒",
+                path.display(),
+                super::super::select::TIER_TIMEOUT.as_secs()
+            )),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::time::Duration;
+
+        #[tokio::test]
+        async fn 连接阶段等满三秒返回超时且取消不留任务() {
+            let path = Path::new("/tmp/cxb-connect-never.sock");
+            let attempt = tokio::spawn(async move {
+                bounded(
+                    path,
+                    std::future::pending::<std::io::Result<tokio::net::UnixStream>>(),
+                )
+                .await
+            });
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            attempt.abort();
+            assert!(attempt.await.unwrap_err().is_cancelled());
+
+            let started = std::time::Instant::now();
+            let error = bounded(
+                Path::new("/tmp/cxb-connect-never.sock"),
+                std::future::pending::<std::io::Result<tokio::net::UnixStream>>(),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("超过 3 秒"), "实际错误：{error}");
+            assert!(started.elapsed() >= Duration::from_secs(3));
+        }
     }
 }
 

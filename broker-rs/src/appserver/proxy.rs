@@ -4,15 +4,16 @@
 //! 所以 stdin/stdout 上要走 WebSocket；直接写 JSONL 会 10 秒无回包。
 //!
 //! 传输约定：
-//! - Windows 上经 `cmd.exe /c codex app-server proxy --sock <路径>` 启动（与 private.rs 的 spawn_process 同一套规则：CREATE_NO_WINDOW、kill_on_drop、进程树由 Job 兜底）；
-//!   socket 路径来自环境变量或 CODEX_HOME，含 cmd 元字符（见 private.rs 的拒绝列表）时这一档直接失败、写明原因，
-//!   不做转义拼接；
+//! - Windows 上经 `cmd.exe /c codex app-server proxy --sock <路径>` 启动（与 private.rs 的 spawn_process 同一套规则：CREATE_NO_WINDOW、kill_on_drop）；
+//!   socket 路径含 cmd 元字符（见 private.rs 的拒绝列表）时这一档直接失败、写明原因，不做转义拼接；
+//!   Unix 上直接执行 `codex app-server proxy --sock <路径>`，不经过 shell，也不需要拒绝这些元字符；
 //! - stdin、stdout 用 `tokio::io::join` 合成一个双向流交给 [`super::ws::client_over`]；stderr 只保留末尾，
 //!   用于失败说明；
 //! - 回收顺序与私有档一致：先关 stdin，最多等 5 秒，再强制结束，最多等 3 秒（config.ts:111–117）；
 //!   期限内没握手成功（调用方取消）时也要回收子进程；
-//! - **回收整棵进程树**：proxy 失败后 auto 会回退到私有档、broker 继续运行，broker 的总 Job
-//!   要到 broker 退出才兜底。所以每个 proxy 子进程放进自己的 Job（KILL_ON_JOB_CLOSE，支持嵌套 Job），回收时关闭这个 Job，`cmd.exe → codex → proxy` 整棵树一起结束；
+//! - **回收整棵进程树**：proxy 失败后 auto 会回退到私有档、broker 继续运行，不能等 broker 退出才兜底。
+//!   Windows 上每个 proxy 子进程放进自己的 Job（KILL_ON_JOB_CLOSE，支持嵌套 Job），回收时关闭这个 Job；
+//!   Unix 上每个 proxy 自成进程组，回收时结束整组。两种平台都覆盖启动壳到 proxy 的整棵树；
 //!   「3 秒接入截止」只管什么时候放弃这一档，回收在后台有界完成（上面的 5 + 3 秒），不阻塞回退；
 //! - 握手成功才算成功，`ServerInfo::Shared{socket_path, via: Proxy}`。
 
@@ -25,7 +26,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{oneshot, watch};
 
 use super::AppConnection;
-use crate::job::BrokerJob;
+use crate::job::ChildTree;
 
 /// 启动 proxy 子进程，经它连接 `socket_path` 上的共享 app-server 并完成握手。
 pub async fn connect_proxy(
@@ -34,7 +35,7 @@ pub async fn connect_proxy(
     request_timeout_ms: u64,
 ) -> Result<AppConnection, String> {
     let path = validate_path(socket_path)?;
-    let (mut child, job) = spawn_proxy(cwd, path).await?;
+    let (mut child, tree) = spawn_proxy(cwd, path).await?;
     let stdin = child.stdin.take().expect("已配置 proxy stdin");
     let stdout = child.stdout.take().expect("已配置 proxy stdout");
     let stderr = child.stderr.take().expect("已配置 proxy stderr");
@@ -43,7 +44,7 @@ pub async fn connect_proxy(
     let (stop, stopped) = oneshot::channel();
     let (done, mut finished) = watch::channel(false);
     tokio::spawn(async move {
-        supervise(child, job, stopped).await;
+        supervise(child, tree, stopped).await;
         super::private::finish_pipe(stderr_task).await;
         done.send_replace(true);
     });
@@ -82,8 +83,13 @@ pub async fn connect_proxy(
 
 fn validate_path(path: &Path) -> Result<&str, String> {
     let path = path.to_str().ok_or("proxy socket 路径不是有效 UTF-8")?;
+    #[cfg(windows)]
     if path.is_empty() || !crate::cli::diag::cmd_safe(path) {
         return Err("proxy socket 路径不能为空，且不能包含 cmd 元字符或空字符".into());
+    }
+    #[cfg(not(windows))]
+    if path.is_empty() || path.contains('\0') {
+        return Err("proxy socket 路径不能为空，且不能包含空字符".into());
     }
     Ok(path)
 }
@@ -97,14 +103,13 @@ fn with_stderr(reason: String, tail: &Mutex<String>) -> String {
     }
 }
 
-async fn spawn_proxy(cwd: &Path, path: &str) -> Result<(Child, BrokerJob), String> {
+async fn spawn_proxy(cwd: &Path, path: &str) -> Result<(Child, ChildTree), String> {
     spawn_command(proxy_command(cwd, path)).await
 }
 
 fn proxy_command(cwd: &Path, path: &str) -> Command {
     #[cfg(windows)]
     let mut command = {
-        use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
         let mut command = Command::new("cmd.exe");
         // 参数已拒绝全部 cmd 元字符。raw_arg 保留引号，兼容空格及末尾反斜杠。
         command.raw_arg(
@@ -117,8 +122,6 @@ fn proxy_command(cwd: &Path, path: &str) -> Command {
             ])
             .expect("proxy 路径已经校验"),
         );
-        // 先暂停主线程，加入独立 Job 后才运行，堵住先生成子孙、再加入 Job 的竞态。
-        command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
         command
     };
     #[cfg(not(windows))]
@@ -136,52 +139,66 @@ fn proxy_command(cwd: &Path, path: &str) -> Command {
     command
 }
 
-async fn spawn_command(mut command: Command) -> Result<(Child, BrokerJob), String> {
-    let job = BrokerJob::new_kill_on_close()
-        .map_err(|error| format!("创建 proxy 独立 Job 失败：{error}"))?;
+async fn spawn_command(mut command: Command) -> Result<(Child, ChildTree), String> {
+    let mut tree = ChildTree::isolated().map_err(|error| {
+        if cfg!(windows) {
+            format!("创建 proxy 独立 Job 失败：{error}")
+        } else {
+            format!("创建 proxy 独立进程树失败：{error}")
+        }
+    })?;
+    tree.prepare(&mut command);
     let mut child = command
         .spawn()
         .map_err(|error| format!("启动 codex app-server proxy 失败：{error}"))?;
-    #[cfg(windows)]
-    {
-        let setup = job
-            .assign(child.raw_handle().expect("子进程尚未等待") as isize)
-            .map_err(|error| format!("将 proxy 加入独立 Job 失败：{error}"))
-            .and_then(|_| crate::job::resume_suspended(child.id().expect("子进程尚未等待")));
-        if let Err(error) = setup {
-            // 尚未运行的主线程不可能生成子孙；已加入时关闭 Job 同时兜底。
-            let _ = child.start_kill();
-            drop(job);
-            let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+    if let Err(error) = tree.attach(&child) {
+        // Windows 尚未运行的主线程不可能生成子孙；已加入时关闭独立 Job 同时兜底。
+        let _ = child.start_kill();
+        drop(tree);
+        let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+        if cfg!(windows) {
             return Err(error);
         }
+        return Err(format!("登记 proxy 独立进程树失败：{error}"));
     }
-    Ok((child, job))
+    Ok((child, tree))
 }
 
-async fn supervise(mut child: Child, job: BrokerJob, mut stop: oneshot::Receiver<()>) {
+async fn supervise(mut child: Child, mut tree: ChildTree, mut stop: oneshot::Receiver<()>) {
+    let pid = child.id();
     tokio::select! {
         biased;
         result = child.wait() => {
+            if result.is_ok() {
+                if let Some(pid) = pid {
+                    tree.reaped(pid);
+                }
+            }
             if let Err(error) = result { tracing::warn!(%error, "等待 proxy 退出失败"); }
-            // cmd 已退出也要清理仍持有管道的子孙。
-            drop(job);
+            // 直接子进程已退出也要清理仍持有管道的子孙。
+            drop(tree);
             return;
         }
         _ = &mut stop => {}
     }
-    // ws 已释放 stdin/stdout，最多等 5 秒优雅退出；之后独立 Job 结束整棵树。
+    // ws 已释放 stdin/stdout，最多等 5 秒优雅退出；之后独立进程树结束整棵树。
     let exited = matches!(
         tokio::time::timeout(Duration::from_secs(5), child.wait()).await,
         Ok(Ok(_))
     );
-    drop(job);
+    if exited {
+        if let Some(pid) = pid {
+            tree.reaped(pid);
+        }
+    }
+    drop(tree);
     if !exited {
         let _ = child.start_kill();
         match tokio::time::timeout(Duration::from_secs(3), child.wait()).await {
             Ok(Ok(_)) => {}
             Ok(Err(error)) => tracing::warn!(%error, "回收 proxy 进程失败"),
-            Err(_) => tracing::warn!("关闭 proxy Job 后等待超过 3 秒"),
+            Err(_) if cfg!(windows) => tracing::warn!("关闭 proxy Job 后等待超过 3 秒"),
+            Err(_) => tracing::warn!("关闭 proxy 进程树后等待超过 3 秒"),
         }
     }
 }
@@ -189,6 +206,7 @@ async fn supervise(mut child: Child, job: BrokerJob, mut stop: oneshot::Receiver
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     #[test]
     fn 路径拒绝元字符但允许空格和反斜杠() {
         for ch in [
@@ -201,6 +219,17 @@ mod tests {
             validate_path(Path::new(r"C:\目录 含空格\a.sock")).unwrap(),
             r"C:\目录 含空格\a.sock"
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_路径不拒绝shell元字符但拒绝空字符() {
+        assert_eq!(
+            validate_path(Path::new("/tmp/a&b|sock 参数.sock")).unwrap(),
+            "/tmp/a&b|sock 参数.sock"
+        );
+        assert!(validate_path(Path::new("")).is_err());
+        assert!(validate_path(Path::new("/tmp/a\0b.sock")).is_err());
     }
 
     #[cfg(windows)]
@@ -286,6 +315,114 @@ mod tests {
         unsafe {
             CloseHandle(descendant);
         }
+        drop(stderr);
+        drop(child);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn 取消接入后_proxy_进程组被回收() {
+        use std::os::unix::fs::PermissionsExt;
+
+        static PATH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _path_guard = PATH_LOCK.lock().await;
+        let dir = std::env::temp_dir().join(format!("cxb-proxy-cancel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("codex");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\n/bin/sleep 30 & echo $! > descendant.pid\nwhile read line; do :; done\nwait\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let original_path = std::env::var_os("PATH");
+        std::env::set_var("PATH", &dir);
+        let socket = dir.join("proxy.sock");
+        let attempt_dir = dir.clone();
+        let attempt = tokio::spawn(async move { connect_proxy(&attempt_dir, &socket, 1000).await });
+        let descendant_file = dir.join("descendant.pid");
+        for _ in 0..200 {
+            if descendant_file.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if let Some(original_path) = original_path {
+            std::env::set_var("PATH", original_path);
+        }
+        let descendant: libc::pid_t = std::fs::read_to_string(&descendant_file)
+            .expect("应生成孙进程编号")
+            .trim()
+            .parse()
+            .unwrap();
+        attempt.abort();
+        assert!(attempt.await.unwrap_err().is_cancelled());
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while unsafe { libc::kill(descendant, 0) } == 0 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_ne!(
+            unsafe { libc::kill(descendant, 0) },
+            0,
+            "取消接入后孙进程必须随 proxy 进程组结束"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn proxy_原样传递路径且进程组终止孙进程() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::ExitStatusExt;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let dir =
+            std::env::temp_dir().join(format!("cxb-shared-proxy-unix-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("codex");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\nprintf '[%s][%s][%s][%s]\\n' \"$1\" \"$2\" \"$3\" \"$4\" >&2\n/bin/sleep 30 & echo $! > descendant.pid\nwait\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = "/tmp/cxb-proxy-参数.sock";
+        let mut command = proxy_command(&dir, path);
+        command.env("PATH", &dir);
+        let (mut child, tree) = spawn_command(command).await.unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(2), stderr.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(line.trim(), format!("[app-server][proxy][--sock][{path}]"));
+        let descendant_file = dir.join("descendant.pid");
+        for _ in 0..100 {
+            if descendant_file.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let descendant: libc::pid_t = std::fs::read_to_string(&descendant_file)
+            .expect("应生成孙进程编号")
+            .trim()
+            .parse()
+            .unwrap();
+
+        drop(tree);
+        let status = tokio::time::timeout(Duration::from_secs(2), child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while unsafe { libc::kill(descendant, 0) } == 0 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_ne!(unsafe { libc::kill(descendant, 0) }, 0, "孙进程必须结束");
         drop(stderr);
         drop(child);
         std::fs::remove_dir_all(dir).unwrap();

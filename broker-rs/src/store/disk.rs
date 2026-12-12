@@ -715,7 +715,12 @@ pub(super) fn rebuild_entry(
 
 #[cfg(not(windows))]
 fn replace(from: &Path, to: &Path) -> io::Result<()> {
-    fs::rename(from, to)
+    fs::rename(from, to)?;
+    // rename 本身只修改目录项；同步父目录才能保证崩溃后看到新项。
+    if let Some(parent) = to.parent() {
+        File::open(parent)?.sync_all()?;
+    }
+    Ok(())
 }
 
 #[cfg(windows)]

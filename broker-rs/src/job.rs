@@ -123,12 +123,16 @@ impl ChildTree {
     pub fn attach(&mut self, child: &tokio::process::Child) -> Result<(), String> {
         if let Some(job) = &self.job {
             let pid = child.id().ok_or("子进程已结束")?;
+            // 独立 Job 目前只用于 proxy；错误文案与既有 proxy 启动路径保持一致。
             job.assign(child.raw_handle().ok_or("子进程已结束")? as isize)
-                .map_err(|error| format!("将子进程加入独立 Job 失败：{error}"))?;
+                .map_err(|error| format!("将 proxy 加入独立 Job 失败：{error}"))?;
             resume_suspended(pid)?;
         }
         Ok(())
     }
+
+    /// 子进程已经被 wait 回收。Windows 不需要按编号追踪；Unix 在另一实现中据此释放已清空的组号。
+    pub fn reaped(&mut self, _pid: u32) {}
 }
 
 #[cfg(windows)]
@@ -170,6 +174,22 @@ impl ChildTree {
         }
         Ok(())
     }
+
+    /// 子进程已经被 wait 回收。组已清空时立即忘掉组号，避免它随后被别的进程组复用；
+    /// 组仍存在说明还有后代占着它，此时组号不可能被复用，保留它供收尾时结束后代。
+    pub fn reaped(&mut self, pid: u32) {
+        let pid = pid as libc::pid_t;
+        self.pgids
+            .retain(|&pgid| pgid != pid || process_group_exists(pgid));
+    }
+}
+
+#[cfg(unix)]
+fn process_group_exists(pgid: libc::pid_t) -> bool {
+    if unsafe { libc::kill(-pgid, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 #[cfg(unix)]

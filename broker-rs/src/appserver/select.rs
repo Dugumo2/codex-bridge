@@ -282,9 +282,13 @@ mod tests {
     use super::*;
 
     fn env() -> ServerEnv {
+        #[cfg(windows)]
+        let (home, cwd) = (r"C:\Users\u", r"D:\work");
+        #[cfg(not(windows))]
+        let (home, cwd) = ("/home/u", "/work");
         ServerEnv {
-            home: Some(r"C:\Users\u".into()),
-            cwd: PathBuf::from(r"D:\work"),
+            home: Some(home.into()),
+            cwd: PathBuf::from(cwd),
             ..ServerEnv::default()
         }
     }
@@ -294,13 +298,14 @@ mod tests {
         let resolved = resolve(&env());
         assert_eq!(resolved.mode, ServerMode::Auto);
         assert_eq!(resolved.source, "default");
-        assert_eq!(
-            resolved.codex_home,
-            PathBuf::from(r"C:\Users\u").join(".codex")
-        );
+        #[cfg(windows)]
+        let home = r"C:\Users\u";
+        #[cfg(not(windows))]
+        let home = "/home/u";
+        assert_eq!(resolved.codex_home, PathBuf::from(home).join(".codex"));
         assert_eq!(
             resolved.socket_path,
-            PathBuf::from(r"C:\Users\u")
+            PathBuf::from(home)
                 .join(".codex")
                 .join("app-server-control")
                 .join("app-server-control.sock")
@@ -333,14 +338,15 @@ mod tests {
     #[test]
     fn socket_变量按优先级且相对路径按工作目录() {
         let mut e = env();
-        e.codex_home = Some(r"E:\codex".into());
+        #[cfg(windows)]
+        let (codex_home, cwd, absolute) = (r"E:\codex", r"D:\work", r"F:\a.sock");
+        #[cfg(not(windows))]
+        let (codex_home, cwd, absolute) = ("/codex", "/work", "/tmp/a.sock");
+        e.codex_home = Some(codex_home.into());
         e.cxb_server_socket = Some("cx.sock".into());
-        assert_eq!(
-            resolve(&e).socket_path,
-            PathBuf::from(r"D:\work").join("cx.sock")
-        );
-        e.cxb_server_socket = Some(r"F:\a.sock".into());
-        assert_eq!(resolve(&e).socket_path, PathBuf::from(r"F:\a.sock"));
-        assert_eq!(resolve(&e).codex_home, PathBuf::from(r"E:\codex"));
+        assert_eq!(resolve(&e).socket_path, PathBuf::from(cwd).join("cx.sock"));
+        e.cxb_server_socket = Some(absolute.into());
+        assert_eq!(resolve(&e).socket_path, PathBuf::from(absolute));
+        assert_eq!(resolve(&e).codex_home, PathBuf::from(codex_home));
     }
 }

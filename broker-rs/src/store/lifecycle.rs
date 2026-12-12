@@ -128,6 +128,34 @@ pub(crate) fn instance_from_handle(
     })
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn process_start_time_usec(pid: u32) -> Option<u64> {
+    if pid == 0 || pid > libc::pid_t::MAX as u32 {
+        return None;
+    }
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>();
+    // 所有输出都写入本栈帧中固定大小的 proc_bsdinfo；`proc_pidinfo` 返回实际写入字节数。
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::pid_t,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast::<std::ffi::c_void>(),
+            size as i32,
+        )
+    };
+    if written != size as i32 {
+        return None;
+    }
+    Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn instance_from_pid(pid: u32) -> Option<Instance> {
+    process_start_time_usec(pid).map(|created_at| Instance { pid, created_at })
+}
+
 pub(crate) fn instance_exited(instance: &Instance) -> bool {
     #[cfg(windows)]
     {
@@ -149,7 +177,18 @@ pub(crate) fn instance_exited(instance: &Instance) -> bool {
         unsafe { CloseHandle(handle) };
         observed.is_some_and(|value| value.created_at != instance.created_at || exited)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        if instance.pid == 0 || instance.pid > libc::pid_t::MAX as u32 {
+            return true;
+        }
+        if unsafe { libc::kill(instance.pid as libc::pid_t, 0) } != 0 {
+            return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        }
+        process_start_time_usec(instance.pid)
+            .is_some_and(|created_at| created_at != instance.created_at)
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = instance;
         false
@@ -377,8 +416,9 @@ mod tests {
                 assert_eq!(restored.preview, record.preview);
                 assert!(loaded.index.threads.is_empty());
                 if phase != Phase::LocalPurging {
-                    assert_eq!(restored.attempts[0].finished, private && cfg!(windows));
-                    assert_eq!(restored.attempts[0].decided(), private && cfg!(windows));
+                    let instance_recovery = cfg!(windows) || cfg!(target_os = "macos");
+                    assert_eq!(restored.attempts[0].finished, private && instance_recovery);
+                    assert_eq!(restored.attempts[0].decided(), private && instance_recovery);
                 }
             }
         }
@@ -390,6 +430,28 @@ mod tests {
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
         let current =
             instance_from_handle(std::process::id(), unsafe { GetCurrentProcess() }).unwrap();
+        assert!(!instance_exited(&current));
+        assert!(instance_exited(&Instance {
+            pid: current.pid,
+            created_at: current.created_at + 1
+        }));
+        assert!(instance_exited(&Instance {
+            pid: u32::MAX,
+            created_at: 1
+        }));
+        let mut file = File {
+            records: BTreeMap::from([("P".into(), record(Phase::Forwarded, true))]),
+        };
+        file.records.get_mut("P").unwrap().attempts[0].instance = None;
+        recover_instances(&mut file);
+        assert!(!file.records["P"].attempts[0].finished);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn 私有实例查询区分仍在已退出和编号复用() {
+        let current = instance_from_pid(std::process::id()).unwrap();
+        assert!(current.created_at > 0);
         assert!(!instance_exited(&current));
         assert!(instance_exited(&Instance {
             pid: current.pid,

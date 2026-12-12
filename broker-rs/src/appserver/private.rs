@@ -14,6 +14,7 @@ use tokio::task::JoinHandle;
 use super::rpc::{self, ClientHandle, FailureReporter, MessageWriter};
 use super::{AppConnection, AppError, AppHandle, ServerInfo};
 use crate::ipc::frame::{AppFramer, FramedInbound};
+use crate::job::ChildTree;
 
 const PROCESS_EXIT: &str = "App server process exited unexpectedly";
 const STARTUP_RETRY_DELAY: Duration = Duration::from_millis(750);
@@ -183,7 +184,7 @@ pub async fn connect_private(options: PrivateOptions) -> Result<AppConnection, S
     }
 }
 
-fn spawn_process(options: &PrivateOptions) -> Result<Child, StartupError> {
+fn spawn_process(options: &PrivateOptions) -> Result<(Child, ChildTree), StartupError> {
     let error = |reason: String| StartupError::new(AppError::Closed(reason), String::new());
     let Some(program) = options.command.first().filter(|s| !s.is_empty()) else {
         return Err(error("启动命令不能为空".into()));
@@ -216,9 +217,15 @@ fn spawn_process(options: &PrivateOptions) -> Result<Child, StartupError> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    command
+    let mut tree = ChildTree::inherited();
+    tree.prepare(&mut command);
+    let child = command
         .spawn()
-        .map_err(|e| error(format!("无法启动 app-server：{e}。请确认 Codex CLI 已安装")))
+        .map_err(|e| error(format!("无法启动 app-server：{e}。请确认 Codex CLI 已安装")))?;
+    if let Err(attach) = tree.attach(&child) {
+        return Err(error(format!("登记 app-server 进程树失败：{attach}")));
+    }
+    Ok((child, tree))
 }
 
 struct StdinWriter {
@@ -251,13 +258,15 @@ impl Drop for StartupGuard {
 }
 
 async fn connect_once(options: &PrivateOptions) -> Result<AppConnection, StartupError> {
-    let mut child = spawn_process(options)?;
+    let (mut child, tree) = spawn_process(options)?;
     let pid = child.id();
     #[cfg(windows)]
     let instance = child
         .raw_handle()
         .and_then(|h| crate::store::lifecycle::instance_from_handle(pid?, h as _));
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let instance = pid.and_then(crate::store::lifecycle::instance_from_pid);
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     let instance: Option<crate::store::lifecycle::Instance> = None;
     let stdin = child.stdin.take().expect("已配置 stdin 管道");
     let mut stdout = child.stdout.take().expect("已配置 stdout 管道");
@@ -326,7 +335,19 @@ async fn connect_once(options: &PrivateOptions) -> Result<AppConnection, Startup
     let reporter = client.failure_reporter();
     let exit_events = client.clone();
     tokio::spawn(async move {
-        supervise(child, stop_rx, reporter, exited, exit_events, instance).await;
+        supervise(
+            SupervisedProcess {
+                child,
+                tree,
+                instance,
+                pid,
+            },
+            stop_rx,
+            reporter,
+            exited,
+            exit_events,
+        )
+        .await;
         // 保留入站发送端到退出原因已发布，避免 EOF 抢先覆盖意外退出的重试信号。
         drop(input);
         tokio::join!(finish_pipe(stdout_task), finish_pipe(stderr_task));
@@ -350,17 +371,37 @@ async fn connect_once(options: &PrivateOptions) -> Result<AppConnection, Startup
     }
 }
 
+struct SupervisedProcess {
+    child: Child,
+    tree: ChildTree,
+    instance: Option<crate::store::lifecycle::Instance>,
+    pid: Option<u32>,
+}
+
 async fn supervise(
-    mut child: Child,
+    process: SupervisedProcess,
     mut stop: oneshot::Receiver<()>,
     reporter: FailureReporter,
     exited: watch::Sender<bool>,
     exit_events: super::rpc::ClientHandle,
-    instance: Option<crate::store::lifecycle::Instance>,
 ) {
+    let SupervisedProcess {
+        mut child,
+        mut tree,
+        instance,
+        pid,
+    } = process;
+    let note_reaped = |tree: &mut ChildTree| {
+        if let Some(pid) = pid {
+            tree.reaped(pid);
+        }
+    };
     tokio::select! {
         biased;
         result = child.wait() => {
+            if result.is_ok() {
+                note_reaped(&mut tree);
+            }
             if let Err(error) = result {
                 tracing::warn!(%error, "等待 app-server 退出失败");
             }
@@ -376,6 +417,7 @@ async fn supervise(
     // RPC 写任务先丢弃 stdin，再通知本任务；从这里起执行 5 秒 + 3 秒的关闭时序。
     match tokio::time::timeout(STDIN_EXIT_WAIT, child.wait()).await {
         Ok(Ok(_)) => {
+            note_reaped(&mut tree);
             exited.send_replace(true);
             if let Some(instance) = instance.clone() {
                 exit_events.private_instance_exited(instance);
@@ -385,7 +427,8 @@ async fn supervise(
         Ok(Err(error)) => tracing::warn!(%error, "等待 app-server 优雅退出失败"),
         Err(_) => {}
     }
-    // Windows 只终止 cmd.exe 本身；整棵进程树由 broker 的 Job 模块兜底。
+    // Unix 在这一时点结束整个进程组；Windows 的 inherited 树不做事，行为仍由 broker 的总 Job 兜底。
+    drop(tree);
     if let Err(error) = child.start_kill() {
         tracing::warn!(%error, "强制结束 app-server 失败");
     }
@@ -394,7 +437,10 @@ async fn supervise(
             exited.send_replace(true);
         }
         Ok(Err(error)) => tracing::warn!(%error, "等待 app-server 强制退出失败"),
-        Err(_) => tracing::warn!("强制结束 app-server 后等待超过 3 秒，交由 Job 兜底"),
+        Err(_) if cfg!(windows) => {
+            tracing::warn!("强制结束 app-server 后等待超过 3 秒，交由 Job 兜底")
+        }
+        Err(_) => tracing::warn!("强制结束 app-server 后等待超过 3 秒，交由进程树收尾"),
     }
     if let Some(instance) = instance {
         exit_events.private_instance_exited(instance);

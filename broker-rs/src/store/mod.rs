@@ -4,7 +4,7 @@
 //! - broker 内只有这一个写入任务；core 只通过 [`StoreHandle::submit`] 投递，从不 await 写盘。
 //! - 同一文件的写请求合并，只写最新内容，所以队列长度不超过不同文件的个数；日志追加另有字节上限。
 //! - 外壳 `{epoch, revision, payload}`；临时文件 `<文件名>.<pid>.<revision>.tmp`；
-//!   写临时文件 → FlushFileBuffers → MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)。
+//!   写临时文件并同步后，Windows 用 MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH) 替换，Unix 用 rename 替换并同步父目录。
 //! - 写失败：记错误日志、内存内容保留、该文件标 dirty，由写入任务自己按 1、2、4…秒（最长 30 秒）重试，
 //!   不依赖下一个写请求触发，不因写失败退出；有 dirty 文件时 [`StoreHandle::status`] 为 Degraded。
 //! - epoch：启动时读 broker.json 的 epoch 加一写回；之后写任何状态文件前读出目标文件外壳的 epoch，
@@ -43,7 +43,7 @@ pub const MAX_PENDING_LOG_BYTES: usize = 1024 * 1024;
 #[serde(rename_all = "camelCase")]
 pub struct BrokerInfo {
     pub pid: u32,
-    /// 进程创建时间（GetProcessTimes 的 FILETIME，100ns 单位），与 pid 一起防止 pid 复用误判。
+    /// 进程创建时间（Windows FILETIME；macOS 为 Unix Epoch 起微秒），与 pid 一起防止 pid 复用误判。
     pub proc_start_ft: u64,
     pub epoch: u64,
     pub endpoint: String,
@@ -205,7 +205,7 @@ pub async fn open(config: StoreConfig) -> Result<(StoreHandle, Loaded), StoreErr
     queue::open_with_timeout(config, Duration::from_secs(10)).await
 }
 
-/// 本进程的 Windows FILETIME 创建时间；其他平台返回 0。
+/// 本进程创建时间：Windows 为 FILETIME（100ns 单位），macOS 为 Unix Epoch 起微秒；其他平台返回 0。
 pub fn process_start_ft() -> u64 {
     #[cfg(windows)]
     {
@@ -232,6 +232,13 @@ pub fn process_start_ft() -> u64 {
             return (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
         }
         tracing::warn!(error = %std::io::Error::last_os_error(), "读取进程创建时间失败");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(created_at) = lifecycle::process_start_time_usec(std::process::id()) {
+            return created_at;
+        }
+        tracing::warn!("读取进程创建时间失败");
     }
     0
 }

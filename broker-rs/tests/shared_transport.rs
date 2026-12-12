@@ -416,33 +416,53 @@ fn fake_shared(path: &Path, initialize_error: bool) -> std::thread::JoinHandle<(
         stream
             .set_write_timeout(Some(Duration::from_secs(3)))
             .unwrap();
-        let mut socket = tokio_tungstenite::tungstenite::accept(stream).unwrap();
-        let request: Value =
-            serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
-        assert_eq!(request["method"], "initialize");
-        assert_eq!(request["params"]["capabilities"]["experimentalApi"], true);
-        let reply = if initialize_error {
-            json!({"id":request["id"],"error":{"code":-32603,"message":"假初始化失败"}})
-        } else {
-            json!({"id":request["id"],"result":{"userAgent":"本地假服务端"}})
-        };
-        socket
-            .send(Message::Text(reply.to_string().into()))
-            .unwrap();
-        if !initialize_error {
-            let initialized: Value =
-                serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
-            assert_eq!(initialized["method"], "initialized");
-        }
-        assert!(matches!(socket.read(), Ok(Message::Close(_))));
-        assert!(matches!(
-            socket.flush(),
-            Ok(()) | Err(tokio_tungstenite::tungstenite::Error::ConnectionClosed)
-        ));
+        serve_fake_shared(stream, initialize_error);
     })
 }
 
-#[cfg(windows)]
+#[cfg(unix)]
+fn fake_shared(path: &Path, initialize_error: bool) -> std::thread::JoinHandle<()> {
+    let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        serve_fake_shared(stream, initialize_error);
+    })
+}
+
+fn serve_fake_shared<S>(stream: S, initialize_error: bool)
+where
+    S: std::io::Read + std::io::Write,
+{
+    let mut socket = tokio_tungstenite::tungstenite::accept(stream).unwrap();
+    let request: Value = serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(request["method"], "initialize");
+    assert_eq!(request["params"]["capabilities"]["experimentalApi"], true);
+    let reply = if initialize_error {
+        json!({"id":request["id"],"error":{"code":-32603,"message":"假初始化失败"}})
+    } else {
+        json!({"id":request["id"],"result":{"userAgent":"本地假服务端"}})
+    };
+    socket
+        .send(Message::Text(reply.to_string().into()))
+        .unwrap();
+    if !initialize_error {
+        let initialized: Value =
+            serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(initialized["method"], "initialized");
+    }
+    assert!(matches!(socket.read(), Ok(Message::Close(_))));
+    assert!(matches!(
+        socket.flush(),
+        Ok(()) | Err(tokio_tungstenite::tungstenite::Error::ConnectionClosed)
+    ));
+}
+
 #[tokio::test]
 async fn 直连共享成功保留路径与接入方式_初始化失败有阶段说明() {
     for fail in [false, true] {
@@ -470,9 +490,8 @@ async fn 直连共享成功保留路径与接入方式_初始化失败有阶段�
     }
 }
 
-#[cfg(windows)]
 #[tokio::test]
-async fn 不存在的_socket_快速失败并带_windows_错误码() {
+async fn 不存在的_socket_快速失败并带系统错误() {
     let temp = Temp::new();
     let error = tokio::time::timeout(
         Duration::from_secs(1),
@@ -481,19 +500,23 @@ async fn 不存在的_socket_快速失败并带_windows_错误码() {
     .await
     .unwrap()
     .unwrap_err();
-    assert!(
-        error.contains("连接") && error.contains("Windows 错误码") && !error.contains("不可用")
-    );
+    assert!(error.contains("连接") && error.contains("失败"));
+    #[cfg(windows)]
+    assert!(error.contains("Windows 错误码") && !error.contains("不可用"));
+    #[cfg(unix)]
+    assert!(error.contains("No such file") || error.contains("没有那个文件"));
 }
 
-#[cfg(windows)]
 #[tokio::test]
 async fn socket_握手前断开和_initialize_前取消均回收连接() {
     use std::io::Read;
     for cancel in [false, true] {
         let temp = Temp::new();
         let path = temp.socket();
+        #[cfg(windows)]
         let listener = uds_windows::UnixListener::bind(&path).unwrap();
+        #[cfg(unix)]
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let (seen, received) = oneshot::channel();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
@@ -526,7 +549,6 @@ async fn socket_握手前断开和_initialize_前取消均回收连接() {
     }
 }
 
-#[cfg(windows)]
 #[tokio::test]
 async fn 同_home_串行_不同_home_独立_短等待超时() {
     let temp = Temp::new();
@@ -549,7 +571,6 @@ async fn 同_home_串行_不同_home_独立_短等待超时() {
     );
 }
 
-#[cfg(windows)]
 #[tokio::test]
 async fn 取消等待的_acquire_不抢占后续获取者() {
     let temp = Temp::new();
@@ -560,6 +581,40 @@ async fn 取消等待的_acquire_不抢占后续获取者() {
     tokio::time::sleep(Duration::from_millis(30)).await;
     second.abort();
     assert!(second.await.unwrap_err().is_cancelled());
+    drop(first);
+    let third = init_lock::acquire(&temp.0, Duration::from_millis(200)).await;
+    assert_eq!(third.acquired, init_lock::Acquired::Owned);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_文件锁跨线程互斥且等满十秒超时() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp = Temp::new();
+    let first = init_lock::acquire(&temp.0, Duration::from_secs(1)).await;
+    assert_eq!(first.acquired, init_lock::Acquired::Owned);
+    let uid = unsafe { libc::getuid() };
+    let lock_dir = std::path::PathBuf::from(format!("/tmp/cxb-{uid}"));
+    let metadata = std::fs::metadata(&lock_dir).unwrap();
+    assert_eq!(metadata.uid(), uid);
+    assert_eq!(metadata.mode() & 0o777, 0o700);
+
+    let home = temp.0.clone();
+    let waiting = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let started = std::time::Instant::now();
+                let guard = init_lock::acquire(&home, init_lock::INIT_LOCK_WAIT).await;
+                (guard, started.elapsed())
+            })
+    });
+    let (second, elapsed) = waiting.join().unwrap();
+    assert_eq!(second.acquired, init_lock::Acquired::TimedOut);
+    assert!(elapsed >= init_lock::INIT_LOCK_WAIT);
     drop(first);
     let third = init_lock::acquire(&temp.0, Duration::from_millis(200)).await;
     assert_eq!(third.acquired, init_lock::Acquired::Owned);
