@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 mod background_cleanup;
 mod derived;
 mod gate;
+mod late_turn;
 mod lifecycle;
 mod lineage;
 mod root_turn;
@@ -391,6 +392,7 @@ impl Sim {
         match inner {
             Operation::Stop(..)
             | Operation::DerivedStop { .. }
+            | Operation::StopGuard { .. }
             | Operation::StatusRead { .. }
             | Operation::Discovery { .. }
             | Operation::RelationLookup { .. } => Some(()),

@@ -30,6 +30,7 @@ fn new_diagnostics() -> StopDiagnostics {
             at: 4,
             message: "请求超时".into(),
         }],
+        late_turns: Vec::new(),
     }
 }
 

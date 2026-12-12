@@ -299,6 +299,7 @@ impl Machine {
         let run_id = open.run_id.clone();
         // 父代理可能给退订过的旧子线程派活：开工前先把它们挂回（relations/release.rs）。
         self.begin_child_run_barrier(&open.thread_id, actions);
+        self.stop_guard_run_opened(&open.thread_id, actions);
         if open.kind == ReqKind::ReviewStart {
             self.convergences.review_runs.insert(run_id.clone());
         }
@@ -1388,6 +1389,7 @@ impl Machine {
         if self.runs.phase != Phase::Open {
             return;
         }
+        self.stop_guard_forget_thread(thread, actions);
         self.runs
             .index
             .threads

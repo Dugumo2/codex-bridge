@@ -112,6 +112,12 @@ pub enum StatusCaller {
         thread: String,
         round: u64,
     },
+    StopGuardVerify {
+        guard: u64,
+        thread: String,
+        turn: String,
+        round: u64,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusDone {
@@ -293,6 +299,7 @@ impl Machine {
             StatusCaller::DerivedStopVerify { .. } => {
                 self.derived_stop_verify_done(done, active_roots, actions)
             }
+            StatusCaller::StopGuardVerify { .. } => self.stop_guard_verify_done(done, actions),
         }
     }
 

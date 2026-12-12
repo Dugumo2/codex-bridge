@@ -4,6 +4,7 @@
 pub mod background;
 pub mod derived;
 pub(crate) mod diagnostics;
+pub mod late_turn;
 pub mod tree;
 mod unloaded;
 

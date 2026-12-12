@@ -312,6 +312,12 @@ pub enum Operation {
         thread: String,
         round: u64,
     },
+    StopGuard {
+        guard: u64,
+        thread: String,
+        turn: String,
+        round: u64,
+    },
     AttachThread {
         op_id: u64,
         generation: u64,
@@ -482,6 +488,15 @@ pub enum TimerKind {
         round: u64,
         generation: u64,
     },
+    StopGuardVerify {
+        guard: u64,
+        thread: String,
+        turn: String,
+        round: u64,
+    },
+    StopGuardExpire {
+        guard: u64,
+    },
     TombstoneExpire {
         conn_epoch: u64,
         generation: u64,
@@ -549,6 +564,12 @@ pub enum TimerKey {
         waiter: Option<u64>,
     },
     TreeStopVerify(u64),
+    StopGuardVerify {
+        guard: u64,
+        thread: String,
+        turn: String,
+    },
+    StopGuardExpire(u64),
     TombstoneExpire(u64),
     RolloutPoll,
     /// inbox 事项的过期与已关闭项的清理共用一个键。
@@ -607,6 +628,17 @@ impl TimerKind {
                 waiter: *waiter,
             }),
             TimerKind::TreeStopVerify { tree_op, .. } => Some(TimerKey::TreeStopVerify(*tree_op)),
+            TimerKind::StopGuardVerify {
+                guard,
+                thread,
+                turn,
+                ..
+            } => Some(TimerKey::StopGuardVerify {
+                guard: *guard,
+                thread: thread.clone(),
+                turn: turn.clone(),
+            }),
+            TimerKind::StopGuardExpire { guard } => Some(TimerKey::StopGuardExpire(*guard)),
             TimerKind::TombstoneExpire { conn_epoch, .. } => {
                 Some(TimerKey::TombstoneExpire(*conn_epoch))
             }
@@ -1869,6 +1901,12 @@ impl Machine {
                         .get(&(*tree_op, thread.clone()))
                         .is_some_and(|d| d.request_round == *round)
             }
+            Operation::StopGuard {
+                guard,
+                thread,
+                turn,
+                round,
+            } => !self.stop_guard_valid_pending(*guard, thread, turn, *round),
             Operation::StatusRead {
                 read_id,
                 generation,
@@ -1941,6 +1979,7 @@ impl Machine {
                 self.rollout_path_reply(thread, *generation, &result)
             }
             Operation::DerivedStop { .. } => self.tree_reply(&context, result, actions),
+            Operation::StopGuard { .. } => self.stop_guard_reply(&context, result, actions),
             Operation::BudgetVerify { .. }
             | Operation::StartReconciliation { .. }
             | Operation::ChildResultRead { .. } => {
@@ -2634,6 +2673,7 @@ impl Machine {
                     actions.push(Action::Debug("丢弃已提交过的迟到完成通知".into()));
                     return;
                 }
+                self.stop_guard_completed(thread_id, turn_id, actions);
             }
         }
         // 预检期间外部 turn 开始，必须在旧轮过滤之前结束预检（threadBusy），
@@ -2643,6 +2683,9 @@ impl Machine {
             && self.claims.get(thread_id).is_some_and(Claim::precheck)
         {
             self.continue_cancel(thread_id, resume::CancelCause::ExternalTurn, actions);
+        }
+        if !event.committed && event.method == "turn/started" {
+            self.stop_guard_started(thread_id, &event.params, actions);
         }
         if let Some(id) = notification_turn_id(&event.params) {
             if self.handle_late_notification(thread_id, &event.method, id, actions) {
@@ -3625,7 +3668,7 @@ impl Machine {
         self.schedule_unsubscribe(token, actions);
     }
     pub(crate) fn schedule_unsubscribe(&self, token: ClaimToken, actions: &mut Vec<Action>) {
-        if !self.closing {
+        if !self.closing && !self.stop_guard_holds(&token.thread_id) {
             actions.push(Action::Schedule {
                 token,
                 kind: TimerKind::Unsubscribe,
@@ -3704,6 +3747,13 @@ impl Machine {
             TimerKind::TreeStopWait { .. } | TimerKind::TreeStopVerify { .. } => {
                 self.tree_timer(kind, actions)
             }
+            TimerKind::StopGuardVerify {
+                guard,
+                thread,
+                turn,
+                round,
+            } => self.stop_guard_verify_timer(guard, thread, turn, round, actions),
+            TimerKind::StopGuardExpire { guard } => self.stop_guard_release(guard, actions),
             TimerKind::Lifecycle => self.lifecycle_tick(),
             // 到期判断与重排都在事件后的 lifecycle_drive 里按 drain_timer_at 做。
             TimerKind::LifecycleDrain => {}
@@ -3742,6 +3792,7 @@ impl Machine {
                 if self.closing
                     || self.claims.contains_key(&token.thread_id)
                     || self.tree_busy(Some(&token.thread_id))
+                    || self.stop_guard_holds(&token.thread_id)
                     || self.relation_needs_subscription(&token.thread_id)
                 {
                     return;

@@ -123,6 +123,26 @@ pub struct StopRpcIssue {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LateTurnOutcome {
+    Stopping,
+    Stopped,
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LateTurnStop {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub root_turn_id: String,
+    pub started_at: u64,
+    pub outcome: LateTurnOutcome,
+    pub reason: Option<String>,
+    pub settled_at: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StopDiagnostics {
@@ -138,6 +158,8 @@ pub struct StopDiagnostics {
     pub unconfirmed_at: Option<u64>,
     pub confirmed_at: Option<u64>,
     pub rpc_issues: Vec<StopRpcIssue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub late_turns: Vec<LateTurnStop>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

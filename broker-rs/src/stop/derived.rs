@@ -558,26 +558,29 @@ impl Machine {
             .ok_or_else(|| "未绑定".into())
     }
 
-    /// 血缘只决定核实范围。根轮与成员管理证据必须来自同一运行，且不得越过独立认领。
-    fn derived_root_allowed(&self, key: &(u64, String), root: &str) -> bool {
-        let work = &self.trees.aux.work[&key.0];
-        let thread = &key.1;
-        if self.trees.operations[&key.0].cancelled
-            || self.claims.contains_key(thread)
+    /// 根轮授权与停后看守共用的越权排除：独立认领、外部绑定与成员冲突一律不可越过。
+    pub(crate) fn root_turn_blocked(&self, thread: &str, runs: &BTreeSet<String>) -> bool {
+        self.claims.contains_key(thread)
             || self.relations.bindings.values().any(|b| {
                 b.thread_id == *thread
                     && match b.status {
                         BindingStatus::Conflict(_) => true,
-                        BindingStatus::Bound => !work.runs.contains(&b.run_id),
+                        BindingStatus::Bound => !runs.contains(&b.run_id),
                         BindingStatus::Unbound => false,
                     }
             })
-            || work.runs.iter().any(|run| {
+            || runs.iter().any(|run| {
                 self.manage_context(run)
                     .and_then(|c| c.members.get(thread))
                     .is_some_and(|m| m.conflict.is_some())
             })
-        {
+    }
+
+    /// 血缘只决定核实范围。根轮与成员管理证据必须来自同一运行，且不得越过独立认领。
+    fn derived_root_allowed(&self, key: &(u64, String), root: &str) -> bool {
+        let work = &self.trees.aux.work[&key.0];
+        let thread = &key.1;
+        if self.trees.operations[&key.0].cancelled || self.root_turn_blocked(thread, &work.runs) {
             return false;
         }
         work.root_turns.iter().any(|(run, roots)| {

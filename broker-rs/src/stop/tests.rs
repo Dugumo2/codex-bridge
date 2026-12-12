@@ -153,6 +153,7 @@ pub(super) fn stop_diagnostics_fixture() -> StopDiagnostics {
             at: 5,
             message: "测试超时".into(),
         }],
+        late_turns: Vec::new(),
     }
 }
 

@@ -9,6 +9,7 @@
 //! - 树协调器是唯一的结束提交者：先写 childrenStop 与聚合 stopOutcome/stopCheck，再写 ended；
 //!   提交后的核实只更新报告并发 childChanged，不再发 RunEnded。
 use super::derived::{DerivedOp, DerivedStage, DerivedStopDone, DerivedTarget};
+use super::late_turn::StopGuard;
 use super::MAX_STOP_WAITERS;
 use crate::claim::{
     Action, ClaimToken, ClientRequest, ConnId, Machine, Owner, RequestContext, State, StopReason,
@@ -255,6 +256,8 @@ pub struct TreesAux {
     dirty: BTreeSet<u64>,
     /// rm/purge 的发现检查：发现编号 → 请求。
     pub lifecycle: BTreeMap<u64, LifecycleCheck>,
+    /// 确认后的停后看守，按原树操作编号登记；只在内存中保留。
+    pub guards: BTreeMap<u64, StopGuard>,
     /// 已通过发现检查、重新分派的请求（连接与请求编号），门禁只放行一次。
     pub(crate) lifecycle_cleared: Option<(ConnId, String)>,
 }
@@ -359,7 +362,7 @@ impl Machine {
     }
 
     /// 线程正处于某次树停止的范围（根或成员）。
-    fn tree_covers(&self, thread: &str) -> bool {
+    pub(super) fn tree_covers(&self, thread: &str) -> bool {
         self.trees.operations.values().any(|op| {
             !op.cancelled
                 && (self
@@ -377,7 +380,7 @@ impl Machine {
     }
 
     /// 停止核实范围：完整血缘加本次活动成员。范围本身不授予中断或清理权限。
-    fn tree_scope_members(&self, tree_op: u64) -> BTreeMap<String, String> {
+    pub(super) fn tree_scope_members(&self, tree_op: u64) -> BTreeMap<String, String> {
         let mut members = BTreeMap::new();
         let Some(work) = self.trees.aux.work.get(&tree_op) else {
             return members;
@@ -1925,6 +1928,7 @@ impl Machine {
             self.tree_commit(tree_op, actions);
         }
         self.tree_answer(tree_op, None, "confirmed", actions);
+        self.stop_guard_arm(tree_op, actions);
         self.tree_finish(tree_op, actions);
     }
 
@@ -2073,7 +2077,7 @@ impl Machine {
         }
         if let Some(work) = work {
             let thread = work.root_thread;
-            if !self.claims.contains_key(&thread) {
+            if !self.claims.contains_key(&thread) && !self.stop_guard_holds(&thread) {
                 if let Some(claim_id) = self.records.get(&thread).map(|r| r.last_claim_id) {
                     self.schedule_unsubscribe(
                         ClaimToken {
@@ -2337,6 +2341,7 @@ impl Machine {
         self.trees.operations.clear();
         self.trees.aux.work.clear();
         self.trees.aux.derived.clear();
+        self.trees.aux.guards.clear();
         self.trees.aux.dirty.clear();
         self.runs.tree_retained.clear();
         for (_, check) in std::mem::take(&mut self.trees.aux.lifecycle) {

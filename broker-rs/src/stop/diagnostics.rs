@@ -9,8 +9,8 @@
 use crate::claim::Machine;
 use crate::runs::upstream_error::sanitize;
 use crate::runs::{
-    DiagnosticField, InterruptReason, RunState, StopDiagSend, StopDiagnostics, StopRpcIssue,
-    StopRpcOutcome,
+    DiagnosticField, InterruptReason, LateTurnStop, RunState, StopDiagSend, StopDiagnostics,
+    StopRpcIssue, StopRpcOutcome,
 };
 
 /// `rpcIssues` 最多保留的条数（只留最近的）。
@@ -178,6 +178,7 @@ impl Machine {
             unconfirmed_at: None,
             confirmed_at: None,
             rpc_issues: Vec::new(),
+            late_turns: Vec::new(),
         });
         self.mark_run_diagnostic(run, DiagnosticField::StopDiagnostics, None);
     }
@@ -278,6 +279,28 @@ impl Machine {
 
     pub(crate) fn stop_diag_confirmed(&mut self, run: &str) {
         self.stop_diag_update(run, |d, now| set_once(&mut d.confirmed_at, now));
+    }
+
+    /// 补停只补写既有停止诊断；历史运行没有诊断时只保留事件日志。
+    pub(crate) fn stop_diag_late_turn(&mut self, run: &str, entry: LateTurnStop) {
+        self.stop_diag_update(run, |d, _| {
+            if let Some(existing) = d
+                .late_turns
+                .iter_mut()
+                .find(|item| item.thread_id == entry.thread_id && item.turn_id == entry.turn_id)
+            {
+                if *existing == entry {
+                    return false;
+                }
+                *existing = entry;
+                return true;
+            }
+            if d.late_turns.len() >= MAX_STOP_RPC_ISSUES {
+                d.late_turns.remove(0);
+            }
+            d.late_turns.push(entry);
+            true
+        });
     }
 }
 
