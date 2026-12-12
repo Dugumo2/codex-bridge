@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { resolve, sep } from "node:path";
-import { reapTestProcess, waitForProcessGone } from "../../test-support/process-identity";
+import { killProcessGroup, reapTestProcess, waitForProcessGone } from "../../test-support/process-identity";
 
 export async function bounded<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -65,7 +65,7 @@ export class Processes {
     cwd: string; env: NodeJS.ProcessEnv; limitMs?: number; onStderr?: (chunk: string) => void;
   }): Promise<Ran> {
     const child = spawn(file, args, {
-      cwd: opts.cwd, env: opts.env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+      cwd: opts.cwd, env: opts.env, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"],
     });
     this.add(child.pid);
     if (child.pid !== undefined) this.children.set(child.pid, child);
@@ -99,7 +99,10 @@ export class Processes {
     } catch (error) {
       const errors: unknown[] = [error];
       try {
-        if (child.pid !== undefined && alive(child.pid)) child.kill("SIGKILL");
+        if (child.pid !== undefined && alive(child.pid)) {
+          if (process.platform === "win32") child.kill("SIGKILL");
+          else killProcessGroup(child.pid);
+        }
         await bounded(exited, 5000, "强制结束后未收到退出事件");
         if (child.pid !== undefined) {
           await waitForProcessGone(child.pid, 5000, "强制结束后 PID 仍存活");

@@ -2,6 +2,7 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
+import { killSpawnedProcess } from "./process-identity";
 
 const base = mkdtempSync(join(tmpdir(), "subagent-join-mutation-"));
 const support = join(base, "src", "test-support"), tests = join(base, "src", "cxb");
@@ -24,8 +25,8 @@ const mutations = [
   { name: "中间子代理抢先完成", file: "subagent-join-scripted-model.ts", from: "await parentFinal.wait();\n      return sse(answer(\"子线程", to: "return sse(answer(\"子线程", test: "中间子代理也须等父final" },
 ];
 async function run(pattern?: string) {
-  const proc = Bun.spawn([process.execPath, "test", tests, ...(pattern ? ["-t", pattern] : [])], { stdout: "pipe", stderr: "pipe", cwd: base, windowsHide: true });
-  const timer = setTimeout(() => proc.kill(), 15000);
+  const proc = Bun.spawn([process.execPath, "test", tests, ...(pattern ? ["-t", pattern] : [])], { stdout: "pipe", stderr: "pipe", cwd: base, windowsHide: true, detached: process.platform !== "win32" });
+  const timer = setTimeout(() => killSpawnedProcess(proc), 15000);
   try {
     const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     return { code, log: stdout + stderr };

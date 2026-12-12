@@ -11,6 +11,7 @@ import { OK_TEXT } from "./upstream-model-server";
 import { startStallModel, type StallModelScenario } from "./upstream-model-server-stall";
 import { CLEANUP_MS, codexCommand, createUpstreamIsolation, removeIsolation, startManaged, stopManaged,
   verifyEffectiveConfig, within, type ManagedProcess } from "./upstream-isolation";
+import { writeCodexShim } from "./platform-fixtures";
 
 const REPORT = resolve(import.meta.dir, "../../.upstream-error-verify");
 interface CliResult { args: string[]; code: number | null; stdout: string; stderr: string }
@@ -56,7 +57,7 @@ export async function runStallE2e(scenario: StallModelScenario, mode: "smoke" | 
     isolation = createUpstreamIsolation(model.baseUrl);
     const shim = join(isolation.root, "bin"); mkdirSync(shim);
     const native = codexCommand([])[0];
-    writeFileSync(join(shim, "codex.cmd"), `@echo off\r\n"${native}" %*\r\nexit /b %errorlevel%\r\n`);
+    writeCodexShim(shim, [native]);
     let oldPath = "";
     for (const key of Object.keys(isolation.env)) if (key.toUpperCase() === "PATH") { oldPath = isolation.env[key] ?? ""; delete isolation.env[key]; }
     Object.assign(isolation.env, { PATH: `${shim}${delimiter}${oldPath}`, CXB_BROKER_BIN: bin });

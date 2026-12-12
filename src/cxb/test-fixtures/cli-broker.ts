@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, watch, type FSWatcher
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BROKER_BIN, envWithPathPrefix, writeMockCodexScript } from "../../test-support/broker-harness";
+import { homeEnv } from "../../test-support/platform-fixtures";
 import { brokerVersionOf, connectBroker } from "../broker-conn";
 import type { BrokerConnection } from "../contracts";
 import { resolveWorkspace } from "../workspace";
@@ -29,7 +30,7 @@ export class CliBroker {
         && !/SOCKET|ENDPOINT/.test(name) && !name.startsWith("MOCK_");
     }));
     Object.assign(this.env, { CXB_HOME: join(this.dir, "data"), CODEX_HOME: join(this.dir, "codex"),
-      USERPROFILE: join(this.dir, "profile"), HOME: join(this.dir, "profile"), CXB_SERVER: "private",
+      ...homeEnv(join(this.dir, "profile")), CXB_SERVER: "private",
       CXB_BROKER_BIN: BROKER_BIN, MOCK_CODEX_REGISTRY: registry });
     this.connection = await connectBroker({ workspace: this.workspace, brokerBin: BROKER_BIN,
       expectedBrokerVersion: await brokerVersionOf(BROKER_BIN), timeoutMs: 15_000, env: this.env,

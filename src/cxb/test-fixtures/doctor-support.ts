@@ -8,6 +8,7 @@ import { execute, HANDLERS, type CommandHandler } from "../main";
 import { createOutput, type Cleanup } from "../output";
 import { bounded } from "../wait-run";
 import { privateEnv } from "./main-test-support";
+import { homeEnv } from "../../test-support/platform-fixtures";
 
 export class DoctorHarness {
   dir = mkdtempSync(join(tmpdir(), "cxb-doctor-"));
@@ -22,7 +23,7 @@ export class DoctorHarness {
     for (const [key, value] of Object.entries(env)) {
       if (!["USERPROFILE", "HOME", "CODEX_HOME", "CXB_HOME"].includes(key.toUpperCase())) process.env[key] = value;
     }
-    for (const key of ["USERPROFILE", "HOME", "CODEX_HOME", "CXB_HOME"]) process.env[key] = this.home;
+    Object.assign(process.env, homeEnv(this.home), { CODEX_HOME: this.home, CXB_HOME: this.home });
   }
   async invoke(args: string[], handlers: Partial<typeof HANDLERS> = HANDLERS, deps?: Parameters<typeof execute>[4]) {
     let stdout = ""; let stderr = "";

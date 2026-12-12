@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { BROKER_BIN, envWithPathPrefix, testSocketPath, endpointFor, writeMockCodexScript } from "../../test-support/broker-harness";
-import { reapTestProcess } from "../../test-support/process-identity";
+import { killProcessGroup, reapTestProcess } from "../../test-support/process-identity";
+import { homeEnv } from "../../test-support/platform-fixtures";
 import { createRpcEndpoint, NO_RESPONSE } from "../../rpc";
 import { CxbError, type BrokerConnection, type BrokerRpc, type ExitCode, type ServerRequestDeps, type WorkspaceInfo } from "../contracts";
 import { parseArgv } from "../args";
@@ -53,7 +54,7 @@ export class RunHarness {
     this.env = Object.fromEntries(Object.entries(envWithPathPrefix(this.dir)).filter(([key]) =>
       !/^(?:CXB_HOME|CODEX_HOME|USERPROFILE|HOME|CXB_SERVER.*|.*SOCKET.*|.*ENDPOINT.*|MOCK_PROXY_.*)$/i.test(key)));
     Object.assign(this.env, { CXB_HOME: dataRoot, CODEX_HOME: codexHome, CXB_SERVER: "private",
-      USERPROFILE: profile, HOME: profile, TEMP: tmpdir(), TMP: tmpdir(), RUN_FIXTURE_PID: join(this.dir, "mock.pid") });
+      ...homeEnv(profile), TEMP: tmpdir(), TMP: tmpdir(), RUN_FIXTURE_PID: join(this.dir, "mock.pid") });
     // 创建模拟进程时即登记 PID；清理阶段不依赖 broker.json 或临时 PID 文件补找资源。
     this.watcher = watch(this.dir, () => {
       const file = join(this.dir, "mock.pid");
@@ -61,7 +62,7 @@ export class RunHarness {
     });
   }
   spawn(args: string[], env = this.env) {
-    const child = spawn(args[0], args.slice(1), { env, cwd: this.workspace.root, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(args[0], args.slice(1), { env, cwd: this.workspace.root, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
     if (child.pid) this.pids.add(child.pid);
     const closed = new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
     void closed.catch(() => {});
@@ -133,10 +134,18 @@ export class RunHarness {
     await clean(() => this.watcher.close());
     await Promise.all(this.connections.map((conn) => clean(() => conn.close())));
     for (const socket of this.sockets) await clean(() => socket.destroy());
-    // 测试拥有 serve 句柄，直接收束它，Windows Job 会回收模拟 codex。
-    if (this.broker) await clean(() => { if (this.broker!.exitCode === null) this.broker!.kill("SIGKILL"); });
+    // 测试拥有 serve 句柄，直接收束它；Windows Job／Unix 进程组会连同模拟 codex 一起回收。
+    if (this.broker) await clean(() => {
+      if (this.broker!.exitCode === null) {
+        if (process.platform === "win32") this.broker!.kill("SIGKILL");
+        else if (this.broker!.pid) killProcessGroup(this.broker!.pid);
+      }
+    });
     await Promise.all(this.children.map(({ child, closed }) => clean(async () => {
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      if (child.exitCode === null && child.signalCode === null) {
+        if (process.platform === "win32") child.kill("SIGKILL");
+        else if (child.pid) killProcessGroup(child.pid);
+      }
       await bounded(closed, 8000);
     })));
     await Promise.all([...this.pids].map((pid) => clean(async () => {

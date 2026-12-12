@@ -12,6 +12,7 @@ import { resolveWorkspace } from "../cxb/workspace";
 import { startUpstreamModel, OK_TEXT, type UpstreamScenario } from "./upstream-model-server";
 import { TRACE_ROOT, CLEANUP_MS, codexCommand, createUpstreamIsolation, startManaged, stopManaged, removeIsolation,
   verifyEffectiveConfig, within, type ManagedProcess } from "./upstream-isolation";
+import { writeCodexShim } from "./platform-fixtures";
 
 type Scenario = "ok" | "401-then-ok" | "429";
 interface CliResult { args: string[]; code: number | null; stdout: string; stderr: string }
@@ -63,7 +64,7 @@ export async function runUpstreamE2e(scenario: Scenario, mode: "smoke" | "contra
   const native = codexCommand([])[0];
   const shimDir = join(isolation.root, "bin"); mkdirSync(shimDir);
   // broker 的固定 codex app-server 命令经此透明包装调用指定版本；不扣留 interrupt。
-  writeFileSync(join(shimDir, "codex.cmd"), `@echo off\r\n"${native}" %*\r\nexit /b %errorlevel%\r\n`);
+  writeCodexShim(shimDir, [native]);
   const pathKey = Object.keys(isolation.env).find((key) => key.toUpperCase() === "PATH");
   const oldPath = pathKey ? isolation.env[pathKey] : ""; if (pathKey) delete isolation.env[pathKey];
   Object.assign(isolation.env, { PATH: `${shimDir}${delimiter}${oldPath ?? ""}`, CXB_BROKER_BIN: bin });

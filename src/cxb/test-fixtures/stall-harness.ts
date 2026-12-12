@@ -5,6 +5,7 @@ import net from "node:net";
 import { delimiter, join, resolve } from "node:path";
 import { createRpcEndpoint, NO_RESPONSE, type RpcEndpoint } from "../../rpc";
 import { createUpstreamIsolation, startManaged, stopManaged, removeIsolation, within, CLEANUP_MS, type ManagedProcess } from "../../test-support/upstream-isolation";
+import { writeCodexShim } from "../../test-support/platform-fixtures";
 import { resolveWorkspace } from "../workspace";
 import { createStallMock } from "./stall-upstream";
 
@@ -47,7 +48,7 @@ export class StallHarness {
     Object.assign(isolation.env, { CXB_BROKER_BIN: bin });
     const shim = join(isolation.root, "bin"); mkdirSync(shim);
     const fixture = resolve(import.meta.dir, "stall-upstream.ts");
-    writeFileSync(join(shim, "codex.cmd"), `@echo off\r\n"${process.execPath}" "${fixture}" %*\r\nexit /b %errorlevel%\r\n`);
+    writeCodexShim(shim, [process.execPath, fixture]);
     let oldPath = "";
     for (const key of Object.keys(isolation.env)) if (key.toUpperCase() === "PATH") { oldPath = isolation.env[key] ?? ""; delete isolation.env[key]; }
     isolation.env.PATH = `${shim}${delimiter}${oldPath}`;

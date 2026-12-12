@@ -1,4 +1,4 @@
-// 端到端测试用的模拟 codex app-server（经 broker-harness 的 writeMockCodexScript 落成 codex.cmd 调用的脚本）。
+// 端到端测试用的模拟 codex app-server（经 broker-harness 的 writeMockCodexScript 落成 codex 入口调用的脚本）。
 // 场景由环境变量选择（broker 经 launch 继承 CLI 的环境）：
 //   MOCK_E2E_SCENARIO：ask（开轮后提问，答后完成）、approval-ask-approval（审批 → 提问 → 审批 → 完成）、
 //                      early-ask（turn/start 回包前就提问）、ask-cancel（提问后等触发文件，发 serverRequest/resolved 撤销再完成）、

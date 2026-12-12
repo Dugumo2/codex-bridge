@@ -6,12 +6,14 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import { FAKE_KEY } from "./upstream-model-server";
-import { waitForProcessGone } from "./process-identity";
+import { killProcessGroup, processGroupAlive, waitForProcessGone } from "./process-identity";
+import { homeEnv } from "./platform-fixtures";
 
 export const TEMP_ROOT = resolve(tmpdir());
 export const TRACE_ROOT = join(tmpdir(), "cxb-upstream-traces", `process-${process.pid}`);
 /** 真实上游测试用的 Codex 入口：可用 CXB_CODEX_CMD 指定，否则从 PATH 找。 */
-export const CODEX_CMD = process.env.CXB_CODEX_CMD ?? Bun.which("codex.cmd") ?? "codex.cmd";
+const CODEX_ENTRY = process.platform === "win32" ? "codex.cmd" : "codex";
+export const CODEX_CMD = process.env.CXB_CODEX_CMD ?? Bun.which(CODEX_ENTRY) ?? CODEX_ENTRY;
 export const CLEANUP_MS = 12_000;
 
 export function isolatedEnvironment(root: string, inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -19,7 +21,7 @@ export function isolatedEnvironment(root: string, inherited: NodeJS.ProcessEnv =
   const allowed = new Set(["PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"]);
   for (const [name, value] of Object.entries(inherited)) if (allowed.has(name.toUpperCase())) env[name] = value;
   Object.assign(env, { CODEX_HOME: join(root, "codex-home"), CXB_HOME: join(root, "cxb-home"),
-    USERPROFILE: join(root, "profile"), HOME: join(root, "profile"), APPDATA: join(root, "profile", "AppData", "Roaming"),
+    ...homeEnv(join(root, "profile")), APPDATA: join(root, "profile", "AppData", "Roaming"),
     LOCALAPPDATA: join(root, "profile", "AppData", "Local"), TEMP: TEMP_ROOT, TMP: TEMP_ROOT,
     CXB_UPSTREAM_FAKE_KEY: FAKE_KEY, CXB_SERVER: "private", NO_PROXY: "*" });
   return env;
@@ -66,7 +68,8 @@ export interface ManagedProcess {
   closeStreams(): Promise<void>;
 }
 export function startManaged(command: string[], isolation: { cwd: string; env: NodeJS.ProcessEnv }): ManagedProcess {
-  const child = Bun.spawn(command, { cwd: isolation.cwd, env: isolation.env, windowsHide: true, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  const child = Bun.spawn(command, { cwd: isolation.cwd, env: isolation.env, windowsHide: true,
+    detached: process.platform !== "win32", stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   let stdout = "", stderr = "";
   const handlers: Array<(chunk: string) => void> = [];
   const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
@@ -94,8 +97,17 @@ export function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return false; throw error; }
 }
 export async function stopManaged(proc: ManagedProcess): Promise<void> {
-  if (proc.child.exitCode !== null || proc.child.signalCode !== null) { await within(proc.closed, 1000, "已退出进程收尾"); return; }
   const pid = proc.child.pid;
+  if (proc.child.exitCode !== null || proc.child.signalCode !== null) {
+    try { await within(proc.closed, 1000, "已退出进程收尾"); }
+    catch (error) {
+      // Unix 上父进程退出后后代仍可能占着输出管道；进程组不随父进程退出而消失。
+      if (process.platform === "win32" || !pid || !processGroupAlive(pid)) throw error;
+      killProcessGroup(pid);
+      await within(proc.closed, 3000, "已退出进程的后代回收");
+    }
+    return;
+  }
   if (!pid) { await within(proc.closed, 1000, "未启动进程收尾"); return; }
   if (process.platform === "win32" && alive(pid)) {
     // 先收回树再关闭父进程，避免父先退出后丢失仍持有 stdio／cwd 的 shell 快照子进程。
@@ -117,7 +129,8 @@ export async function stopManaged(proc: ManagedProcess): Promise<void> {
     if (process.platform === "win32" && stillRunning && alive(pid)) {
       const killer = spawn("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
       await within(new Promise<void>((resolveResult, reject) => { killer.once("error", reject); killer.once("close", () => resolveResult()); }), 5000, "指定进程树回收");
-    } else if (stillRunning && alive(pid)) proc.child.kill("SIGKILL");
+    } else if (process.platform !== "win32" && processGroupAlive(pid)) killProcessGroup(pid);
+    else if (stillRunning && alive(pid)) proc.child.kill("SIGKILL");
     await within(proc.closed, 3000, "强制回收后退出");
   }
   await waitForProcessGone(pid, 1000, `测试进程 ${pid} 未退出`);

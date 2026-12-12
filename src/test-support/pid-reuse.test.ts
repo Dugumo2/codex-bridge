@@ -1,6 +1,6 @@
 // 进程号被无关程序占用时，测试清理不能把那个程序结束掉；真正遗留的测试进程仍要回收并上报。
 import { describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Processes } from "../cxb/test-fixtures/main-test-support";
@@ -8,10 +8,12 @@ import { ManagedBrokerHost } from "../cxb/test-fixtures/managed-broker-host";
 import { ProcessTracker } from "../cxb/test-fixtures/ws-test-support";
 import { isTestProcess, processGone, reapTestProcess, readProcessIdentity, waitForProcessGone, type ProcessIdentity } from "./process-identity";
 import { startManaged, stopManaged, type ManagedProcess } from "./upstream-isolation";
+import { brokerExeName } from "./platform-fixtures";
 
-/** 模拟占用了旧进程号的无关程序：用 ping 是因为它和测试自己拉起的程序都不同名。 */
+/** 模拟占用了旧进程号的无关程序：使用与测试自身程序不同名的短命令。 */
 function spawnBystander() {
-  return Bun.spawn(["ping.exe", "-n", "120", "127.0.0.1"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true });
+  const command = process.platform === "win32" ? ["ping.exe", "-n", "120", "127.0.0.1"] : ["sleep", "120"];
+  return Bun.spawn(command, { stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true });
 }
 
 /** 模拟遗留的测试进程。 */
@@ -49,7 +51,7 @@ function firstProbeSeesNothing(pid: number) {
   }) as typeof process.kill);
 }
 
-describe.skipIf(process.platform !== "win32")("按进程号回收前核实身份", () => {
+describe("按进程号回收前核实身份", () => {
   test("工作区测试的后代登记：进程号已被无关程序占用时不结束它，也不算遗留", async () => {
     const bystander = spawnBystander();
     await withProcess(bystander, async () => {
@@ -133,8 +135,8 @@ describe.skipIf(process.platform !== "win32")("按进程号回收前核实身份
   }, 40_000);
 
   test("真实上游的回收：还在运行的进程连同后代一起回收", async () => {
-    // 后代要 detached：普通子进程会随父进程一起结束，那样不用 /T 也看不出区别。
-    const script = `const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { detached: true, stdio: "ignore", windowsHide: true }); c.unref(); console.log("后代=" + c.pid); setTimeout(() => {}, 120000);`;
+    // Windows 后代要 detached：普通子进程会随父进程一起结束，那样不用 /T 也看不出区别；Unix 后代留在进程组里即可。
+    const script = `const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { detached: process.platform === "win32", stdio: "ignore", windowsHide: true }); c.unref(); console.log("后代=" + c.pid); setTimeout(() => {}, 120000);`;
     const managed = startManaged([process.execPath, "-e", script], { cwd: tmpdir(), env: process.env });
     let descendant = 0;
     try {
@@ -178,12 +180,12 @@ describe.skipIf(process.platform !== "win32")("按进程号回收前核实身份
     const bystander = spawnBystander();
     await withProcess(sleeper, () => withProcess(bystander, async () => {
       const own = await readProcessIdentity(sleeper.pid);
-      expect(own?.name.toLowerCase()).toBe("bun.exe");
+      expect(own?.name.toLowerCase()).toBe(process.platform === "win32" ? "bun.exe" : "bun");
       expect(own?.exePath.toLowerCase()).toBe(process.execPath.toLowerCase());
       expect(own?.commandLine).toContain(" -e ");
       expect(isTestProcess(own!)).toBe(true);
       const other = await readProcessIdentity(bystander.pid);
-      expect(other?.name.toLowerCase()).toBe("ping.exe");
+      expect(other?.name.toLowerCase()).toBe(process.platform === "win32" ? "ping.exe" : "sleep");
       expect(isTestProcess(other!)).toBe(false);
     }));
   }, 40_000);
@@ -259,31 +261,43 @@ describe.skipIf(process.platform !== "win32")("按进程号回收前核实身份
   test("身份判断：时间、程序名、路径都要符合", () => {
     const later = Date.now() + 1000;
     const repo = resolve(import.meta.dir, "..", "..");
-    const bun = (commandLine: string, startedAtMs = later): ProcessIdentity => ({ name: "bun.exe", exePath: process.execPath, commandLine, startedAtMs });
-    const broker = (exePath: string): ProcessIdentity => ({ name: "cxb-broker.exe", exePath, commandLine: "cxb-broker serve", startedAtMs: later });
+    const windows = process.platform === "win32";
+    const bunName = windows ? "bun.exe" : "bun";
+    const brokerName = brokerExeName();
+    const bun = (commandLine: string, startedAtMs = later): ProcessIdentity => ({ name: bunName, exePath: process.execPath, commandLine, startedAtMs });
+    const broker = (exePath: string): ProcessIdentity => ({ name: brokerName, exePath, commandLine: `${brokerName} serve`, startedAtMs: later });
+    const temporaryVariant = windows
+      ? join(tmpdir(), "x", "codex-mock.ts").toUpperCase()
+      : join(realpathSync(tmpdir()), "x", "codex-mock.ts");
+    const installedCli = windows ? "bun Z:\\installed\\scripts\\cxb.js run" : "bun /opt/installed/scripts/cxb.js run";
+    const installedBroker = windows ? "Z:\\installed\\bin\\cxb-broker.exe" : "/opt/installed/bin/cxb-broker";
 
     expect(isTestProcess(bun(`bun "${join(repo, "src", "fixture.ts")}"`))).toBe(true);
-    expect(isTestProcess(bun(`bun ${join(tmpdir(), "x", "codex-mock.ts").toUpperCase()}`))).toBe(true);
+    expect(isTestProcess(bun(`bun ${temporaryVariant}`))).toBe(true);
     expect(isTestProcess(bun("bun -e code"))).toBe(true);
-    expect(isTestProcess(bun("bun Z:\\installed\\scripts\\cxb.js run"))).toBe(false);
+    expect(isTestProcess(bun(installedCli))).toBe(false);
     expect(isTestProcess(bun(`bun "${join(repo, "src", "fixture.ts")}"`, 0))).toBe(false);
     expect(isTestProcess(bun(""))).toBe(false);
 
-    expect(isTestProcess(broker(join(repo, "broker-rs", "target", "debug", "cxb-broker.exe")))).toBe(true);
-    expect(isTestProcess(broker(join(tmpdir(), "bin", "cxb-broker.exe")))).toBe(true);
-    expect(isTestProcess(broker("Z:\\installed\\bin\\cxb-broker.exe"))).toBe(false);
+    expect(isTestProcess(broker(join(repo, "broker-rs", "target", "debug", brokerName)))).toBe(true);
+    expect(isTestProcess(broker(join(tmpdir(), "bin", brokerName)))).toBe(true);
+    expect(isTestProcess(broker(installedBroker))).toBe(false);
     expect(isTestProcess(broker(""))).toBe(false);
 
-    expect(isTestProcess({ name: "QQ.exe", exePath: join(repo, "QQ.exe"), commandLine: `QQ -e ${repo}`, startedAtMs: later })).toBe(false);
+    expect(isTestProcess({ name: windows ? "QQ.exe" : "QQ", exePath: join(repo, windows ? "QQ.exe" : "QQ"), commandLine: `QQ -e ${repo}`, startedAtMs: later })).toBe(false);
   });
 
   test("身份判断：CXB_BROKER_BIN 指定的 broker 算测试进程", () => {
     const saved = process.env.CXB_BROKER_BIN;
-    const identity: ProcessIdentity = { name: "cxb-broker.exe", exePath: "Z:\\build\\cxb-broker.exe", commandLine: "", startedAtMs: Date.now() + 1000 };
+    const windows = process.platform === "win32";
+    const brokerPath = windows ? "Z:\\build\\cxb-broker.exe" : "/tmp/build/cxb-broker";
+    const configuredPath = windows ? "Z:\\Build\\CXB-Broker.exe" : brokerPath;
+    const otherPath = windows ? "Z:\\other\\cxb-broker.exe" : "/tmp/other/cxb-broker";
+    const identity: ProcessIdentity = { name: brokerExeName(), exePath: brokerPath, commandLine: "", startedAtMs: Date.now() + 1000 };
     try {
-      process.env.CXB_BROKER_BIN = "Z:\\Build\\CXB-Broker.exe";
+      process.env.CXB_BROKER_BIN = configuredPath;
       expect(isTestProcess(identity)).toBe(true);
-      process.env.CXB_BROKER_BIN = "Z:\\other\\cxb-broker.exe";
+      process.env.CXB_BROKER_BIN = otherPath;
       expect(isTestProcess(identity)).toBe(false);
     } finally {
       if (saved === undefined) delete process.env.CXB_BROKER_BIN; else process.env.CXB_BROKER_BIN = saved;

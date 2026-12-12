@@ -6,7 +6,7 @@ import net from "node:net";
 import { join, resolve, sep } from "node:path";
 import { createRpcEndpoint, NO_RESPONSE, type RpcEndpoint } from "../../rpc";
 import { BROKER_BIN, createMockCodex, envWithPathPrefix, endpointFor, testSocketPath, writeMockCodexScript } from "../../test-support/broker-harness";
-import { reapTestProcess } from "../../test-support/process-identity";
+import { killProcessGroup, reapTestProcess } from "../../test-support/process-identity";
 
 async function bounded<T>(work: Promise<T>, ms: number, description: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -50,7 +50,7 @@ export class ManagedBrokerHost {
   }
 
   private child(command: string, args: string[], env?: NodeJS.ProcessEnv): { child: ChildProcess; exited: Promise<void> } {
-    const child = spawn(command, args, { cwd: this.dir, env, stdio: "ignore", windowsHide: true });
+    const child = spawn(command, args, { cwd: this.dir, env, stdio: "ignore", windowsHide: true, detached: process.platform !== "win32" });
     if (child.pid) this.registerPid(child.pid);
     const exited = new Promise<void>((resolve, reject) => {
       child.once("exit", () => resolve());
@@ -138,7 +138,7 @@ export class ManagedBrokerHost {
           if (process.platform === "win32") {
             const killer = this.child("taskkill", ["/PID", String(this.broker!.pid), "/T", "/F"]);
             try { await bounded(killer.exited, 5000, "强杀 broker 进程树"); } finally { if (killer.child.exitCode === null) killer.child.kill("SIGKILL"); }
-          } else this.broker!.kill("SIGKILL");
+          } else if (this.broker!.pid) killProcessGroup(this.broker!.pid);
         });
       }
     }

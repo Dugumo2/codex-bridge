@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { checkSnapshot, processCreated, snapshotProcesses, updateDescendants } from "./process-tree";
 import { collectTests, groupTests, main, parseArgs, parseJunit } from "./test-shards";
-import { reapTestProcess } from "./process-identity";
+import { killProcessGroup, reapTestProcess } from "./process-identity";
 
 const REPO = resolve(import.meta.dir, "../..");
+const canonical = (path: string) => realpathSync(path);
 const created: string[] = [];
 const sleepers: number[] = [];
 
@@ -71,15 +72,15 @@ describe("测试分片：收集", () => {
     // 前置条件：真实 Bun 确实收到了非 .test.ts 的命名，否则这条用例证明不了什么。
     expect(real.status).toBe(0);
     const bunFiles = parseJunit(real.xml).files.map(key => resolve(REPO, key)).sort();
-    expect(bunFiles).toContain(join(root, "b_test.ts"));
-    expect(bunFiles).toContain(join(root, "l.TEST.TS"));
+    expect(bunFiles).toContain(canonical(join(root, "b_test.ts")));
+    expect(bunFiles).toContain(canonical(join(root, "l.TEST.TS")));
     expect(collectTests(root)).toEqual(bunFiles);
   });
 
   test("跟随目录联接，重复目标及环不重复收集", () => {
     const root = tempDir("cxb-shards-unit-");
     writeFiles(root, { "a.test.ts": "", ".hidden.test.ts": "", "test-fixtures/b.test.ts": "", ".hidden/c.test.ts": "", "helper.ts": "" });
-    const expected = [".hidden.test.ts", "a.test.ts", "test-fixtures/b.test.ts"].map(name => join(root, name)).sort();
+    const expected = [".hidden.test.ts", "a.test.ts", "test-fixtures/b.test.ts"].map(name => canonical(join(root, name))).sort();
     expect(collectTests(root)).toEqual(expected);
     // 目录联接不需要 Windows 开发者模式。
     symlinkSync(join(root, "test-fixtures"), join(root, "linked"), process.platform === "win32" ? "junction" : "dir");
@@ -161,7 +162,7 @@ describe("测试分片：JUnit 判定", () => {
     expect(report.failed).toBe(2);
     expect(report.failures.some(name => name.includes('挂 <a> & "q"'))).toBe(true);
     const files = report.files.map(key => resolve(REPO, key)).sort();
-    expect(files).toEqual([join(root, "hook.test.ts"), join(root, "mix.test.ts")].sort());
+    expect(files).toEqual([canonical(join(root, "hook.test.ts")), canonical(join(root, "mix.test.ts"))].sort());
   });
 });
 
@@ -212,6 +213,41 @@ describe("测试分片：进程树跟踪", () => {
     expect(self?.name.toLowerCase()).toContain("bun");
     expect(processCreated(process.pid)).toBeGreaterThan(0n);
   });
+
+  test.skipIf(process.platform === "win32")("Unix 进程组快照能看到孙进程，整组结束后孙进程消失", async () => {
+    const root = tempDir("cxb-shards-group-");
+    const pidFile = join(root, "child.pid");
+    const script = `const { spawn } = require("node:child_process"); const child = spawn("sleep", ["30"], { stdio: "ignore" }); require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(child.pid)); setTimeout(() => {}, 30000);`;
+    const leader = spawn(process.execPath, ["-e", script], { detached: true, stdio: "ignore", windowsHide: true });
+    const leaderExited = new Promise<void>((done) => leader.once("exit", () => done()));
+    if (!leader.pid) throw new Error("进程组领头进程未启动");
+    sleepers.push(leader.pid);
+    let childPid = 0;
+    try {
+      const started = Date.now();
+      while (!childPid && Date.now() - started < 5000) {
+        if (existsSync(pidFile)) childPid = Number(readFileSync(pidFile, "utf8"));
+        else await Bun.sleep(20);
+      }
+      expect(childPid).toBeGreaterThan(0);
+      sleepers.push(childPid);
+      let entry: ReturnType<typeof snapshotProcesses>[number] | undefined;
+      while (!entry && Date.now() - started < 5000) {
+        entry = snapshotProcesses().find((item) => item.pid === childPid && item.group === leader.pid);
+        if (!entry) await Bun.sleep(20);
+      }
+      expect(entry?.pid).toBe(childPid);
+      expect(entry?.name).toBe("sleep");
+      killProcessGroup(leader.pid);
+      await Promise.race([leaderExited, Bun.sleep(2000)]);
+      const gone = Date.now() + 5000;
+      while ((isAlive(leader.pid) || isAlive(childPid)) && Date.now() < gone) await Bun.sleep(20);
+      expect([isAlive(leader.pid), isAlive(childPid)]).toEqual([false, false]);
+    } finally {
+      if (leader.pid) killProcessGroup(leader.pid);
+      if (childPid) await reapTestProcess(childPid);
+    }
+  }, 20_000);
 });
 
 describe("测试分片：主流程", () => {
@@ -239,7 +275,7 @@ describe("测试分片：主流程", () => {
     const pidFile = join(root, "leaf.pid");
     writeFiles(root, {
       "leaf.js": "setTimeout(() => {}, 30000);\n",
-      "mid.js": `const { spawn } = require("node:child_process"); const leaf = spawn(process.execPath, [${JSON.stringify(join(root, "leaf.js"))}], { detached: true, stdio: "ignore", windowsHide: true }); leaf.unref(); require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(leaf.pid)); setTimeout(() => {}, 4000);\n`,
+      "mid.js": `const { spawn } = require("node:child_process"); const leaf = spawn(process.execPath, [${JSON.stringify(join(root, "leaf.js"))}], { detached: process.platform === "win32", stdio: "ignore", windowsHide: true }); leaf.unref(); require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(leaf.pid)); setTimeout(() => {}, 4000);\n`,
       "left.test.ts": `import { test } from "bun:test"; test("留下孙进程", async () => { const p = Bun.spawn([process.execPath, ${JSON.stringify(join(root, "mid.js"))}], { stdio: ["ignore", "ignore", "ignore"], windowsHide: true }); await p.exited; }, 20000);\n`,
     });
     const { code, summary } = await runMain(root, "--leftover-grace-ms", "500");
@@ -257,7 +293,7 @@ describe("测试分片：主流程", () => {
     const pidFile = join(root, "leaf.pid");
     writeFiles(root, {
       "leaf.js": "setTimeout(() => {}, 30000);\n",
-      "fast.test.ts": `import { test } from "bun:test"; import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs"; test("起了就走", () => { const leaf = spawn(process.execPath, [${JSON.stringify(join(root, "leaf.js"))}], { detached: true, stdio: "ignore", windowsHide: true }); leaf.unref(); writeFileSync(${JSON.stringify(pidFile)}, String(leaf.pid)); });\n`,
+      "fast.test.ts": `import { test } from "bun:test"; import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs"; test("起了就走", () => { const leaf = spawn(process.execPath, [${JSON.stringify(join(root, "leaf.js"))}], { detached: process.platform === "win32", stdio: "ignore", windowsHide: true }); leaf.unref(); writeFileSync(${JSON.stringify(pidFile)}, String(leaf.pid)); });\n`,
     });
     const { code, summary } = await runMain(root, "--leftover-grace-ms", "500");
     expect(existsSync(pidFile)).toBe(true);
@@ -319,8 +355,8 @@ describe("测试分片：主流程", () => {
   test("总期限到达：退出 124，每份分片和它起的子进程都已结束", async () => {
     const root = tempDir("cxb-shards-deadline-");
     const leafScript = JSON.stringify(join(root, "leaf.js"));
-    // 子进程必须 detached：普通子进程会随父进程一起退出，测不出 taskkill /T 是否结束了整棵树。
-    const slow = (name: string) => `import { test } from "bun:test"; import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs"; test("睡", async () => { const leaf = spawn(process.execPath, [${leafScript}], { detached: true, stdio: "ignore", windowsHide: true }); leaf.unref(); writeFileSync(${JSON.stringify(join(root, `${name}.pids`))}, process.pid + "," + leaf.pid); await Bun.sleep(60000); }, 90000);\n`;
+    // Windows 子进程必须 detached 才能测出 taskkill /T；Unix 后代本来就不随父进程退出，留在分片进程组里即可。
+    const slow = (name: string) => `import { test } from "bun:test"; import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs"; test("睡", async () => { const leaf = spawn(process.execPath, [${leafScript}], { detached: process.platform === "win32", stdio: "ignore", windowsHide: true }); leaf.unref(); writeFileSync(${JSON.stringify(join(root, `${name}.pids`))}, process.pid + "," + leaf.pid); await Bun.sleep(60000); }, 90000);\n`;
     writeFiles(root, { "leaf.js": "setTimeout(() => {}, 60000);\n", "a.test.ts": slow("a"), "b.test.ts": slow("b") });
     // 断言失败也要登记已写出的 PID，否则 detached 子进程要活到自己的 60 秒定时器结束。
     const readPids = (name: string) => {

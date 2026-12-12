@@ -1,17 +1,20 @@
 /**
  * 跟踪某个进程的全部后代，只用于发现残留，不结束任何进程。
- * 走 Toolhelp 快照而不是 WMI 或外部命令：约 20 毫秒一次、不起子进程，分片运行时可以每秒采样。
+ * Windows 走 Toolhelp 快照；Unix 走 ps 快照，并用进程组补上父进程退出后被收养的后代。
  * 局限：两次采样之间生灭的中间进程看不到，它留下的孙进程可能漏报。
  */
+import { spawnSync } from "node:child_process";
 import { dlopen, FFIType, ptr } from "bun:ffi";
+import { parsePsUtcDate, psUtcEnv } from "./platform-fixtures";
 
-export interface ProcessEntry { pid: number; parent: number; name: string }
-export interface TrackedProcess { created: bigint; name: string }
+export interface ProcessEntry { pid: number; parent: number; name: string; group?: number }
+export interface TrackedProcess { created: bigint; name: string; group?: number }
 
 /**
  * 用一次快照更新跟踪表：父进程在表内的新进程纳入，退出的移除。
- * 父 PID 不会随父进程退出而更新，所以要先纳入、后移除：父进程在两次采样之间退出时，它新起的子进程还认得出来。
- * 比父进程还早创建的只能是 PID 复用的巧合，不算后代。
+ * Windows 的父 PID 不会随父进程退出而更新；Unix 会收养重建父子关系，因此同时按进程组认领。
+ * 要先纳入、后移除：父进程在两次采样之间退出时，它新起的子进程还认得出来。
+ * 比父进程还早创建的只能是 PID 或进程组号复用的巧合，不算后代。
  */
 export function updateDescendants(tracked: Map<number, TrackedProcess>, snapshot: ProcessEntry[], createdOf: (pid: number) => bigint | undefined): void {
   const present = new Set(snapshot.map(entry => entry.pid));
@@ -21,16 +24,25 @@ export function updateDescendants(tracked: Map<number, TrackedProcess>, snapshot
     const created = createdOf(pid);
     if (created !== undefined && created !== info.created) tracked.delete(pid);
   }
+  for (const entry of snapshot) {
+    const current = tracked.get(entry.pid);
+    if (current && current.group === undefined && entry.group !== undefined) current.group = entry.group;
+  }
   // 快照顺序与父子关系无关，纳入到不再增长为止。
   for (let grew = true; grew;) {
     grew = false;
     for (const entry of snapshot) {
       if (tracked.has(entry.pid)) continue;
-      const parent = tracked.get(entry.parent);
-      if (!parent) continue;
+      let owner = tracked.get(entry.parent);
+      if (!owner && entry.group !== undefined) {
+        for (const candidate of tracked.values()) {
+          if (candidate.group === entry.group && (!owner || candidate.created < owner.created)) owner = candidate;
+        }
+      }
+      if (!owner) continue;
       const created = createdOf(entry.pid);
-      if (created === undefined || created < parent.created) continue;
-      tracked.set(entry.pid, { created, name: entry.name });
+      if (created === undefined || created < owner.created) continue;
+      tracked.set(entry.pid, { created, name: entry.name, group: entry.group ?? owner.group });
       grew = true;
     }
   }
@@ -63,11 +75,11 @@ function loadKernel32() {
   }).symbols;
 }
 function api() {
-  if (process.platform !== "win32") throw new Error("进程快照只支持 Windows");
+  if (process.platform !== "win32") throw new Error("进程快照的 Windows API 只在 Windows 可用");
   return kernel32 ??= loadKernel32();
 }
 
-export function snapshotProcesses(): ProcessEntry[] {
+function snapshotProcessesWindows(): ProcessEntry[] {
   const k = api();
   const snapshot = BigInt(k.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
   if (snapshot === INVALID_HANDLE) throw new Error("CreateToolhelp32Snapshot 失败");
@@ -87,8 +99,30 @@ export function snapshotProcesses(): ProcessEntry[] {
   } finally { k.CloseHandle(snapshot); }
 }
 
-/** 进程创建时间；进程已退出或无权查询时返回 undefined。 */
-export function processCreated(pid: number): bigint | undefined {
+function ps(args: string[]): string {
+  const result = spawnSync("ps", args, { encoding: "utf8", env: psUtcEnv() });
+  if (result.error) throw result.error;
+  return result.stdout;
+}
+
+function snapshotProcessesUnix(): ProcessEntry[] {
+  const nameColumn = process.platform === "darwin" ? "ucomm" : "comm";
+  const output = ps(["-axww", "-o", `pid=,ppid=,pgid=,${nameColumn}=`]);
+  const entries: ProcessEntry[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s*$/.exec(line);
+    if (!match) throw new Error(`进程快照行无法解析：${line}`);
+    entries.push({ pid: Number(match[1]), parent: Number(match[2]), group: Number(match[3]), name: match[4] });
+  }
+  return checkSnapshot(entries, process.pid);
+}
+
+export function snapshotProcesses(): ProcessEntry[] {
+  return process.platform === "win32" ? snapshotProcessesWindows() : snapshotProcessesUnix();
+}
+
+function processCreatedWindows(pid: number): bigint | undefined {
   const k = api();
   const handle = BigInt(k.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
   if (handle === 0n) return undefined;
@@ -99,12 +133,31 @@ export function processCreated(pid: number): bigint | undefined {
   } finally { k.CloseHandle(handle); }
 }
 
+function processCreatedUnix(pid: number): bigint | undefined {
+  const text = ps(["-o", "lstart=", "-p", String(pid)]).trim();
+  if (!text) return undefined;
+  const startedAtMs = parsePsUtcDate(text);
+  return startedAtMs === undefined ? undefined : BigInt(startedAtMs);
+}
+
+/** 进程创建时间；进程已退出或无权查询时返回 undefined。数值只在同一平台内比较。 */
+export function processCreated(pid: number): bigint | undefined {
+  return process.platform === "win32" ? processCreatedWindows(pid) : processCreatedUnix(pid);
+}
+
+function processGroupId(pid: number): number | undefined {
+  if (process.platform === "win32") return undefined;
+  const text = ps(["-o", "pgid=", "-p", String(pid)]).trim();
+  const group = Number(text);
+  return Number.isSafeInteger(group) && group > 0 ? group : undefined;
+}
+
 export class DescendantWatcher {
   readonly tracked = new Map<number, TrackedProcess>();
 
   addRoot(pid: number, name: string): void {
     const created = processCreated(pid);
-    if (created !== undefined) this.tracked.set(pid, { created, name });
+    if (created !== undefined) this.tracked.set(pid, { created, name, group: processGroupId(pid) });
   }
 
   sample(): void {

@@ -5,6 +5,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import type { Socket } from "node:net";
 import { execFileSync } from "node:child_process";
+import { homeEnv } from "./platform-fixtures";
 
 export type UpstreamScenario = "ok" | "401" | "402" | "403" | "429" | "429-usage" | "429-long"
   | "500" | "500-long" | "slow" | "drop" | "401-then-ok" | "sse429-long" | "connection";
@@ -32,8 +33,9 @@ export async function startUpstreamModel(scenario: UpstreamScenario, options: { 
     // 独立 Node 进程先绑定再关闭临时端口，退出本身证明句柄已释放；避开 Bun 关监听的延迟。
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => ["PATH", "SYSTEMROOT", "WINDIR"].includes(key.toUpperCase())));
     const profile = join(tmpdir(), `upstream-port-only-${process.pid}-${randomUUID()}`);
-    Object.assign(env, { HOME: profile, USERPROFILE: profile, TEMP: tmpdir(), TMP: tmpdir() });
-    const port = Number(execFileSync("node.exe", ["-e", 'const net=require("node:net"); const s=net.createServer(); s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close();});'],
+    Object.assign(env, { ...homeEnv(profile), TEMP: tmpdir(), TMP: tmpdir() });
+    const node = process.platform === "win32" ? "node.exe" : process.execPath;
+    const port = Number(execFileSync(node, ["-e", 'const net=require("node:net"); const s=net.createServer(); s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close();});'],
       { cwd: import.meta.dir, env, windowsHide: true, timeout: 30_000, encoding: "utf8" }).trim());
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("无法取得本机连接拒绝端口");
     return { scenario, baseUrl: `http://127.0.0.1:${port}/v1`, requests, violations, async close() {} };

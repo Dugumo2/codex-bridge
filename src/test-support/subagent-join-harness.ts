@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Subprocess } from "bun";
 import { TestClient, endpointFor, writeMockCodexScript, spawnBroker, waitForSocket, removeDirWithRetry, envWithPathPrefix } from "./broker-harness";
+import { homeEnv } from "./platform-fixtures";
+import { killSpawnedProcess } from "./process-identity";
 import { resolveWorkspace } from "../cxb/workspace";
 import type { SubagentJoinOptions, SubagentJoinSnapshot } from "./subagent-join-mock";
 
@@ -107,7 +109,7 @@ process.stdin.on("end", () => process.exit(0));`);
     await this.persisted(options.persisted);
     const snapshot = options.snapshot ?? (options.preserveUpstream ? await this.control("snapshot") as SubagentJoinSnapshot : undefined);
     for (const client of this.clients) await client.close();
-    for (const proc of this.spawnedProcesses) { proc.kill(); await proc.exited; }
+    for (const proc of this.spawnedProcesses) { killSpawnedProcess(proc); await proc.exited; }
     if (options.trimTurns !== undefined) {
       // 在测试私有存储中构造被裁剪的历史；独立计数与总轮数保持原始值。
       const workspace = resolveWorkspace(this.tempDir, { ...process.env, CXB_HOME: this.home });
@@ -121,12 +123,12 @@ process.stdin.on("end", () => process.exit(0));`);
   }
   async cli(args: string[], timeout = 10000) {
     const proc = Bun.spawn([process.execPath, join(import.meta.dir, "../cxb/main.ts"), ...args, "--dir", this.tempDir], {
-      cwd: this.tempDir, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true,
-      env: { ...envWithPathPrefix(this.tempDir), CXB_HOME: this.home, CODEX_HOME: join(this.tempDir, "cli-codex-home"), USERPROFILE: this.tempDir, HOME: this.tempDir },
+      cwd: this.tempDir, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, detached: process.platform !== "win32",
+      env: { ...envWithPathPrefix(this.tempDir), CXB_HOME: this.home, CODEX_HOME: join(this.tempDir, "cli-codex-home"), ...homeEnv(this.tempDir) },
     });
     this.spawnedProcesses.push(proc);
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; proc.kill(); }, timeout);
+    const timer = setTimeout(() => { timedOut = true; killSpawnedProcess(proc); }, timeout);
     try {
       const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
       if (timedOut) throw new Error(`CLI ${args[0]} 超过${timeout}ms`);
@@ -135,7 +137,7 @@ process.stdin.on("end", () => process.exit(0));`);
   }
   async close() {
     for (const client of this.clients) await client.close().catch(() => {});
-    for (const proc of this.spawnedProcesses) { try { proc.kill(); } catch {} }
+    for (const proc of this.spawnedProcesses) { try { killSpawnedProcess(proc); } catch {} }
     await Promise.race([Promise.all(this.spawnedProcesses.map(p => p.exited)), Bun.sleep(5000)]);
     await Promise.race([Promise.all(this.drains), Bun.sleep(1000)]);
     await removeDirWithRetry(this.tempDir);

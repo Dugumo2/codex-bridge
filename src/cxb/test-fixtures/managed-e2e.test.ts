@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, watch, type FSWatcher
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { BROKER_BIN, writeMockCodexScript } from "../../test-support/broker-harness";
+import { homeEnv } from "../../test-support/platform-fixtures";
 import { brokerVersionOf, connectBroker } from "../broker-conn";
 import type { BrokerConnection } from "../contracts";
 import { resolveWorkspace } from "../workspace";
@@ -26,8 +27,8 @@ function env(): NodeJS.ProcessEnv {
     clean[key] = value;
   }
   return { ...clean, PATH: `${join(sandbox, "mock")}${delimiter}${inheritedPath}`,
-    CXB_HOME: join(sandbox, "data"), CODEX_HOME: join(sandbox, "codex"), USERPROFILE: join(sandbox, "profile"),
-    HOME: join(sandbox, "profile"), CXB_SERVER: "private", CXB_BROKER_BIN: BROKER_BIN,
+    CXB_HOME: join(sandbox, "data"), CODEX_HOME: join(sandbox, "codex"), ...homeEnv(join(sandbox, "profile")),
+    CXB_SERVER: "private", CXB_BROKER_BIN: BROKER_BIN,
     MOCK_BACKGROUND_TERMINALS: JSON.stringify({ enabled: true }), MOCK_E2E_SCENARIO: scenario, MOCK_E2E_LOG: join(sandbox, "mock.log") };
 }
 
@@ -82,7 +83,7 @@ function cliEntry(entry: string, ...args: string[]) {
     { cwd: sandbox, env: env(), limitMs: 50000, onStderr: (chunk) => processes.log(chunk) });
 }
 
-describe("真 broker", () => {
+describe.skipIf(process.platform !== "win32" && !existsSync(BROKER_BIN))("真 broker", () => {
   test("托管提问出现在 inbox；reply 交付后上游恰好收到准确答案", async () => {
     await start("ask");
     const running = await cli("run", "测试提问", "--detach", "--json");

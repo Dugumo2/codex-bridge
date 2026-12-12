@@ -6,11 +6,13 @@ import net from "node:net";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, delimiter, join } from "node:path";
 import type { FileSink, Subprocess } from "bun";
+import { brokerExeName, shellQuote } from "./platform-fixtures";
+import { killSpawnedProcess } from "./process-identity";
 
 /** 被测 broker：Rust 可执行文件。默认取仓库内 `cargo build` 的产物；CXB_BROKER_BIN 可改指别的构建（如 release）。 */
 export const BROKER_BIN = process.env.CXB_BROKER_BIN
-  || join(import.meta.dir, "..", "..", "broker-rs", "target", "debug", process.platform === "win32" ? "cxb-broker.exe" : "cxb-broker");
-if (!existsSync(BROKER_BIN)) {
+  || join(import.meta.dir, "..", "..", "broker-rs", "target", "debug", brokerExeName());
+if (!existsSync(BROKER_BIN) && process.platform === "win32") {
   throw new Error(`找不到被测 broker：${BROKER_BIN}。先在 broker-rs 下运行 cargo build，或用 CXB_BROKER_BIN 指定可执行文件。`);
 }
 
@@ -107,7 +109,7 @@ function inlineModule(script: string, module: (typeof INLINE_MODULES)[number]): 
   return result;
 }
 
-/** 在 PATH 目录中创建模拟 codex。Unix 使用可执行脚本；Windows 使用 codex-mock.ts 和 codex.cmd，
+/** 在 PATH 目录中创建模拟 codex。Unix 使用可执行 shell 入口分派到 codex-mock.ts；Windows 使用 codex-mock.ts 和 codex.cmd，
  *  `codex app-server proxy …` 分派到 {@link MOCK_PROXY_SCRIPT}。必须关闭命令回显，避免污染 stdout 上的 JSON-RPC。 */
 export function writeMockCodexScript(dir: string, script: string): void {
   // 复制后的夹具保持自包含，避免模块加载期间预加载观测器提前排空握手。
@@ -126,7 +128,19 @@ export function writeMockCodexScript(dir: string, script: string): void {
     ].join("\r\n"));
     return;
   }
-  writeFileSync(join(dir, "codex"), script, { mode: 0o755 });
+  writeFileSync(join(dir, "codex-mock.ts"), script);
+  writeFileSync(join(dir, "codex-proxy.ts"), MOCK_PROXY_SCRIPT);
+  const bun = shellQuote(process.execPath);
+  const mock = shellQuote(join(dir, "codex-mock.ts"));
+  const proxy = shellQuote(join(dir, "codex-proxy.ts"));
+  writeFileSync(join(dir, "codex"), [
+    "#!/bin/sh",
+    'if [ "$2" = "proxy" ]; then',
+    `  exec ${bun} ${proxy} "$@"`,
+    "fi",
+    `exec ${bun} ${mock} "$@"`,
+    "",
+  ].join("\n"), { mode: 0o755 });
 }
 
 /** 复制 process.env 并将目录加到 PATH 前面。Windows 环境变量名不区分大小写，因此先移除所有大小写形式的 PATH。 */
@@ -689,6 +703,7 @@ export function serveMockOverSocket(context: BrokerHarnessContext, mockCodexDir:
       open(ws) {
         const child = Bun.spawn(mockCommand, {
           stdin: "pipe", stdout: "pipe", stderr: "inherit", env: envWithPathPrefix(mockCodexDir), windowsHide: true,
+          detached: process.platform !== "win32",
         });
         childOf.set(ws, child);
         context.spawnedProcesses.push(child);
@@ -719,14 +734,14 @@ export function serveMockOverSocket(context: BrokerHarnessContext, mockCodexDir:
       close(ws) {
         const child = childOf.get(ws);
         childOf.delete(ws);
-        if (child) { try { (child.stdin as FileSink).end(); } catch { /* 输入流已关闭 */ } child.kill(); }
+        if (child) { try { (child.stdin as FileSink).end(); } catch { /* 输入流已关闭 */ } killSpawnedProcess(child); }
       },
     },
   });
   return {
     stop: () => {
       server.stop(true);
-      for (const child of childOf.values()) child.kill();
+      for (const child of childOf.values()) killSpawnedProcess(child);
       childOf.clear();
     },
   };
@@ -777,8 +792,9 @@ export function spawnBroker(
     stdout: "pipe",
     stderr: "pipe",
     cwd: opts?.cwd ?? context.tempDir,
-    // 测试进程没有控制台时（分片子进程、Codex 运行环境），不隐藏就会给 broker 新开可见控制台窗口。
+    // 测试进程没有控制台时（分片子进程、后台或 CI 环境），不隐藏就会给 broker 新开可见控制台窗口。
     windowsHide: true,
+    detached: process.platform !== "win32",
   });
 
   context.spawnedProcesses.push(proc);

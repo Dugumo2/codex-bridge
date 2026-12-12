@@ -10,11 +10,12 @@ import { join } from "node:path";
 import { TestClient, endpointFor, testSocketPath, writeMockCodexScript, spawnBroker, waitForSocket, removeDirWithRetry } from "./broker-harness";
 import { createScriptedModel, markerInEvidence, type ScriptedOptions } from "./subagent-join-scripted-model";
 import { ASK_INSTRUCTIONS, ASK_RULES, SUBAGENT_RULES } from "../cxb/ask-instructions";
+import { killSpawnedProcess } from "./process-identity";
 import type { Subprocess } from "bun";
 
 const args = process.argv.slice(2);
 const arg = (name: string) => args[args.indexOf(name) + 1];
-const binary = args.includes("--app-server") ? arg("--app-server") : "codex-app-server.exe";
+const binary = args.includes("--app-server") ? arg("--app-server") : process.platform === "win32" ? "codex-app-server.exe" : "codex-app-server";
 const codexCli = args.includes("--codex-cli");
 const reportFile = args.includes("--report") ? arg("--report") : join(tmpdir(), "subagent-join-e-real-protocol.json");
 const results: any[] = [];
@@ -113,7 +114,7 @@ const code = await child.exited; await drain; process.exit(code);`);
     if (resume === "cold") {
       // unsubscribe不保证卸载session；重启隔离app-server后核对loaded列表，才算冷恢复。
       await client!.close();
-      for (const proc of spawnedProcesses) { proc.kill(); await proc.exited; }
+      for (const proc of spawnedProcesses) { killSpawnedProcess(proc); await proc.exited; }
       await launch();
       await until(async () => !((await client!.request("thread/loaded/list", {}) as any).data ?? []).includes(root));
       await client!.request("thread/resume", { threadId: root, developerInstructions: ASK_INSTRUCTIONS });
@@ -156,7 +157,7 @@ const code = await child.exited; await drain; process.exit(code);`);
     results.push({ name, status: orderingProved ? "失败" : "未覆盖", orderingProved, blocker: String(error), modelErrors, requests: script.requests.length, events: events.length });
   } finally {
     clearInterval(monitor); script.parentFinal.open(); script.descendantSpawned.open(); script.leafSampling.open(); await client?.close();
-    for (const proc of spawnedProcesses) { try { proc.kill(); } catch {} }
+    for (const proc of spawnedProcesses) { try { killSpawnedProcess(proc); } catch {} }
     await Promise.race([Promise.all(spawnedProcesses.map(x => x.exited)), Bun.sleep(5000)]);
     await server.stop(true);
     await Promise.race([Promise.all(drains), Bun.sleep(1000)]);
