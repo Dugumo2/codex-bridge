@@ -179,7 +179,8 @@ describe.skipIf(!RUNNABLE)("broker-ext 子线程订阅随根释放", () => {
       const root = subagentJoin!.SUBAGENT_JOIN_ROOT;
       await s.open(); await s.start(); await s.spawn(CHILD);
       const observer = await s.connect();
-      await observer.request("broker/threads/stop", { threadId: root }, 45_000);
+      const stopped: any = await observer.request("broker/threads/stop", { threadId: root }, 45_000);
+      expect(stopped.stopOutcome).toBe("confirmed");
       await s.until(async () => (await s.state()).threads[CHILD].interrupts.length > 0, 8_000, "子线程被中断");
       await s.until(async () => s.ended().length === 1, 15_000, "运行结束");
       // 确认停止后看守保留子线程订阅，才能收到上游同根自动开轮并补停。
@@ -194,11 +195,21 @@ describe.skipIf(!RUNNABLE)("broker-ext 子线程订阅随根释放", () => {
       const startsBefore = (await s.starts()).length;
       await s.finish(root);
       await s.until(async () => endedSecond() || (await s.starts()).length > startsBefore, 10_000, "新运行汇总或结束");
-      if (!endedSecond()) await s.finish(root, "已核实");
+      if ((await s.starts()).length > startsBefore) {
+        const beforeSummaryCompletion = await s.state();
+        expect(unsubscribes(beforeSummaryCompletion)).not.toContain(CHILD);
+        expect(beforeSummaryCompletion.subscriptions.broker).toContain(CHILD);
+        await s.finish(root, "已核实");
+      }
       await s.until(async () => endedSecond(), 10_000, "新运行结束");
       await s.until(async () => unsubscribes(await s.state()).includes(CHILD), 8_000, "子线程退订");
       await s.observe(300);
-      expect(count(unsubscribes(await s.state()), CHILD)).toBe(1);
+      const list = unsubscribes(await s.state());
+      expect(count(list, root)).toBe(1);
+      expect(count(list, CHILD)).toBe(1);
+      // 根仍被认领时不能先释放子线程；退订顺序是这个因果在黑盒中的可观察结果。
+      expect(list.indexOf(CHILD)).toBeGreaterThan(list.indexOf(root));
+      expect((await s.state()).subscriptions.broker).not.toContain(CHILD);
     } finally {
       await s.close();
     }
