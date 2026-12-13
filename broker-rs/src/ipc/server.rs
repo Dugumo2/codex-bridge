@@ -851,8 +851,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn unix_锁文件被清理后仍在服务的端点不被接管() {
+    #[tokio::test]
+    async fn unix_锁文件被清理后仍在服务的端点不被接管() {
         let name = unique_endpoint_name();
         let first = PipeListener::bind_first(&name).expect("首实例绑定");
         std::fs::remove_file(format!("{name}.lock")).expect("模拟临时目录清理删除锁文件");
@@ -868,8 +868,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn unix_端点已被替换时旧实例退出不删除新套接字() {
+    #[tokio::test]
+    async fn unix_端点已被替换时旧实例退出不删除新套接字() {
         let name = unique_endpoint_name();
         let path = std::path::Path::new(&name);
         let first = PipeListener::bind_first(&name).expect("首实例绑定");
