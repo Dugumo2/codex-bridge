@@ -81,7 +81,7 @@ run_step() {
         status=$?
     fi
     if ((status != 0)); then
-        fail "$name（退出码 $status）"
+        fail "${name}（退出码 ${status}）"
     fi
 }
 
@@ -208,7 +208,7 @@ while (($# > 0)); do
             exit 0
             ;;
         *)
-            fail "未知参数：$1（用 --help 查看用法）"
+            fail "未知参数：${1}（用 --help 查看用法）"
             ;;
     esac
 done
@@ -258,7 +258,7 @@ check_install_prefix() {
     if (( foreign == 0 )) && [[ -f $prefix/scripts/cxb.js && -f $prefix/scripts/cxb-broker && -f $prefix/skill/cxb/SKILL.md ]]; then
         return 0
     fi
-    fail "安装目录 $prefix 已存在、非空且没有 cxb 安装标记（$install_marker）；安装会整体替换其中的 scripts、prompts、skill、bin，为避免误删，请改用 cxb 专用目录（默认 ~/.cxb）或空目录"
+    fail "安装目录 $prefix 已存在、非空且没有 cxb 安装标记（${install_marker}）；安装会整体替换其中的 scripts、prompts、skill、bin，为避免误删，请改用 cxb 专用目录（默认 ~/.cxb）或空目录"
 }
 if [[ $prefix == / ]]; then
     fail "安装目录不能是文件系统根目录"
@@ -276,7 +276,7 @@ case $system in
         printf '警告：Linux 不是正式支持平台，继续安装但未做完整验证。\n' >&2
         ;;
     *)
-        fail "不支持的操作系统：$system；请使用 macOS，Windows 请运行 install.ps1"
+        fail "不支持的操作系统：${system}；请使用 macOS，Windows 请运行 install.ps1"
         ;;
 esac
 
@@ -284,14 +284,14 @@ missing=""
 for cmd in bun codex cargo; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
         if [[ -n $missing ]]; then
-            missing="$missing、$cmd"
+            missing="${missing}、${cmd}"
         else
             missing=$cmd
         fi
     fi
 done
 if [[ -n $missing ]]; then
-    fail "缺少 $missing（bun：https://bun.sh/；codex：npm install -g @openai/codex；cargo：https://rustup.rs/）"
+    fail "缺少 ${missing}（bun：https://bun.sh/；codex：npm install -g @openai/codex；cargo：https://rustup.rs/）"
 fi
 
 if [[ -z $cargo_target_dir ]]; then
@@ -370,7 +370,7 @@ if "$bin/cxb" doctor; then
     :
 else
     status=$?
-    fail "cxb doctor 报告 FAIL，见上方输出（退出码 $status）"
+    fail "cxb doctor 报告 FAIL，见上方输出（退出码 ${status}）"
 fi
 
 printf '\n安装完成：%s\n' "$prefix"

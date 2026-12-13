@@ -26,7 +26,7 @@ function pwshPath(): string {
 }
 
 // 放行的前缀会走到依赖检查；PATH 里不放 bun、codex、cargo，让脚本停在那里，不会真的构建或替换。
-function withoutToolchain(): NodeJS.ProcessEnv {
+function withoutToolchain(locale?: string): NodeJS.ProcessEnv {
   const path = process.platform === "win32"
     ? [dirname(pwshPath()), join(process.env.SystemRoot ?? process.env.windir!, "System32")].join(";")
     : "/usr/bin:/bin";
@@ -37,6 +37,10 @@ function withoutToolchain(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(process.env)) if (name.toUpperCase() !== "PATH") env[name] = value;
   env.PATH = path;
+  if (locale) {
+    for (const name of ["LC_ALL", "LANG", "LC_CTYPE"]) delete env[name];
+    env.LC_CTYPE = locale;
+  }
   return env;
 }
 
@@ -70,13 +74,13 @@ const legacyLayout = {
   "scripts/cxb.js": "x", [brokerFile]: "x", "skill/cxb/SKILL.md": "x", "prompts/run.md": "x", "bin/cxb": "x",
 };
 
-function expectAccepted(prefix: string, exists: boolean) {
+function expectAccepted(prefix: string, exists: boolean, locale?: string) {
   const before = exists ? listing(prefix) : [];
-  const result = install(prefix, withoutToolchain());
+  const result = install(prefix, withoutToolchain(locale));
   const output = `${result.stdout}${result.stderr}`;
   expect(result.status).not.toBe(0);
   expect(output).not.toContain("没有 cxb 安装标记");
-  expect(output).toContain("缺少");
+  expect(output).toContain("缺少 bun、codex、cargo");
   if (exists) expect(listing(prefix)).toEqual(before);
   else expect(existsSync(prefix)).toBe(false);
 }
@@ -98,4 +102,9 @@ const unixTest = process.platform === "win32" ? test.skip : test;
 unixTest("macOS 留下的 .DS_Store 不算外来条目：旧安装布局与只有 .DS_Store 的目录都可以安装", () => {
   expectAccepted(prefixWith({ ...legacyLayout, ".DS_Store": "x" }), true);
   expectAccepted(prefixWith({ ".DS_Store": "x" }), true);
+}, 60_000);
+
+// macOS 自带 bash 3.2 在 UTF-8 locale 下会把紧跟在 $name 后的中文字节当成变量名的一部分。
+unixTest("UTF-8 locale 下缺多个依赖时非零退出并列出全部缺失项", () => {
+  expectAccepted(prefixWith({}), true, process.platform === "darwin" ? "UTF-8" : "C.UTF-8");
 }, 60_000);
