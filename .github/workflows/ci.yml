@@ -1,0 +1,121 @@
+# 在 PR 与 main 上跑全量检查；本地只跑受影响的测试和 CI 覆盖不到的项目。
+name: Windows CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+# 同一引用只保留最新运行，避免旧提交继续占用 Windows 运行时间。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# 公开仓库按最小权限运行：只读代码，不授予写权限，也不使用任何密钥。
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows 验证
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # 测试要求仓库外的长路径临时目录；Windows 作业使用固定目录，避免短文件名别名。
+      TEMP: C:\cxb-ci-tmp
+      TMP: C:\cxb-ci-tmp
+      # 公开日志不使用终端颜色，便于阅读与检索。
+      CARGO_TERM_COLOR: never
+      # 固定 Rust MSVC 工具链版本，避免运行器默认 stable 版本漂移。
+      RUST_TOOLCHAIN: 1.98.1-x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: 准备测试临时目录
+        run: New-Item -ItemType Directory -Force -Path C:\cxb-ci-tmp | Out-Null
+
+      - name: 检出代码
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: 缓存 Cargo 依赖与构建产物
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            broker-rs/target
+          key: ${{ runner.os }}-cargo-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('broker-rs/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ env.RUST_TOOLCHAIN }}-
+
+      - name: 配置 Rust 工具链
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolchain = $env:RUST_TOOLCHAIN
+          rustup toolchain install $toolchain --profile minimal -c clippy,rustfmt --default
+          if ($LASTEXITCODE -ne 0) { throw "rustup 安装 $toolchain 失败：$LASTEXITCODE" }
+          rustc -V
+          cargo -V
+
+      - name: 安装 Bun 1.4.5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $version = '1.4.5'
+          $expected = '815ab45ec7f549abf87e6869584b506eab088e24225683957b7e150b47d6de30'
+          $zip = Join-Path $env:RUNNER_TEMP 'bun-windows-x64.zip'
+          $dest = Join-Path $env:RUNNER_TEMP "bun-$version"
+          $url = "https://github.com/oven-sh/bun/releases/download/bun-v$version/bun-windows-x64.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Bun $version 校验和不匹配：$actual" }
+          Expand-Archive -Path $zip -DestinationPath $dest -Force
+          $bin = Join-Path $dest 'bun-windows-x64'
+          if (-not (Test-Path (Join-Path $bin 'bun.exe'))) { throw 'Bun 解包结果缺少 bun.exe' }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          & (Join-Path $bin 'bun.exe') --version
+
+      - name: 检查 Rust 格式
+        working-directory: broker-rs
+        run: cargo fmt --check
+
+      - name: 运行 Rust 静态检查
+        working-directory: broker-rs
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: 编译调试版 broker
+        working-directory: broker-rs
+        run: cargo build
+
+      - name: 运行 Rust 单元测试
+        working-directory: broker-rs
+        run: cargo test --lib
+
+      - name: 安装 TypeScript 依赖
+        run: bun install --frozen-lockfile
+
+      - name: 运行 TypeScript 类型检查
+        run: bun run typecheck
+
+      - name: 运行 src/cxb 分片测试
+        env:
+          CXB_BROKER_BIN: ${{ github.workspace }}\broker-rs\target\debug\cxb-broker.exe
+        run: bun run test:shards
+
+      - name: 运行 src/cxb 之外的 Bun 测试
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Get-Location).ProviderPath
+          $cxb = Join-Path $root 'src\cxb'
+          $tests = @(Get-ChildItem -Path (Join-Path $root 'src') -Recurse -File -Filter '*.test.ts' |
+            Where-Object { -not $_.FullName.StartsWith($cxb + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) } |
+            ForEach-Object { [IO.Path]::GetRelativePath($root, $_.FullName) })
+          if ($tests.Count -eq 0) { throw '未找到 src/cxb 之外的 Bun 测试文件' }
+          bun test @tests
