@@ -246,7 +246,8 @@ check_install_prefix() {
     entries=("$prefix"/*)
     eval "$restore"
     local foreign=0 owned=0
-    for entry in "${entries[@]}"; do
+    # bash 3.2 在 set -u 下展开空数组会报 unbound variable，空目录时 entries 为空。
+    for entry in ${entries[@]+"${entries[@]}"}; do
         case ${entry##*/} in
             .DS_Store) ;;
             scripts|prompts|skill|bin) owned=1 ;;
