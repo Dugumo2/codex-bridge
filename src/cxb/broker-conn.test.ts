@@ -313,6 +313,8 @@ test("缺失管道实测为 ENOENT；拉起真 broker、握手、复用后关闭
   expect(first.launched).toBe(true);
   expect(first.handshake).toMatchObject({ brokerVersion: BROKER_VERSION, protocolVersion: 1, server: { kind: "private" } });
   expect(Number.isSafeInteger(first.handshake.epoch)).toBe(true);
+  const pidRecord = join(tempDir, "mock-pids");
+  await until(() => fs.existsSync(pidRecord) && fs.readFileSync(pidRecord, "utf8").trim().length > 0, 2000);
   const second = await connect();
   expect(second.launched).toBe(false);
   expect(second.handshake.epoch).toBe(first.handshake.epoch);
