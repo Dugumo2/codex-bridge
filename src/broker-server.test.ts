@@ -5,7 +5,7 @@
 
 import { describe, expect, test, beforeAll, beforeEach, afterEach } from "bun:test";
 import net from "node:net";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { Subprocess } from "bun";
@@ -1731,7 +1731,7 @@ setInterval(() => {}, 1000);
 
   describe("socket permissions", () => {
     // A named pipe is not a filesystem object and carries no mode.
-    test.skipIf(!IS_UNIX)("socket file has restrictive permissions (0o700)", async () => {
+    test.skipIf(!IS_UNIX)("socket file has restrictive permissions (0o600)", async () => {
 
       const sockPath = testSocketPath(tempDir);
       const endpoint = endpointFor(sockPath);
@@ -1742,11 +1742,9 @@ setInterval(() => {}, 1000);
 
       try {
         const stats = statSync(sockPath);
-        // Socket permission bits — the file mode should have 0o700
-        // On Linux, socket files may have 0o755 or similar, but the
-        // chmodSync(path, 0o700) should set the permission bits.
+        // Unix domain socket 只需要属主读写；broker 明确收紧为 0600。
         const permBits = stats.mode & 0o777;
-        expect(permBits).toBe(0o700);
+        expect(permBits).toBe(0o600);
       } finally {
         proc.kill();
       }
@@ -2658,8 +2656,16 @@ setInterval(() => {}, 1000);
       const endpoint = endpointFor(sockPath);
       const mockDir = createMockCodex(tempDir);
 
-      // Create a stale socket file
-      writeFileSync(sockPath, "stale");
+      // 制造崩溃残留的 Unix 套接字：正常关闭监听者会顺手删文件，必须强杀监听进程。
+      const stale = Bun.spawn([process.execPath, "-e",
+        `require("net").createServer().listen(${JSON.stringify(sockPath)})`], {
+        stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true,
+      });
+      spawnedProcesses.push(stale);
+      await waitFor(() => existsSync(sockPath));
+      stale.kill("SIGKILL");
+      await stale.exited;
+      expect(existsSync(sockPath)).toBe(true);
 
       const proc = spawnBroker(endpoint, mockDir);
       await waitForSocket(sockPath);

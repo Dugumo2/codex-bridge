@@ -35,9 +35,12 @@ pub fn run(config: ServeConfig, launched_breakaway: Option<bool>) -> Result<i32,
 }
 
 /// Unix 信号走 core 邮箱，和空闲关闭进入同一条正常关闭流程。
-/// 在 core 启动前安装：启动期间收到的信号会先排在邮箱里，core 一运行就处理。
+/// 启动期间也通知启动流程停止等待：否则一个不应答握手的 app-server 会让 SIGTERM 排队到 core 启动之后。
 #[cfg(unix)]
-fn spawn_signal_shutdown(mailbox: mpsc::UnboundedSender<CoreMsg>) {
+fn spawn_signal_shutdown(
+    mailbox: mpsc::UnboundedSender<CoreMsg>,
+    startup_shutdown: std::sync::Arc<tokio::sync::Notify>,
+) {
     use tokio::signal::unix::{signal, SignalKind};
 
     fn stream(kind: SignalKind, label: &str) -> Option<tokio::signal::unix::Signal> {
@@ -63,6 +66,7 @@ fn spawn_signal_shutdown(mailbox: mpsc::UnboundedSender<CoreMsg>) {
             _ = hangup.as_mut().unwrap().recv() => "SIGHUP",
         };
         tracing::info!(signal = received, "收到关闭信号，broker 正常关闭");
+        startup_shutdown.notify_one();
         let _ = mailbox.send(CoreMsg::ShutdownRequested);
     });
 }
@@ -104,7 +108,9 @@ async fn serve(config: ServeConfig, launched_breakaway: Option<bool>) -> Result<
         let _ = conn_mailbox.send(CoreMsg::Conn(ev));
     });
     #[cfg(unix)]
-    spawn_signal_shutdown(mailbox.clone());
+    let startup_shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
+    #[cfg(unix)]
+    spawn_signal_shutdown(mailbox.clone(), startup_shutdown.clone());
     tracing::info!(endpoint = %transport_name, idle_timeout_ms = config.idle_timeout.as_millis() as u64, "已占用本机端点，等待 app-server 握手");
 
     let options = PrivateOptions {
@@ -118,10 +124,23 @@ async fn serve(config: ServeConfig, launched_breakaway: Option<bool>) -> Result<
     }
     let resolved = select::resolve(&server_env);
     tracing::info!(mode = ?resolved.mode, source = %resolved.source, socket = %resolved.socket_path.display(), "选定 app-server 接入方式");
-    let (connection, storage) = tokio::join!(
-        select::connect_app_server(&resolved, options),
-        open_store(&config, &endpoint, mailbox.clone(), &parent_job)
-    );
+    let startup = async {
+        tokio::join!(
+            select::connect_app_server(&resolved, options),
+            open_store(&config, &endpoint, mailbox.clone(), &parent_job)
+        )
+    };
+    #[cfg(unix)]
+    let (connection, storage) = tokio::select! {
+        _ = startup_shutdown.notified() => {
+            tracing::info!("启动期间收到关闭信号，取消 app-server 握手");
+            accept.stop().await;
+            return Ok(0);
+        }
+        result = startup => result,
+    };
+    #[cfg(windows)]
+    let (connection, storage) = startup.await;
     let (store, loaded) = match storage {
         Ok(value) => value,
         Err(StoreError::Superseded { file }) => {

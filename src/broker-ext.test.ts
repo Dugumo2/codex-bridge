@@ -1591,7 +1591,8 @@ process.stdin.on("end", () => process.exit(0));
     await client.request("mock/finish", { threadId: "thread-q1", items: [] });
     await waitFor(() => runOf(home, "thread-q1")?.state === "ended" && runOf(home, "thread-q1")?.turns[0]?.ready === "pending");
     await waitFor(() => readLog(first.logPath).filter((e) => e.method === "thread/items/list").length === 1);
-    first.proc.kill();
+    // 这里必须模拟崩溃而不是正常关闭：Unix 的默认 SIGTERM 会走收尾流程，把待补读结果落成 unavailable。
+    first.proc.kill("SIGKILL");
     await first.proc.exited;
     await client.close().catch(() => undefined);
 
@@ -3090,11 +3091,15 @@ process.stdin.on("end", () => process.exit(0));
         ]) {
           expect(health).toHaveProperty(field);
         }
-        // 测试工具层直接启动 serve，没有经过 launch：实际脱离结果为 null；只查直接所属的 Job。
+        // 测试工具层直接启动 serve，没有经过 launch：实际脱离结果为 null。Windows 查直接所属的 Job；Unix 没有 Job 对象。
         const parentJob = (health as { parentJob: Record<string, unknown> }).parentJob;
-        expect(parentJob).toMatchObject({ breakaway: null, queryScope: "immediateJob" });
-        for (const field of ["inJob", "killOnClose", "breakawayAllowed"]) {
-          expect(typeof parentJob[field]).toBe("boolean");
+        if (process.platform === "win32") {
+          expect(parentJob).toMatchObject({ breakaway: null, queryScope: "immediateJob" });
+          for (const field of ["inJob", "killOnClose", "breakawayAllowed"]) {
+            expect(typeof parentJob[field]).toBe("boolean");
+          }
+        } else {
+          expect(parentJob).toMatchObject({ breakaway: null, breakawayAllowed: null, inJob: false, killOnClose: false, queryScope: "none" });
         }
         expect(health).toMatchObject({ protocolVersion: 1, claims: 0, pending: 0, storage: "ok" });
         expect(typeof (health as { survivesParentJob: unknown }).survivesParentJob).toBe("boolean");
