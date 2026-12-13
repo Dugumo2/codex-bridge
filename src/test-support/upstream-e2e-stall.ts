@@ -1,5 +1,5 @@
 /**
- * 真 broker＋仓库 CLI＋真实 Codex 0.160.0，仅访问本地脚本模型。
+ * 真 broker＋仓库 CLI＋指定版本真实 Codex，仅访问本地脚本模型。
  * --smoke 记录骨架行为并用显式用户停止释放挂起轮。
  */
 import assert from "node:assert/strict";
@@ -12,6 +12,7 @@ import { startStallModel, type StallModelScenario } from "./upstream-model-serve
 import { CLEANUP_MS, codexCommand, createUpstreamIsolation, removeIsolation, startManaged, stopManaged,
   verifyEffectiveConfig, within, type ManagedProcess } from "./upstream-isolation";
 import { writeCodexShim } from "./platform-fixtures";
+import { CODEX_CLI_VERSION_OUTPUT } from "./upstream-version";
 
 const REPORT = resolve(import.meta.dir, "../../.upstream-error-verify");
 interface CliResult { args: string[]; code: number | null; stdout: string; stderr: string }
@@ -63,7 +64,7 @@ export async function runStallE2e(scenario: StallModelScenario, mode: "smoke" | 
     Object.assign(isolation.env, { PATH: `${shim}${delimiter}${oldPath}`, CXB_BROKER_BIN: bin });
     const workspace = resolveWorkspace(isolation.cwd, isolation.env);
     const version = startManaged(codexCommand(["--version"]), isolation); processes.push(version);
-    await within(version.closed, remaining(5000), "真实版本查询"); result.version = version.output().stdout.trim(); assert.equal(result.version, "codex-cli 0.160.0");
+    await within(version.closed, remaining(5000), "真实版本查询"); result.version = version.output().stdout.trim(); assert.equal(result.version, CODEX_CLI_VERSION_OUTPUT);
     const broker = startManaged([bin, "serve", "--endpoint", workspace.endpoint, "--cwd", isolation.cwd, "--idle-timeout", "120000"], isolation); processes.push(broker);
     connection = await openStallRpc(workspace.pipePath, Date.now() + remaining(12_000)); const rpc = connection.rpc;
     rpc.onAny((method, params) => result.events.push({ at: Date.now(), method, params }));

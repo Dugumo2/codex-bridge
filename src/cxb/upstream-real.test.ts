@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import type { RealTrace } from "../test-support/upstream-real";
 import type { UpstreamScenario } from "../test-support/upstream-model-server";
+import { CODEX_CLI_VERSION, CODEX_CLI_VERSION_OUTPUT } from "../test-support/upstream-version";
 
 const enabled = process.env.CXB_UPSTREAM_REAL === "1";
 const suite = enabled ? describe : describe.skip;
@@ -11,7 +12,7 @@ const retryInfo = (status: number | null) => ({ responseStreamDisconnected: { ht
 const finalInfo = (status: number) => ({ httpConnectionFailed: { httpStatusCode: status } });
 
 function assertTrace(trace: RealTrace) {
-  expect(trace.version).toBe("codex-cli 0.160.0");
+  expect(trace.version).toBe(CODEX_CLI_VERSION_OUTPUT);
   expect(trace.failure).toBeUndefined();
   expect(trace.cleaned).toBe(true);
   expect(trace.isolation.configVerified).toBe(true);
@@ -77,7 +78,7 @@ export const REAL_CATEGORY_EXPECTATIONS = [
   { scenario: "sse429-long", retryCategory: "unknown", finalCategory: null, requests: 1 },
 ] as const;
 
-suite("真实 0.160.0 上游报错（全流量本地隔离）", () => {
+suite(`真实 ${CODEX_CLI_VERSION} 上游报错（全流量本地隔离）`, () => {
   test("环境采用白名单，凭证、代理和共享选择不继承", async () => {
     const { isolatedEnvironment } = await import("../test-support/upstream-isolation");
     const root = join(tmpdir(), "upstream-white-list-test");
@@ -142,13 +143,23 @@ suite("真实 0.160.0 上游报错（全流量本地隔离）", () => {
     for (const event of errors(trace).slice(0, 5)) expect(event.message.params.error.additionalDetails).toContain(`scripted HTTP ${status}`);
   }, 45_000);
 
-  for (const scenario of ["429", "429-long"] as const) test(`${scenario}：HTTP 429 直接终止，不做外层重试`, async () => {
+  test("429：无 Retry-After 时直接终止，不做外层重试", async () => {
     const { runUpstreamReal } = await import("../test-support/upstream-real");
-    const trace = await runUpstreamReal(scenario); assertTrace(trace);
+    const trace = await runUpstreamReal("429"); assertTrace(trace);
     expect(trace.requests).toHaveLength(1); expect(errors(trace).map((event) => event.message.params.willRetry)).toEqual([false]);
     assertFailed(trace, { responseTooManyFailedAttempts: { httpStatusCode: 429 } });
     expect(trace.completed?.durationMs).toBeLessThan(5000);
   }, 45_000);
+
+  test("429-long：Retry-After 让重试等待服务端期限，interrupt 可打断", async () => {
+    const { runUpstreamReal } = await import("../test-support/upstream-real");
+    const trace = await runUpstreamReal("429-long", { interruptOn: "retry", interruptDelayMs: 1200, traceName: "429-long-interrupt", deadlineMs: 25_000 }); assertTrace(trace);
+    expect(trace.requests).toHaveLength(1); assertRetries(trace, 1, 429); expect(errors(trace)).toHaveLength(1);
+    expect(trace.interrupt?.requestsAtSent).toBe(1);
+    expect(trace.completed?.status).toBe("interrupted"); expect(trace.completed?.error).toBeNull();
+    expect(trace.interrupt!.acknowledgedAt! - trace.interrupt!.sentAt).toBeLessThan(5000);
+    expect(trace.interrupt!.completedAt! - trace.interrupt!.sentAt).toBeLessThan(5000);
+  }, 40_000);
 
   test("额度类 429：usageLimitExceeded 字符串，HTTP 码不保留", async () => {
     const { runUpstreamReal } = await import("../test-support/upstream-real");

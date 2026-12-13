@@ -1,5 +1,5 @@
 /**
- * 真实 0.160.0 app-server/core + 真 broker + 本地脚本模型。
+ * 指定版本真实 app-server/core + 真 broker + 本地脚本模型。
  * 用法：bun src/test-support/subagent-join-real-protocol.ts --app-server <本机构建产物> --report <JSON路径>
  * 缺产物/版本不符/协议失败均写「未覆盖」且退出2。仅模拟模型决定，不伪造线程或完成事件。
  * 延迟 core 邮箱投递需要上游测试钩子；外部协议无法设置，该项单独记未覆盖。
@@ -12,6 +12,7 @@ import { createScriptedModel, markerInEvidence, type ScriptedOptions } from "./s
 import { ASK_INSTRUCTIONS, ASK_RULES, SUBAGENT_RULES } from "../cxb/ask-instructions";
 import { killSpawnedProcess } from "./process-identity";
 import type { Subprocess } from "bun";
+import { CODEX_CLI_VERSION } from "./upstream-version";
 
 const args = process.argv.slice(2);
 const arg = (name: string) => args[args.indexOf(name) + 1];
@@ -173,12 +174,12 @@ const cases: Array<[string, ScriptedOptions, ("cold" | "loaded")?]> = [
   ["v1-context-cold", { version: "v1", contextOnly: true }, "cold"], ["v2-context-loaded", { version: "v2", contextOnly: true }, "loaded"],
 ];
 if (!existsSync(binary)) {
-  for (const [name] of cases) results.push({ name, status: "未覆盖", blocker: `指定0.160.0 app-server产物不存在：${binary}` });
+  for (const [name] of cases) results.push({ name, status: "未覆盖", blocker: `指定${CODEX_CLI_VERSION} app-server产物不存在：${binary}` });
 } else {
   const proc = Bun.spawn([binary, "--version"], { stdout: "pipe", stderr: "pipe", windowsHide: true });
   const timer = setTimeout(() => proc.kill(), 5000);
   const version = await new Response(proc.stdout).text(); await proc.exited; clearTimeout(timer);
-  if (!version.includes("0.160.0")) for (const [name] of cases) results.push({ name, status: "未覆盖", blocker: `版本核实失败：${version.trim()}` });
+  if (!version.includes(CODEX_CLI_VERSION)) for (const [name] of cases) results.push({ name, status: "未覆盖", blocker: `版本核实失败：${version.trim()}` });
   else for (const [name, options, resume] of cases) await run(name, options, resume);
 }
 results.push({ name: "delayed-core-delivery", status: "未覆盖", blocker: "公开JSON-RPC不暴露core邮箱投递栅栏。须在指定源码 core/src/agent/control/completion.rs::notify_parent_of_terminal_turn 的 send_inter_agent_communication 前增加仅测试钩子；外部扣通知不能替代此验证。" });

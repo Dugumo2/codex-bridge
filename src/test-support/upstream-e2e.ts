@@ -1,5 +1,5 @@
 /**
- * 真 broker＋本仓库 cxb CLI＋真实 Codex 0.160.0＋本地脚本模型。
+ * 真 broker＋本仓库 cxb CLI＋指定版本真实 Codex＋本地脚本模型。
  * --smoke 先验收隔离、真实私有上游、退出码和 ok 输出；不带该参数时验收诊断契约。
  * PowerShell：$env:CXB_BROKER_BIN='<编译目录>\debug\cxb-broker.exe'; bun src/test-support/upstream-e2e.ts --smoke
  */
@@ -13,6 +13,7 @@ import { startUpstreamModel, OK_TEXT, type UpstreamScenario } from "./upstream-m
 import { TRACE_ROOT, CLEANUP_MS, codexCommand, createUpstreamIsolation, startManaged, stopManaged, removeIsolation,
   verifyEffectiveConfig, within, type ManagedProcess } from "./upstream-isolation";
 import { writeCodexShim } from "./platform-fixtures";
+import { CODEX_CLI_VERSION_OUTPUT } from "./upstream-version";
 
 type Scenario = "ok" | "401-then-ok" | "429";
 interface CliResult { args: string[]; code: number | null; stdout: string; stderr: string }
@@ -81,7 +82,7 @@ export async function runUpstreamE2e(scenario: Scenario, mode: "smoke" | "contra
   };
   try {
     const version = startManaged(codexCommand(["--version"]), isolation); processes.push(version);
-    await within(version.closed, 5000, "E2E Codex 版本"); assert.equal(version.output().stdout.trim(), "codex-cli 0.160.0");
+    await within(version.closed, 5000, "E2E Codex 版本"); assert.equal(version.output().stdout.trim(), CODEX_CLI_VERSION_OUTPUT);
     const broker = startManaged([bin, "serve", "--endpoint", workspace.endpoint, "--cwd", isolation.cwd, "--idle-timeout", "60000"], isolation);
     processes.push(broker);
     connection = await openRpc(workspace.pipePath, Math.min(deadline, Date.now() + 10_000)); rpc = connection.rpc;

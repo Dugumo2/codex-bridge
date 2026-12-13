@@ -1,9 +1,10 @@
-/** 真实 Codex 0.160.0 的 stdio 驱动；重试和 interrupt 均不作传输改写。 */
+/** 真实 Codex 指定版本的 stdio 驱动；重试和 interrupt 均不作传输改写。 */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startUpstreamModel, type ModelRequest, type UpstreamScenario } from "./upstream-model-server";
 import { CLEANUP_MS, TRACE_ROOT, codexCommand, createUpstreamIsolation, removeIsolation, startManaged, stopManaged,
   verifyEffectiveConfig, within, type ManagedProcess } from "./upstream-isolation";
+import { CODEX_CLI_VERSION_OUTPUT } from "./upstream-version";
 
 export interface ProtocolEvent { at: number; elapsedMs: number; direction: "sent" | "received"; message: Record<string, any> }
 export interface RealTrace {
@@ -11,7 +12,7 @@ export interface RealTrace {
   isolation: { provider: string; baseUrl: string; supportsWebsockets: false; defaultRetries: true; configVerified: boolean;
     noProxy: "*"; controlledProxy: string; respectSystemProxy: false; systemProxyFallback: false };
   events: ProtocolEvent[]; requests: ModelRequest[]; violations: string[]; stderr: string;
-  threadId?: string; turnId?: string; interrupt?: { sentAt: number; acknowledgedAt?: number; completedAt?: number };
+  threadId?: string; turnId?: string; interrupt?: { sentAt: number; acknowledgedAt?: number; completedAt?: number; requestsAtSent?: number };
   completed?: Record<string, any>; failure?: string; cleaned?: boolean;
 }
 
@@ -67,7 +68,7 @@ export class UpstreamStdio {
   }
 }
 
-export interface RealOptions { deadlineMs?: number; traceName?: string; failures?: number; interruptOn?: "request" | "retry" }
+export interface RealOptions { deadlineMs?: number; traceName?: string; failures?: number; interruptOn?: "request" | "retry"; interruptDelayMs?: number }
 export async function runUpstreamReal(scenario: UpstreamScenario, options: RealOptions = {}): Promise<RealTrace> {
   const deadlineMs = options.deadlineMs ?? (scenario === "500" ? 70_000 : 30_000);
   const startedAt = Date.now(), deadline = startedAt + deadlineMs;
@@ -87,7 +88,7 @@ export async function runUpstreamReal(scenario: UpstreamScenario, options: RealO
     const version = startManaged(codexCommand(["--version"]), isolation);
     try { await within(version.closed, remaining(5000), "Codex 版本查询"); trace.version = version.output().stdout.trim(); }
     finally { await stopManaged(version); }
-    if (trace.version !== "codex-cli 0.160.0") throw new Error(`Codex 版本不符：${trace.version}`);
+    if (trace.version !== CODEX_CLI_VERSION_OUTPUT) throw new Error(`Codex 版本不符：${trace.version}`);
     proc = startManaged(codexCommand(["app-server"]), isolation);
     const rpc = new UpstreamStdio(proc, trace.events, startedAt);
     await rpc.request("initialize", { clientInfo: { name: "upstream-local-real", title: "上游本地复现", version: "1" }, capabilities: { experimentalApi: true } }, remaining());
@@ -105,7 +106,8 @@ export async function runUpstreamReal(scenario: UpstreamScenario, options: RealO
     if (options.interruptOn) {
       await rpc.until(() => options.interruptOn === "request" ? server.requests.length > 0
         : trace.events.some((e) => e.direction === "received" && e.message.method === "error" && e.message.params.willRetry === true), deadline, "中断触发信号");
-      trace.interrupt = { sentAt: Date.now() };
+      if (options.interruptDelayMs) await Bun.sleep(Math.min(options.interruptDelayMs, Math.max(0, deadline - Date.now())));
+      trace.interrupt = { sentAt: Date.now(), requestsAtSent: server.requests.length };
       await rpc.request("turn/interrupt", { threadId: trace.threadId, turnId: trace.turnId }, Math.min(5000, deadline - Date.now()));
       trace.interrupt.acknowledgedAt = Date.now();
     }
