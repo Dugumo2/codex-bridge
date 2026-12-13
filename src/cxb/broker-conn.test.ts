@@ -6,6 +6,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { config } from "../config";
+import * as harness from "../test-support/broker-harness";
 import { processGone, reapTestProcess, waitForProcessGone } from "../test-support/process-identity";
 import { brokerExeName, brokerVersionOf, connectBroker, resolveBrokerBin } from "./broker-conn";
 import { CxbError, type BrokerConnection, type ConnectOptions, type WorkspaceInfo } from "./contracts";
@@ -27,22 +28,6 @@ let timers: Set<ReturnType<typeof setTimeout>>;
 let children: childProcess.ChildProcess[];
 let clientStops: Array<() => Promise<void>>;
 let outputStreams: fs.WriteStream[];
-let harness: BrokerHarnessModule | null;
-
-type BrokerHarnessModule = typeof import("../test-support/broker-harness");
-let harnessLoading: Promise<BrokerHarnessModule | null> | undefined;
-
-function loadHarness(): Promise<BrokerHarnessModule | null> {
-  harnessLoading ??= import("../test-support/broker-harness").then(
-    (module) => module,
-    (error) => {
-      console.warn(`跳过真实 broker 用例：${error instanceof Error ? error.message : String(error)}`);
-      return null;
-    },
-  );
-  return harnessLoading;
-}
-
 const unixTest = process.platform === "win32" ? test.skip : test;
 const CLIENT_SETTLE_MS = 12_000;
 const CONNECTION_CLOSE_MS = 2000;
@@ -107,7 +92,7 @@ async function bounded<T>(promise: Promise<T>, timeoutMs = 5000): Promise<T> {
   } finally { clearTimeout(timer); }
 }
 
-beforeEach(async () => {
+beforeEach(() => {
   tempDir = fs.mkdtempSync(join(tmpdir(), "cxb-broker-conn-"));
   const root = join(tempDir, "工作区 有空格");
   const dataRoot = join(tempDir, "data");
@@ -132,20 +117,17 @@ beforeEach(async () => {
     if (child.pid) pids.add(child.pid);
     return child;
   }) as typeof execute);
-  harness = await loadHarness();
-  const mockDir = harness ? harness.createMockCodex(tempDir) : tempDir;
-  if (harness) {
-    // 模拟 app-server 也记录实际 PID；broker 的进程树回收后逐一核实。
-    const mockScript = join(mockDir, "codex-mock.ts");
-    fs.appendFileSync(mockScript, `\nimport { appendFileSync as recordPid } from "node:fs";\nrecordPid(${JSON.stringify(join(tempDir, "mock-pids"))}, String(process.pid) + "\\n");\n`);
-  }
+  const mockDir = harness.createMockCodex(tempDir);
+  // 模拟 app-server 也记录实际 PID；broker 的进程树回收后逐一核实。
+  const mockScript = join(mockDir, "codex-mock.ts");
+  fs.appendFileSync(mockScript, `\nimport { appendFileSync as recordPid } from "node:fs";\nrecordPid(${JSON.stringify(join(tempDir, "mock-pids"))}, String(process.pid) + "\\n");\n`);
   options = {
     workspace,
-    brokerBin: harness?.BROKER_BIN ?? resolve(import.meta.dir, "../../broker-rs/target/debug", brokerExeName()),
+    brokerBin: harness.BROKER_BIN,
     expectedBrokerVersion: BROKER_VERSION,
     timeoutMs: 15_000,
     idleTimeoutMs: 30_000,
-    env: { ...(harness ? privateEnv(harness.envWithPathPrefix(mockDir)) : privateEnv(process.env)), CXB_HOME: dataRoot, CODEX_HOME: codexHome },
+    env: { ...privateEnv(harness.envWithPathPrefix(mockDir)), CXB_HOME: dataRoot, CODEX_HOME: codexHome },
     log(line) {
       lines.push(line);
       const pid = /候选进程已拉起：pid=(\d+)/.exec(line);
@@ -308,7 +290,6 @@ test("缺失管道实测为 ENOENT；拉起真 broker、握手、复用后关闭
     socket.on("error", (error: NodeJS.ErrnoException) => { socket.destroy(); done(error.code); });
   }));
   expect(code).toBe("ENOENT");
-  if (!harness) return;
   const first = await connect();
   expect(first.launched).toBe(true);
   expect(first.handshake).toMatchObject({ brokerVersion: BROKER_VERSION, protocolVersion: 1, server: { kind: "private" } });
@@ -344,7 +325,6 @@ unixTest("Unix 残留套接字拒绝连接时按未运行拉起，最多三次",
 }, 10_000);
 
 test("空闲旧版本确认关闭并释放管道后替换为真 broker", async () => {
-  if (!harness) return;
   let shutdownParams: unknown;
   const server = await simulate((socket, message) => {
     if (message.method === "initialize") reply(socket, message, { ...handshake, brokerVersion: "0.0.0" });
@@ -443,7 +423,6 @@ test("旧 broker 接受关闭但未释放管道：等待总期限且不拉起", 
 }, 5000);
 
 test("替换后仍不匹配：返回退出码 12，不反复关闭重启", async () => {
-  if (!harness) return;
   const server = await simulate((socket, message) => {
     if (message.method === "initialize") reply(socket, message, { ...handshake, brokerVersion: "0.0.0" });
     if (message.method === "broker/shutdown") { reply(socket, message, {}); server.close(); socket.end(); }
@@ -487,8 +466,10 @@ test("查找顺序：显式路径、入口同目录、仓库开发产物；显�
   const originalArgv = process.argv[1];
   process.argv[1] = join(tempDir, "安装目录", "cxb.js");
   const explicit = join(tempDir, process.platform === "win32" ? "显式.exe" : "显式");
-  const installed = join(dirname(process.argv[1]), brokerExeName());
-  const development = resolve(import.meta.dir, "../../broker-rs/target/debug", brokerExeName());
+  const executable = process.platform === "win32" ? "cxb-broker.exe" : "cxb-broker";
+  expect(brokerExeName()).toBe(executable);
+  const installed = join(dirname(process.argv[1]), executable);
+  const development = resolve(import.meta.dir, "../../broker-rs/target/debug", executable);
   const found = new Set([explicit, installed, development]);
   const stat = spyOn(fs, "statSync").mockImplementation(((path: fs.PathLike) => {
     if (found.has(String(path))) return { isFile: () => true };
@@ -517,7 +498,6 @@ test("查找顺序：显式路径、入口同目录、仓库开发产物；显�
 
 test("显式路径必须是文件；真 broker 版本与 Cargo.toml 一致", async () => {
   expect(() => resolveBrokerBin({ CXB_BROKER_BIN: tempDir })).toThrow(CxbError);
-  if (!harness) return;
   expect(resolveBrokerBin({ CXB_BROKER_BIN: harness.BROKER_BIN })).toBe(resolve(harness.BROKER_BIN));
   expect(await brokerVersionOf(harness.BROKER_BIN)).toBe(BROKER_VERSION);
   expect(pids.size).toBe(1);
@@ -578,7 +558,6 @@ test("短期限超时后迟到回包不串入下一请求，通知与服务端�
 });
 
 test("另一 CLI 在重连暂停期间拉起新版：错过 ENOENT 的客户端仍成功复用", async () => {
-  if (!harness) return;
   let shutdowns = 0;
   const server = await simulate((socket, message) => {
     if (message.method === "initialize") reply(socket, message, { ...handshake, brokerVersion: "0.0.0" });
@@ -625,7 +604,6 @@ test("替换期间仍是同 epoch 的旧实例则继续握手退避，仅关闭�
 });
 
 test("拉起中取消：登记候选 PID，等待 launch 结束后返回中断且不再重连", async () => {
-  if (!harness) return;
   const client = startClient("取消拉起");
   const result = await client.finish();
   expect(result.result).toBe("INTERRUPTED");
@@ -675,7 +653,6 @@ test("预先取消不连接也不拉起；连接成功后 signal 不影响句柄
 });
 
 test("带大小写混合的服务选择污染环境仍只连接临时私有模拟服务器", async () => {
-  if (!harness) return;
   const env = privateEnv({
     ...options.env,
     cXb_SeRvEr: "shared", CXB_SERVER_SOCKET: "测试无效路径", cxb_server: "shared", cxb_SeRvEr_SoCkEt: "测试无效路径",

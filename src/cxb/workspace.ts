@@ -9,7 +9,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs, { realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { CxbError, CXB_HOME_ENV, type ResolveWorkspace } from "./contracts";
 
 /** 对齐 Rust canonicalize → 去掉开头的 \\?\；UNC 不能还原成普通双反斜杠。 */
@@ -34,26 +34,84 @@ export function normalizeCanonicalPath(normalized: string): string {
 const UNIX_SOCKET_PATH_MAX_BYTES = 104;
 
 /**
+ * 回退套接字名按数据根的规范形式计算：末尾斜杠、`.`、`..` 与已存在部分的符号链接不得得到不同端点，
+ * 否则同一份工作区存储会对应两个端点与两把锁。尚不存在的尾部按字面拼回。数据根内的直接路径本身就指向同一文件，不受影响。
+ */
+export function socketDataRoot(dataRoot: string): string {
+  const absolute = resolve(dataRoot);
+  const missing: string[] = [];
+  let current = absolute;
+  while (true) {
+    try { return join(realpathSync.native(current), ...missing.reverse()); }
+    catch {
+      const parent = dirname(current);
+      if (parent === current) return absolute;
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+function unixFallbackDirectory(uid: number): string {
+  return join("/tmp", `cxb-${uid}`);
+}
+
+function checkFallbackDirectory(directory: string, stats: fs.Stats, uid: number): void {
+  if (!stats.isDirectory() || stats.uid !== uid || (stats.mode & 0o777) !== 0o700) {
+    throw new CxbError("LOCAL_ERROR", `Unix 套接字回退目录不安全：${directory}（必须归当前用户所有且权限为 0700）`);
+  }
+}
+
+/**
  * Unix 上 broker 套接字的稳定路径。默认放在数据根内；超过 sun_path 上限时退回 /tmp 下按用户隔离的目录。
- * 回退目录已经存在时必须归当前用户所有且权限恰好是 0700；不存在时由 broker 创建并做同样核验。
+ * 回退目录已经存在时必须归当前用户所有且权限恰好是 0700；不存在时只返回地址，连接前由 `secureUnixSocketDirectory` 创建并核验。
  */
 export function unixBrokerSocketPath(dataRoot: string, key: string): string {
   const direct = join(dataRoot, "run", `${key}.sock`);
   if (Buffer.byteLength(direct, "utf8") < UNIX_SOCKET_PATH_MAX_BYTES) return direct;
   const uid = process.getuid!();
-  const directory = join("/tmp", `cxb-${uid}`);
-  let stats: ReturnType<typeof fs.lstatSync> | null = null;
+  const directory = unixFallbackDirectory(uid);
+  let stats: fs.Stats | null = null;
   try { stats = fs.lstatSync(directory); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       throw new CxbError("LOCAL_ERROR", `无法检查 Unix 套接字回退目录：${directory}`, { cause: error });
     }
   }
-  if (stats && (!stats.isDirectory() || stats.uid !== uid || (stats.mode & 0o777) !== 0o700)) {
-    throw new CxbError("LOCAL_ERROR", `Unix 套接字回退目录不安全：${directory}（必须归当前用户所有且权限为 0700）`);
-  }
-  const rootHash = createHash("sha256").update(dataRoot, "utf8").digest("hex").slice(0, 8);
+  if (stats) checkFallbackDirectory(directory, stats, uid);
+  const rootHash = createHash("sha256").update(socketDataRoot(dataRoot), "utf8").digest("hex").slice(0, 8);
   return join(directory, `${rootHash}-${key}.sock`);
+}
+
+/**
+ * 连接前确认 /tmp 回退目录归当前用户独占：`create` 时不存在就按 0700 创建，已存在则先核验、绝不改权限。
+ * 目录一旦通过核验，粘滞位的 /tmp 里别的用户既不能替换它也不能往里放套接字，之后的重试无需再查。
+ * 返回 false 表示目录不存在且未创建（只探测时，等同 broker 未运行）。不在回退目录里的套接字不处理。
+ */
+export function secureUnixSocketDirectory(socketPath: string, create: boolean): boolean {
+  if (process.platform === "win32") return true;
+  const uid = process.getuid!();
+  const directory = unixFallbackDirectory(uid);
+  if (dirname(socketPath) !== directory) return true;
+  if (create) {
+    try {
+      fs.mkdirSync(directory, { mode: 0o700 });
+      // umask 可能去掉属主位；只对本次新建的目录收紧权限。
+      fs.chmodSync(directory, 0o700);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw new CxbError("LOCAL_ERROR", `无法创建 Unix 套接字回退目录：${directory}`, { cause: error });
+      }
+    }
+  }
+  let stats: fs.Stats;
+  try { stats = fs.lstatSync(directory); }
+  catch (error) {
+    if (!create && (error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw new CxbError("LOCAL_ERROR", `无法检查 Unix 套接字回退目录：${directory}`, { cause: error });
+  }
+  checkFallbackDirectory(directory, stats, uid);
+  return true;
 }
 
 export const resolveWorkspace: ResolveWorkspace = (dir, env = process.env) => {

@@ -4,38 +4,23 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs, { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createRpcEndpoint } from "../rpc";
+import * as harness from "../test-support/broker-harness";
 import { CxbError } from "./contracts";
-import { canonicalWorkspacePath, normalizeCanonicalPath, resolveWorkspace, unixBrokerSocketPath } from "./workspace";
+import { canonicalWorkspacePath, normalizeCanonicalPath, resolveWorkspace, secureUnixSocketDirectory, unixBrokerSocketPath } from "./workspace";
 import { bounded, CLEANUP_HOOK_TIMEOUT_MS, cleanupTestResources, eventually, makeTemp, privateTestEnv, ProcessTracker } from "./test-fixtures/ws-test-support";
-
-type BrokerHarnessModule = typeof import("../test-support/broker-harness");
 
 let temporary: string;
 let processes: ProcessTracker;
 let env: NodeJS.ProcessEnv;
 let substMappings: Set<string>;
-let harness: BrokerHarnessModule | null;
-let harnessLoading: Promise<BrokerHarnessModule | null> | undefined;
 
-function loadHarness(): Promise<BrokerHarnessModule | null> {
-  harnessLoading ??= import("../test-support/broker-harness").then(
-    (module) => module,
-    (error) => {
-      console.warn(`跳过真实 broker 对照：${error instanceof Error ? error.message : String(error)}`);
-      return null;
-    },
-  );
-  return harnessLoading;
-}
-
-beforeEach(async () => {
+beforeEach(() => {
   temporary = makeTemp("cxb-workspace-");
   processes = new ProcessTracker();
   env = { ...privateTestEnv(), CXB_HOME: join(temporary, "data") };
   substMappings = new Set();
-  harness = await loadHarness();
 });
 
 afterEach(async () => {
@@ -114,8 +99,7 @@ async function connect(path: string): Promise<net.Socket> {
 }
 
 /** 真 broker 作为 Rust canonicalize/path_key 的对照，不重编 Rust，不连接真实 Codex。 */
-async function compareRust(dir: string): Promise<string | null> {
-  if (!harness) return null;
+async function compareRust(dir: string): Promise<string> {
   const workspace = resolveWorkspace(dir, env);
   const data = directory(`broker-data-${randomUUID()}`);
   const mock = harness.createMockCodex(directory(`mock-${randomUUID()}`));
@@ -279,6 +263,57 @@ for (const [label, stats] of [
   } finally { spy.mockRestore(); }
 });
 
+unixTest("Unix 回退套接字按规范化数据根计算：末尾斜杠、点段与符号链接得到同一端点", () => {
+  const key = "0123456789abcdef";
+  const real = join(directory("回退规范化"), "d".repeat(120));
+  mkdirSync(real);
+  const link = join("/tmp", `cxb-ws-root-link-${randomUUID()}`);
+  symlinkSync(real, link, "dir");
+  try {
+    const stats = mockFallbackStats({ isDirectory: true, uid: process.getuid!(), mode: 0o40700 });
+    try {
+      const canonical = unixBrokerSocketPath(real, key);
+      expect(dirname(canonical)).toBe(join("/tmp", `cxb-${process.getuid!()}`));
+      for (const alias of [`${real}/`, `${real}//`, join(real, ".") + "/.", `${real}/../${basename(real)}`, link, `${link}/`]) {
+        expect(unixBrokerSocketPath(alias, key)).toBe(canonical);
+      }
+      const rootHash = createHash("sha256").update(realpathSync.native(real), "utf8").digest("hex").slice(0, 8);
+      expect(basename(canonical)).toBe(`${rootHash}-${key}.sock`);
+    } finally { stats.mockRestore(); }
+  } finally { fs.unlinkSync(link); }
+});
+
+unixTest("Unix 连接前核验回退目录：只探测时不存在即视为未运行，需要时新建，已存在但不安全则拒绝且不改权限", () => {
+  const socket = join("/tmp", `cxb-${process.getuid!()}`, "0123abcd-0123456789abcdef.sock");
+  const missing = mockMissingFallbackDir();
+  const mkdir = spyOn(fs, "mkdirSync").mockImplementation((() => undefined) as unknown as typeof fs.mkdirSync);
+  const chmod = spyOn(fs, "chmodSync").mockImplementation((() => undefined) as unknown as typeof fs.chmodSync);
+  try {
+    expect(secureUnixSocketDirectory(socket, false)).toBe(false);
+    expect(mkdir).not.toHaveBeenCalled();
+  } finally { missing.mockRestore(); }
+  for (const stats of [
+    { isDirectory: true, uid: process.getuid!() + 1, mode: 0o40700 },
+    { isDirectory: true, uid: process.getuid!(), mode: 0o40777 },
+    { isDirectory: false, uid: process.getuid!(), mode: 0o120777 },
+  ]) {
+    mkdir.mockImplementation((() => { throw Object.assign(new Error("已存在"), { code: "EEXIST" }); }) as unknown as typeof fs.mkdirSync);
+    const spy = mockFallbackStats(stats);
+    try {
+      expect(() => secureUnixSocketDirectory(socket, true)).toThrow("必须归当前用户所有且权限为 0700");
+      expect(() => secureUnixSocketDirectory(socket, false)).toThrow("必须归当前用户所有且权限为 0700");
+      expect(chmod).not.toHaveBeenCalled();
+    } finally { spy.mockRestore(); }
+  }
+  mkdir.mockImplementation((() => undefined) as unknown as typeof fs.mkdirSync);
+  const safe = mockFallbackStats({ isDirectory: true, uid: process.getuid!(), mode: 0o40700 });
+  try {
+    expect(secureUnixSocketDirectory(socket, true)).toBe(true);
+    expect(chmod).toHaveBeenCalledTimes(1);
+  } finally { safe.mockRestore(); mkdir.mockRestore(); chmod.mockRestore(); }
+  expect(secureUnixSocketDirectory(join(temporary, "run", "0123456789abcdef.sock"), true)).toBe(true);
+});
+
 windowsTest("UNC 与扩展 UNC 的前缀规则保留 Rust 的 UNC 字面量", () => {
   // 纯字符串验证，避免无共享环境中的网络路径解析阻塞。
   const tail = "server\\share\\目录";
@@ -289,7 +324,6 @@ windowsTest("UNC 与扩展 UNC 的前缀规则保留 Rust 的 UNC 字面量", ()
 test("TS/Rust 对照：同仓库根与不同子目录", async () => {
   const root = initRepository();
   const a = await compareRust(root);
-  if (a === null) return;
   expect(await compareRust(join(root, "a"))).toBe(a);
   expect(await compareRust(join(root, "a", "b"))).toBe(a);
 }, 60000);
@@ -297,7 +331,6 @@ test("TS/Rust 对照：同仓库根与不同子目录", async () => {
 test("TS/Rust 对照：非仓库、空格与中文", async () => {
   const root = directory("混合 Case 与空格");
   const key = await compareRust(root);
-  if (key === null) return;
   if (process.platform === "win32") {
     expect(await compareRust(root.toLowerCase())).toBe(key);
     expect(await compareRust(root.replaceAll("\\", "/"))).toBe(key);
@@ -312,7 +345,6 @@ unixTest("TS/Rust 对照：/tmp 下的目录符号链接", async () => {
   symlinkSync(target, link, "dir");
   try {
     const key = await compareRust(link);
-    if (key === null) return;
     expect(await compareRust(target)).toBe(key);
   } finally {
     try { fs.unlinkSync(link); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }

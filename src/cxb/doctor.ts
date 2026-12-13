@@ -78,7 +78,12 @@ export async function runDiagnosticProcess(bin: string, args: string[], limit: D
   let child: ReturnType<typeof Bun.spawn>;
   try { child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
   catch (cause) { throw new CxbError("LOCAL_ERROR", "无法执行诊断程序", { cause }); }
-  const stop = () => { try { child.kill("SIGKILL"); } catch { /* 可能已经退出，仍等 exited 确认。 */ } };
+  // Unix 的 diag-exec 让诊断程序自成进程组，SIGKILL 会让它来不及结束这一组；先发 SIGTERM 让它收尾，
+  // 等待落定后仍未退出才补 SIGKILL。Windows 的 Job 随 diag-exec 退出关闭，直接结束即可。
+  const graceful = broker !== undefined && process.platform !== "win32";
+  let exited = false;
+  const kill = (signal: NodeJS.Signals) => { try { child.kill(signal); } catch { /* 可能已经退出，仍等 exited 确认。 */ } };
+  const stop = () => kill(graceful ? "SIGTERM" : "SIGKILL");
   const abort = () => stop();
   const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
   /** 每路读取是否仍未结束；一路先失败时另一路可能还挂着，要分别记录。 */
@@ -101,6 +106,7 @@ export async function runDiagnosticProcess(bin: string, args: string[], limit: D
   };
   limit.signal.addEventListener("abort", abort, { once: true });
   const outputs = [collect(child.stdout as ReadableStream<Uint8Array>, 0), collect(child.stderr as ReadableStream<Uint8Array>, 1)];
+  void child.exited.then(() => { exited = true; }, () => { exited = true; });
   const io = Promise.all([child.exited, ...outputs]);
   try {
     const [code, stdout, stderr] = await bounded(io, left() - FINAL_WAIT_MS, limit.signal);
@@ -122,6 +128,7 @@ export async function runDiagnosticProcess(bin: string, args: string[], limit: D
     // 收尾只在剩余期限内尽力等待，超时不覆盖原来的诊断错误。
     try { await bounded(Promise.allSettled([child.exited, ...outputs]), Math.max(1, Math.min(FINAL_WAIT_MS, left()))); }
     catch { /* 已按期限放弃等待。 */ }
+    if (graceful && !exited) kill("SIGKILL");
     if (statusFile) { try { unlinkSync(statusFile); } catch { /* 未写出或已删除。 */ } }
   }
 }

@@ -496,8 +496,7 @@ for (const cancel of [false, true]) test(`经 diag-exec 运行：${cancel ? "取
 
 // 经真 broker 的 diag-exec：先退出的诊断程序留下的后代由 Job 回收。
 test("经真 diag-exec 运行：诊断程序先退出、后代占着输出时，按期正常返回且后代已被结束", async () => {
-  let broker: string;
-  try { broker = resolveBrokerBin(); } catch (error) { console.warn(`跳过真 diag-exec 对照：${error instanceof Error ? error.message : String(error)}`); return; }
+  const broker = resolveBrokerBin();
   const file = join(h.dir, "pid");
   const started = performance.now();
   const output = await runDiagnosticProcess(process.execPath, [join(import.meta.dir, "test-fixtures", "diag-orphan.ts"), file],
@@ -509,8 +508,7 @@ test("经真 diag-exec 运行：诊断程序先退出、后代占着输出时，
   children.delete(pid);
 }, 15_000);
 test("经真 diag-exec 运行：诊断程序超时，整棵树被结束并报超时", async () => {
-  let broker: string;
-  try { broker = resolveBrokerBin(); } catch (error) { console.warn(`跳过真 diag-exec 对照：${error instanceof Error ? error.message : String(error)}`); return; }
+  const broker = resolveBrokerBin();
   const file = join(h.dir, "pid");
   const work = runDiagnosticProcess(process.execPath, [join(import.meta.dir, "test-fixtures", "doctor-hang.ts"), file],
     { timeoutMs: 6000, signal: new AbortController().signal }, broker);
@@ -518,6 +516,21 @@ test("经真 diag-exec 运行：诊断程序超时，整棵树被结束并报超
   const pid = Number(readFileSync(file, "utf8")); children.add(pid);
   await expect(bounded(work, 9000)).rejects.toMatchObject({ code: "TIMEOUT" });
   await waitForProcessGone(pid, 3000, "超时后子进程没有被结束");
+  children.delete(pid);
+}, 15_000);
+
+test("经真 diag-exec 运行：调用方取消时，诊断进程组随 diag-exec 一并结束", async () => {
+  const broker = resolveBrokerBin();
+  const file = join(h.dir, "pid");
+  const control = new AbortController();
+  const work = runDiagnosticProcess(process.execPath, [join(import.meta.dir, "test-fixtures", "doctor-hang.ts"), file],
+    { timeoutMs: 9000, signal: control.signal }, broker);
+  void work.catch(() => undefined);
+  await until(() => existsSync(file) && Number(readFileSync(file, "utf8")) > 0, 5000, "子进程没有登记 PID");
+  const pid = Number(readFileSync(file, "utf8")); children.add(pid);
+  control.abort();
+  await bounded(work.then(() => undefined, () => undefined), 9000);
+  await waitForProcessGone(pid, 3000, "取消后诊断子进程残留");
   children.delete(pid);
 }, 15_000);
 

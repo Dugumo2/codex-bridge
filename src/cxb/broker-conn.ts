@@ -16,6 +16,7 @@ import { safeSummary } from "./user-config";
 export { safeSummary } from "./user-config";
 import { createRpcEndpoint } from "../rpc";
 import { RpcError } from "../types";
+import { secureUnixSocketDirectory } from "./workspace";
 import {
   CXB_BROKER_BIN_ENV,
   CXB_PROTOCOL_VERSION,
@@ -222,6 +223,8 @@ export class BrokerNotRunning extends CxbError {
 export type ProbeConnectOptions = ConnectOptions & { probe?: boolean };
 
 export const connectBroker = async (opts: ProbeConnectOptions): Promise<BrokerConnection> => {
+  // 版本查询与连接之间回退目录可能被别的用户抢先创建；任何连接尝试之前都要先确认目录归本用户独占。
+  if (!secureUnixSocketDirectory(opts.workspace.pipePath, !opts.probe)) throw new BrokerNotRunning();
   const deadline = performance.now() + opts.timeoutMs;
   const timedOut = () => unavailable("连接 broker 已超过总期限，请稍后重试", undefined, true);
   const remaining = (cap = MAX_TIMER_MS) => {
