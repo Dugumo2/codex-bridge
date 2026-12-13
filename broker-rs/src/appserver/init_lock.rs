@@ -142,7 +142,6 @@ pub async fn acquire(codex_home: &Path, wait: Duration) -> InitGuard {
 #[cfg(unix)]
 fn lock_file_path(codex_home: &Path) -> Result<std::path::PathBuf, String> {
     use std::os::unix::fs::DirBuilderExt;
-    use std::os::unix::fs::MetadataExt;
     use std::os::unix::fs::PermissionsExt;
 
     let uid = unsafe { libc::getuid() };
@@ -163,7 +162,7 @@ fn lock_file_path(codex_home: &Path) -> Result<std::path::PathBuf, String> {
     if !metadata.file_type().is_dir() {
         return Err("初始化文件锁路径存在但不是目录".into());
     }
-    if metadata.uid() != uid || metadata.mode() & 0o777 != 0o700 {
+    if !crate::unix_dir::user_private_directory(&metadata, uid) {
         return Err("初始化文件锁目录必须归当前用户所有且权限为 0700".into());
     }
     Ok(dir.join(format!("init-{}.lock", home_hash(codex_home))))

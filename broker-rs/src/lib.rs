@@ -27,4 +27,6 @@ pub mod store;
 pub mod subagent_join;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(unix)]
+mod unix_dir;
 pub mod watchdog;

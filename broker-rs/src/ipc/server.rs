@@ -163,14 +163,8 @@ fn insecure_fallback(path: &std::path::Path) -> io::Error {
 
 #[cfg(unix)]
 fn check_fallback_directory(path: &std::path::Path) -> io::Result<()> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
     let metadata = std::fs::symlink_metadata(path)?;
-    let mode = metadata.permissions().mode() & 0o777;
-    if !metadata.file_type().is_dir()
-        || metadata.uid() != unsafe { libc::getuid() }
-        || mode != 0o700
-    {
+    if !crate::unix_dir::user_private_directory(&metadata, unsafe { libc::getuid() }) {
         return Err(insecure_fallback(path));
     }
     Ok(())
