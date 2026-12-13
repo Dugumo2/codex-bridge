@@ -132,6 +132,9 @@ impl Machine {
     fn stop_guard_member_has_forgotten_ancestor(&self, guard: &StopGuard, thread: &str) -> bool {
         let mut current = thread.to_owned();
         for _ in 0..=MAX_DEPTH {
+            if current == guard.root_thread {
+                return false;
+            }
             let Some(edge) = self.thread_relation(&current) else {
                 return false;
             };

@@ -36,6 +36,24 @@ fn confirmed_stop(shared: bool) -> Sim {
     s
 }
 
+fn confirmed_child_stop(shared: bool) -> Sim {
+    let mut s = confirmed_stop(shared);
+    discover_descendant(&mut s, C, WAKE, "丙");
+    let guard_id =
+        *s.m.trees
+            .aux
+            .guards
+            .keys()
+            .next()
+            .expect("确认后应留下看守");
+    let mut guard = s.m.trees.aux.guards[&guard_id].clone();
+    guard.root_thread = C.into();
+    guard.threads = BTreeSet::from([C.into(), "丙".into()]);
+    guard.forgotten.clear();
+    s.m.trees.aux.guards.insert(guard_id, guard);
+    s
+}
+
 /// 上游自动开轮：turn/started 的 turn 带 rootTurnId（沿用邮箱消息里的根轮）。
 fn auto_turn(s: &mut Sim, thread: &str, turn: &str, root: Option<Value>) -> Vec<Action> {
     s.turns
@@ -737,6 +755,51 @@ fn 看守不纳入以成员为父的非子代理线程() {
         interrupted(&subagent_actions, subagent, LATE),
         "子代理后代仍应补停"
     );
+}
+
+#[test]
+fn 看守根为子线程时遗忘其父线程不影响看守范围() {
+    for shared in [false, true] {
+        let mut s = confirmed_child_stop(shared);
+        let guard_id =
+            *s.m.trees
+                .aux
+                .guards
+                .keys()
+                .next()
+                .expect("确认后应留下看守");
+        assert_eq!(
+            s.m.trees.aux.guards[&guard_id].root_thread, C,
+            "共享={shared}：看守根应是被停止的子线程"
+        );
+
+        s.notify(json!({"method": "thread/deleted", "params": {"threadId": P}}));
+        assert!(
+            s.m.trees.aux.guards[&guard_id].forgotten.contains(P),
+            "共享={shared}：父线程应记入已遗忘集合"
+        );
+        assert!(
+            s.m.stop_guard_holds(C),
+            "共享={shared}：看守根本身仍应在看守内"
+        );
+        assert!(
+            s.m.stop_guard_holds("丙"),
+            "共享={shared}：看守根的后代仍应在看守内"
+        );
+
+        for (thread, turn) in [(C, "根线程停后轮"), ("丙", "后代停后轮")] {
+            let actions = auto_turn(&mut s, thread, turn, Some(json!(T)));
+            assert!(
+                interrupted(&actions, thread, turn),
+                "共享={shared}：{thread}的同根轮应补停"
+            );
+            assert_eq!(
+                late_write_outcomes(&actions, thread, turn).first(),
+                Some(&LateTurnOutcome::Stopping),
+                "共享={shared}：{thread}应写入补停中诊断"
+            );
+        }
+    }
 }
 
 #[test]
