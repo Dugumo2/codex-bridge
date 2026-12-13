@@ -1,6 +1,6 @@
 //! 整树停止确认之后，成员线程上同根的自动开轮仍须补停。
 use super::*;
-use crate::claim::{TimerKey, MAX_HISTORY};
+use crate::claim::{TimerKey, ENDED_PER_THREAD, MAX_HISTORY};
 use crate::relations::RelationKind;
 use crate::runs::LateTurnOutcome;
 use crate::stop::late_turn::STOP_GUARD_HOLD_MS;
@@ -930,6 +930,134 @@ fn 结算与解除撤销在途核实读取() {
         assert!(
             status_read_canceled(&s, &actions, read_id),
             "{path}后应撤销在途核实读取 {read_id}"
+        );
+    }
+}
+
+#[test]
+fn 同线程已结束轮被挤出记录后重放开始不补停() {
+    for shared in [false, true] {
+        let mut s = confirmed_stop(shared);
+        assert!(
+            s.m.records
+                .get(C)
+                .is_some_and(|record| record.ended_turns.iter().any(|turn| turn == WAKE)),
+            "共享={shared}：整树停止中被中断的子轮应已登记结束"
+        );
+        for index in 0..=ENDED_PER_THREAD {
+            s.turn_completed(C, &format!("挤出轮{index}"), "completed");
+        }
+        assert!(
+            s.m.records
+                .get(C)
+                .is_some_and(|record| !record.ended_turns.iter().any(|turn| turn == WAKE)),
+            "共享={shared}：同线程容量淘汰应挤出原轮"
+        );
+
+        let actions = auto_turn(&mut s, C, WAKE, Some(json!(T)));
+        assert!(
+            !interrupted(&actions, C, WAKE),
+            "共享={shared}：已结束轮重放不应再次中断"
+        );
+        assert!(
+            late_entry(&s, C, WAKE).is_none(),
+            "共享={shared}：已结束轮重放不应新增补停诊断"
+        );
+    }
+}
+
+#[test]
+fn 全局淘汰清空已结束轮后重放开始不补停() {
+    for shared in [false, true] {
+        let mut s = confirmed_stop(shared);
+        // `mark_ended` 是私有函数；直接清空是在模拟全局历史超限时清空最早线程整个 `ended_turns` 的淘汰路径。
+        s.m.records
+            .get_mut(C)
+            .expect("成员线程记录存在")
+            .ended_turns
+            .clear();
+
+        let actions = auto_turn(&mut s, C, WAKE, Some(json!(T)));
+        assert!(
+            !interrupted(&actions, C, WAKE),
+            "共享={shared}：已结束轮重放不应再次中断"
+        );
+        assert!(
+            late_entry(&s, C, WAKE).is_none(),
+            "共享={shared}：已结束轮重放不应新增补停诊断"
+        );
+    }
+}
+
+#[test]
+fn 看守期间结束的轮被挤出后重放开始不补停() {
+    for shared in [false, true] {
+        let mut s = confirmed_stop(shared);
+        let turn = "看守中结束轮";
+        s.turn_completed(C, turn, "completed");
+        assert!(
+            s.m.records
+                .get(C)
+                .is_some_and(|record| record.ended_turns.iter().any(|ended| ended == turn)),
+            "共享={shared}：看守期间结束的轮应先登记"
+        );
+        s.m.records
+            .get_mut(C)
+            .expect("成员线程记录存在")
+            .ended_turns
+            .clear();
+
+        let actions = auto_turn(&mut s, C, turn, Some(json!(T)));
+        assert!(
+            !interrupted(&actions, C, turn),
+            "共享={shared}：看守期间已结束轮重放不应再次中断"
+        );
+        assert!(
+            late_entry(&s, C, turn).is_none(),
+            "共享={shared}：看守期间已结束轮重放不应新增补停诊断"
+        );
+    }
+}
+
+#[test]
+fn 确认后发现的后代已结束轮被挤出后重放开始不补停() {
+    for shared in [false, true] {
+        let mut s = confirmed_stop(shared);
+        let descendant = "丁";
+        let old_turn = "丁旧轮";
+        s.turn_completed(descendant, old_turn, "completed");
+        assert!(
+            s.m.records
+                .get(descendant)
+                .is_some_and(|record| record.ended_turns.iter().any(|turn| turn == old_turn)),
+            "共享={shared}：后代纳入前应已有已结束轮"
+        );
+        discover_descendant(&mut s, C, WAKE, descendant);
+
+        let new_turn = "丁新轮";
+        let first = auto_turn(&mut s, descendant, new_turn, Some(json!(T)));
+        assert!(
+            interrupted(&first, descendant, new_turn),
+            "共享={shared}：新后代同根新轮应照常补停"
+        );
+        assert!(
+            guard_thread_held(&s, descendant),
+            "共享={shared}：新后代应纳入看守成员"
+        );
+        s.m.records
+            .get_mut(descendant)
+            .expect("后代线程记录存在")
+            .ended_turns
+            .clear();
+
+        let replay = auto_turn(&mut s, descendant, old_turn, Some(json!(T)));
+        assert!(
+            !interrupted(&replay, descendant, old_turn),
+            "共享={shared}：后代已结束轮重放不应再次中断"
+        );
+        assert!(
+            late_entry(&s, descendant, old_turn).is_none(),
+            "共享={shared}：后代已结束轮重放不应新增补停诊断"
         );
     }
 }

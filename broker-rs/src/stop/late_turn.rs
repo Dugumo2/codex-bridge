@@ -68,7 +68,7 @@ impl Machine {
         let root_thread = work.root_thread.clone();
         let mut threads = BTreeSet::from([root_thread.clone()]);
         threads.extend(self.tree_scope_members(tree_op).keys().cloned());
-        let guard = StopGuard {
+        let mut guard = StopGuard {
             run: self.trees.operations[&tree_op]
                 .request
                 .snapshot
@@ -86,6 +86,13 @@ impl Machine {
             reads: BTreeMap::new(),
             round: 0,
         };
+        for thread in guard.threads.clone() {
+            if let Some(record) = self.records.get(&thread) {
+                for turn in &record.ended_turns {
+                    guard.mark_handled(&thread, turn);
+                }
+            }
+        }
         self.trees.aux.guards.insert(tree_op, guard);
         let replaced: Vec<u64> = self
             .trees
@@ -210,7 +217,14 @@ impl Machine {
         };
         let key = (thread.to_owned(), turn.to_owned());
         if let Some(guard) = self.trees.aux.guards.get_mut(&guard_id) {
-            guard.threads.insert(thread.to_owned());
+            let inserted = guard.threads.insert(thread.to_owned());
+            if inserted {
+                if let Some(record) = self.records.get(thread) {
+                    for ended in &record.ended_turns {
+                        guard.mark_handled(thread, ended);
+                    }
+                }
+            }
             if guard.pending.contains_key(&key) || guard.handled.contains(&key) {
                 return;
             }
@@ -326,6 +340,18 @@ impl Machine {
         });
         if let Some(guard) = target {
             self.stop_guard_settle(guard, thread, turn, LateTurnOutcome::Stopped, None, actions);
+        }
+        let member_guards: Vec<u64> = self
+            .trees
+            .aux
+            .guards
+            .iter()
+            .filter_map(|(id, guard)| self.stop_guard_thread_in(guard, thread).then_some(*id))
+            .collect();
+        for guard_id in member_guards {
+            if let Some(guard) = self.trees.aux.guards.get_mut(&guard_id) {
+                guard.mark_handled(thread, turn);
+            }
         }
     }
 
