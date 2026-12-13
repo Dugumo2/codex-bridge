@@ -283,6 +283,35 @@ unixTest("Unix 回退套接字按规范化数据根计算：末尾斜杠、点�
   } finally { fs.unlinkSync(link); }
 });
 
+unixTest("Unix 直连还是回退按规范化数据根判断：长短不同的两种写法落在上限两侧时仍得到同一端点", () => {
+  const key = "0123456789abcdef";
+  const fixed = Buffer.byteLength(join("/", "run", `${key}.sock`), "utf8");
+  const uid = process.getuid!();
+  const created: string[] = [];
+  const named = (bytes: number, tag: string) => {
+    const prefix = join(realpathSync.native("/tmp"), `cxb-ws-${tag}-`);
+    return prefix + "x".repeat(bytes - fixed - Buffer.byteLength(prefix, "utf8"));
+  };
+  try {
+    // 真实目录走直连、长链接写法超过上限；以及反过来，短链接写法走直连、真实目录超过上限。
+    for (const [realBytes, linkBytes] of [[90, 110], [110, 90]]) {
+      const real = named(realBytes, `real${realBytes}`);
+      mkdirSync(real);
+      created.push(real);
+      const link = named(linkBytes, `link${linkBytes}`);
+      symlinkSync(real, link, "dir");
+      created.push(link);
+      const stats = mockFallbackStats({ isDirectory: true, uid, mode: 0o40700 });
+      try {
+        const expected = unixBrokerSocketPath(real, key);
+        expect(unixBrokerSocketPath(link, key)).toBe(expected);
+        if (realBytes < 104) expect(expected).toBe(join(real, "run", `${key}.sock`));
+        else expect(dirname(expected)).toBe(join("/tmp", `cxb-${uid}`));
+      } finally { stats.mockRestore(); }
+    }
+  } finally { for (const path of created.reverse()) fs.rmSync(path, { recursive: true, force: true }); }
+});
+
 unixTest("Unix 连接前核验回退目录：只探测时不存在即视为未运行，需要时新建，已存在但不安全则拒绝且不改权限", () => {
   const socket = join("/tmp", `cxb-${process.getuid!()}`, "0123abcd-0123456789abcdef.sock");
   const missing = mockMissingFallbackDir();

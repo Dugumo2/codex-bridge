@@ -35,7 +35,7 @@ const UNIX_SOCKET_PATH_MAX_BYTES = 104;
 
 /**
  * 回退套接字名按数据根的规范形式计算：末尾斜杠、`.`、`..` 与已存在部分的符号链接不得得到不同端点，
- * 否则同一份工作区存储会对应两个端点与两把锁。尚不存在的尾部按字面拼回。数据根内的直接路径本身就指向同一文件，不受影响。
+ * 否则同一份工作区存储会对应两个端点与两把锁。尚不存在的尾部按字面拼回。
  */
 export function socketDataRoot(dataRoot: string): string {
   const absolute = resolve(dataRoot);
@@ -67,7 +67,9 @@ function checkFallbackDirectory(directory: string, stats: fs.Stats, uid: number)
  * 回退目录已经存在时必须归当前用户所有且权限恰好是 0700；不存在时只返回地址，连接前由 `secureUnixSocketDirectory` 创建并核验。
  */
 export function unixBrokerSocketPath(dataRoot: string, key: string): string {
-  const direct = join(dataRoot, "run", `${key}.sock`);
+  // 直连还是回退也按规范形式判断：同一数据根的不同写法长度可能落在上限两侧。
+  const canonical = socketDataRoot(dataRoot);
+  const direct = join(canonical, "run", `${key}.sock`);
   if (Buffer.byteLength(direct, "utf8") < UNIX_SOCKET_PATH_MAX_BYTES) return direct;
   const uid = process.getuid!();
   const directory = unixFallbackDirectory(uid);
@@ -79,7 +81,7 @@ export function unixBrokerSocketPath(dataRoot: string, key: string): string {
     }
   }
   if (stats) checkFallbackDirectory(directory, stats, uid);
-  const rootHash = createHash("sha256").update(socketDataRoot(dataRoot), "utf8").digest("hex").slice(0, 8);
+  const rootHash = createHash("sha256").update(canonical, "utf8").digest("hex").slice(0, 8);
   return join(directory, `${rootHash}-${key}.sock`);
 }
 
