@@ -581,6 +581,43 @@ mod unix_tests {
         assert!(!pid_exists(descendant), "后代必须随进程组结束");
     }
 
+    #[tokio::test]
+    async fn 首领退出后仍按存活后代保留进程组() {
+        let mut tree = ChildTree::inherited();
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg("sleep 30 & echo $!; exit 0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        tree.prepare(&mut command);
+        let mut child = command.spawn().expect("启动进程组");
+        tree.attach(&child).expect("登记进程组");
+        let leader = child.id().expect("子进程尚未等待");
+        let mut stdout = BufReader::new(child.stdout.take().expect("标准输出管道"));
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(5), stdout.read_line(&mut line))
+            .await
+            .expect("后代编号必须按期输出")
+            .expect("读取后代编号");
+        let descendant: u32 = line.trim().parse().expect("后代编号必须是数字");
+        child.wait().await.expect("等待进程组首领");
+        tree.reaped(leader);
+
+        drop(tree);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while pid_exists(descendant) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let gone = !pid_exists(descendant);
+        if !gone {
+            unsafe { libc::kill(descendant as libc::pid_t, libc::SIGKILL) };
+        }
+        assert!(gone, "首领退出后仍存活的后代必须随进程组结束");
+    }
+
     #[test]
     fn 进程组已消失或已在收尾时不算结束失败() {
         assert!(kill_process_group_result(std::io::Error::from_raw_os_error(libc::ESRCH)).is_ok());
