@@ -173,3 +173,54 @@ pub(super) fn execute(args: &DiagArgs) -> Result<Outcome, String> {
         Ended::Failed(reason) => Err(reason),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn 信号退出按_shell_惯例折合退出码() {
+        for (signal, code) in [(libc::SIGTERM, 143), (libc::SIGKILL, 137)] {
+            let status = ExitStatus::from_raw(signal & 0x7f);
+            assert_eq!(
+                exit_outcome(status).unwrap(),
+                Outcome::Exited { exit_code: code }
+            );
+        }
+    }
+
+    #[test]
+    fn 进程组已消失或已在收尾时不算结束失败() {
+        assert!(kill_process_group_error(std::io::Error::from_raw_os_error(libc::ESRCH)).is_ok());
+        let eperm = kill_process_group_error(std::io::Error::from_raw_os_error(libc::EPERM));
+        if cfg!(target_os = "macos") {
+            assert!(eperm.is_ok(), "macOS 对已收到 SIGKILL 的进程组返回 EPERM");
+        } else {
+            assert!(eperm.is_err(), "其他 Unix 的 EPERM 必须保留为权限错误");
+        }
+    }
+
+    #[test]
+    fn 程序与参数中的空字符都被拒绝() {
+        for in_program in [false, true] {
+            let program = if in_program {
+                std::ffi::OsString::from_vec(vec![b'/', b't', b'm', b'p', 0])
+            } else {
+                std::ffi::OsString::from("/bin/sh")
+            };
+            let arg = if in_program {
+                std::ffi::OsString::from("有效参数")
+            } else {
+                std::ffi::OsString::from_vec(vec![b'a', 0, b'b'])
+            };
+            let args = DiagArgs {
+                timeout_ms: 100,
+                status_file: std::path::PathBuf::from("/tmp/status.json"),
+                command: vec![program, arg],
+            };
+            assert_eq!(validate_nul(&args).unwrap_err(), "程序路径或参数含空字符");
+        }
+    }
+}
