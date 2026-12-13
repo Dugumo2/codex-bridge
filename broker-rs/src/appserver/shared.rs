@@ -134,12 +134,16 @@ mod unix {
             assert!(attempt.await.unwrap_err().is_cancelled());
 
             let started = std::time::Instant::now();
-            let error = bounded(
-                Path::new("/tmp/cxb-connect-never.sock"),
-                std::future::pending::<std::io::Result<tokio::net::UnixStream>>(),
+            let result = tokio::time::timeout(
+                Duration::from_secs(5),
+                bounded(
+                    Path::new("/tmp/cxb-connect-never.sock"),
+                    std::future::pending::<std::io::Result<tokio::net::UnixStream>>(),
+                ),
             )
             .await
-            .unwrap_err();
+            .expect("连接阶段必须在自身期限内返回");
+            let error = result.unwrap_err();
             assert!(error.contains("超过 3 秒"), "实际错误：{error}");
             assert!(started.elapsed() >= Duration::from_secs(3));
         }
