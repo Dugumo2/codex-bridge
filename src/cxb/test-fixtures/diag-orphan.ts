@@ -5,7 +5,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 const pidFile = process.argv[2]!;
-spawn(process.execPath, [join(import.meta.dir, "doctor-hang.ts"), pidFile], { stdio: "inherit", detached: true, windowsHide: true }).unref();
+// Unix 后代必须留在诊断进程组内；detached 会让它另成一组，无法验证 diag-exec 的整组回收。
+spawn(process.execPath, [join(import.meta.dir, "doctor-hang.ts"), pidFile], { stdio: "inherit", detached: process.platform === "win32", windowsHide: true }).unref();
 const deadline = Date.now() + 5000;
 while (!existsSync(pidFile) && Date.now() < deadline) await Bun.sleep(20);
 process.stdout.write("父程序退出\n");

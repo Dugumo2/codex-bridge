@@ -253,6 +253,8 @@ let buffer = "";
 let turnCounter = 0;
 if (gateDir) setInterval(releaseLifecycle, 25);
 process.stdin.setEncoding("utf-8");
+// broker 被强杀后唯一的 Unix 收尾信号就是 stdin EOF；模拟上游必须与真实上游预期行为一致，不能靠周期性定时器残留。
+process.stdin.on("end", () => process.exit(0));
 process.stdin.on("data", (chunk: string) => {
   buffer += chunk;
   let idx: number;

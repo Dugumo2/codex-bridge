@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import childProcess from "node:child_process";
+import { mkdirSync } from "node:fs";
 import net from "node:net";
+import { dirname } from "node:path";
 import { BrokerNotRunning, connectBroker } from "./broker-conn";
 import { CXB_PROTOCOL_VERSION, type BrokerConnection } from "./contracts";
 import { DoctorHarness } from "./test-fixtures/doctor-support";
@@ -47,6 +49,7 @@ for (const [version, protocol] of [["1.2.3", CXB_PROTOCOL_VERSION], ["0.0.0", CX
       }
     });
   });
+  if (process.platform !== "win32") mkdirSync(dirname(workspace.pipePath), { recursive: true });
   await bounded(new Promise<void>((resolve, reject) => { server!.once("error", reject); server!.listen(workspace.pipePath, resolve); }), 2000);
   const conn = await connectBroker({ workspace, brokerBin: "禁止执行", expectedBrokerVersion: "1.2.3", timeoutMs: 500, probe: true });
   connections.push(conn);
