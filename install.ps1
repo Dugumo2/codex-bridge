@@ -73,7 +73,29 @@ function Write-SkillMd([string]$PromptsDir, [string]$OutPath) {
     [System.IO.File]::WriteAllText($OutPath, $text, $Utf8)
 }
 
+# 安装会整体替换前缀里的 scripts、prompts、skill、bin，所以只装进 cxb 专用目录：
+# 有安装标记、不存在或为空的前缀可以安装；没有标记、只含这四个子目录且装着 cxb 的前缀是加标记以前的旧安装，也可以；
+# 其余一律拒绝，不删除任何内容。构建前查一次，替换前再查一次。
+$InstallMarker = ".cxb-install"
+function Test-InstallPrefix {
+    if (Test-Path -LiteralPath $Prefix -PathType Leaf) { Fail "安装目录已存在且不是目录：$Prefix" }
+    if (-not (Test-Path -LiteralPath $Prefix -PathType Container)) { return }
+    if (Test-Path -LiteralPath (Join-Path $Prefix $InstallMarker) -PathType Leaf) { return }
+    $entries = @(Get-ChildItem -LiteralPath $Prefix -Force)
+    if ($entries.Count -eq 0) { return }
+    $owned = @("scripts", "prompts", "skill", "bin")
+    $foreign = @($entries | Where-Object { $owned -notcontains $_.Name })
+    $legacy = $foreign.Count -eq 0 -and
+        (Test-Path -LiteralPath (Join-Path $Prefix "scripts\cxb.js") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $Prefix "scripts\cxb-broker.exe") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $Prefix "skill\cxb\SKILL.md") -PathType Leaf)
+    if (-not $legacy) {
+        Fail "安装目录 $Prefix 已存在、非空且没有 cxb 安装标记（$InstallMarker）；安装会整体替换其中的 scripts、prompts、skill、bin，为避免误删，请改用 cxb 专用目录（默认 ~\.cxb）或空目录"
+    }
+}
+
 # 前置检查
+Test-InstallPrefix
 $missing = @("bun", "codex", "cargo") | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }
 if ($missing) { Fail "缺少 $($missing -join '、')（bun：https://bun.sh/；codex：npm install -g @openai/codex；cargo：https://rustup.rs/）" }
 
@@ -93,7 +115,10 @@ try {
     $env:CARGO_TARGET_DIR = $CargoTargetDir
     Invoke-Step "构建 cxb-broker 正式版" { cargo build --release --manifest-path (Join-Path $RepoDir "broker-rs\Cargo.toml") }
 
-    # 只清理本安装自己的子目录，Prefix 里其他内容不动。
+    # 只清理本安装自己的子目录，Prefix 里其他内容不动；先写标记，中途失败后重装仍认得这是 cxb 专用目录。
+    Test-InstallPrefix
+    New-Item -ItemType Directory -Path $Prefix -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $Prefix $InstallMarker), "codex-bridge 安装目录标记：本目录的 scripts、prompts、skill、bin 由安装脚本整体替换。`n", $Utf8)
     foreach ($sub in @("scripts", "prompts", "skill", "bin")) {
         $target = Join-Path $Prefix $sub
         if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }

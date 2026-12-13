@@ -229,6 +229,39 @@ elif [[ -z $prefix ]]; then
     fail "--prefix 不能为空"
 fi
 prefix=$(normalize_path "$prefix")
+# 安装会整体替换前缀里的 scripts、prompts、skill、bin，所以只装进 cxb 专用目录：
+# 有安装标记、不存在或为空的前缀可以安装；没有标记、只含这四个子目录且装着 cxb 的前缀是加标记以前的旧安装，也可以；
+# 其余一律拒绝，不删除任何内容。构建前查一次，替换前再查一次。
+install_marker=.cxb-install
+check_install_prefix() {
+    local restore entry
+    local -a entries
+    if [[ -e $prefix && ! -d $prefix ]]; then
+        fail "安装目录已存在且不是目录：$prefix"
+    fi
+    [[ -d $prefix ]] || return 0
+    [[ -f $prefix/$install_marker ]] && return 0
+    restore=$(shopt -p nullglob dotglob || true)
+    shopt -s nullglob dotglob
+    entries=("$prefix"/*)
+    eval "$restore"
+    (( ${#entries[@]} == 0 )) && return 0
+    local foreign=0
+    for entry in "${entries[@]}"; do
+        case ${entry##*/} in
+            scripts|prompts|skill|bin) ;;
+            *) foreign=1 ;;
+        esac
+    done
+    if (( foreign == 0 )) && [[ -f $prefix/scripts/cxb.js && -f $prefix/scripts/cxb-broker && -f $prefix/skill/cxb/SKILL.md ]]; then
+        return 0
+    fi
+    fail "安装目录 $prefix 已存在、非空且没有 cxb 安装标记（$install_marker）；安装会整体替换其中的 scripts、prompts、skill、bin，为避免误删，请改用 cxb 专用目录（默认 ~/.cxb）或空目录"
+}
+if [[ $prefix == / ]]; then
+    fail "安装目录不能是文件系统根目录"
+fi
+check_install_prefix
 if [[ -n $skill_dir ]]; then
     skill_dir=$(normalize_path "$skill_dir")
 fi
@@ -282,10 +315,11 @@ if [[ ! -f $broker_source ]]; then
     fail "cargo 构建完成但未找到 $broker_source"
 fi
 
-# 只清理本安装自己的子目录，Prefix 里其他内容不动。
-if [[ $prefix == / ]]; then
-    fail "安装目录不能是文件系统根目录"
-fi
+# 只清理本安装自己的子目录，Prefix 里其他内容不动；先写标记，中途失败后重装仍认得这是 cxb 专用目录。
+check_install_prefix
+mkdir -p "$prefix"
+printf 'codex-bridge 安装目录标记：本目录的 scripts、prompts、skill、bin 由安装脚本整体替换。
+' > "$prefix/$install_marker"
 for sub in scripts prompts skill bin; do
     rm -rf "${prefix:?}/$sub"
 done
