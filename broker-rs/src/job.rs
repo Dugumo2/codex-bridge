@@ -131,8 +131,13 @@ impl ChildTree {
         Ok(())
     }
 
-    /// 子进程已经被 wait 回收。Windows 不需要按编号追踪；Unix 在另一实现中据此释放已清空的组号。
-    pub fn reaped(&mut self, _pid: u32) {}
+    /// 等直接子进程退出并回收。Windows 的 Job 不按编号追踪进程，直接等待即可。
+    pub async fn wait(
+        &mut self,
+        child: &mut tokio::process::Child,
+    ) -> std::io::Result<std::process::ExitStatus> {
+        child.wait().await
+    }
 }
 
 #[cfg(windows)]
@@ -175,21 +180,55 @@ impl ChildTree {
         Ok(())
     }
 
-    /// 子进程已经被 wait 回收。组已清空时立即忘掉组号，避免它随后被别的进程组复用；
-    /// 组仍存在说明还有后代占着它，此时组号不可能被复用，保留它供收尾时结束后代。
-    pub fn reaped(&mut self, pid: u32) {
-        let pid = pid as libc::pid_t;
-        self.pgids
-            .retain(|&pgid| pgid != pid || process_group_exists(pgid));
+    /// 等直接子进程退出后再回收。首领退出而未回收时仍占着组号，这时结束整组不会误伤复用该组号的无关进程组；
+    /// 回收前把组号移出登记，之后 `Drop` 不再向它发信号。
+    pub async fn wait(
+        &mut self,
+        child: &mut tokio::process::Child,
+    ) -> std::io::Result<std::process::ExitStatus> {
+        if let Some(pid) = child.id() {
+            let pgid = pid as libc::pid_t;
+            if self.pgids.contains(&pgid) {
+                loop {
+                    match leader_exited(pgid) {
+                        Ok(true) => {
+                            if let Err(error) = kill_process_group(pgid) {
+                                tracing::warn!(%error, pgid, "结束子进程组失败");
+                            }
+                            break;
+                        }
+                        Ok(false) => tokio::time::sleep(LEADER_POLL).await,
+                        Err(error) => {
+                            // 首领已无法查看（例如已被别处回收），组号随时可能被复用，只能放弃结束这一组。
+                            tracing::warn!(%error, pgid, "查询子进程组首领失败，不再结束该组");
+                            break;
+                        }
+                    }
+                }
+                self.pgids.retain(|&registered| registered != pgid);
+            }
+        }
+        child.wait().await
     }
 }
 
 #[cfg(unix)]
-fn process_group_exists(pgid: libc::pid_t) -> bool {
-    if unsafe { libc::kill(-pgid, 0) } == 0 {
-        return true;
+const LEADER_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// 首领是否已经退出。`WNOWAIT` 只查看不回收：首领留作僵尸期间，它的进程号与组号都不会被复用。
+#[cfg(unix)]
+pub(crate) fn leader_exited(pid: libc::pid_t) -> std::io::Result<bool> {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) } == -1 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::Interrupted {
+            return Ok(false);
+        }
+        return Err(error);
     }
-    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    // 没有可报告的子进程时 info 保持全零；有退出的首领时 si_signo 为 SIGCHLD。
+    Ok(info.si_signo != 0)
 }
 
 #[cfg(unix)]
@@ -582,7 +621,7 @@ mod unix_tests {
     }
 
     #[tokio::test]
-    async fn 首领退出后仍按存活后代保留进程组() {
+    async fn 首领退出后回收前结束整组且不再登记组号() {
         let mut tree = ChildTree::inherited();
         let mut command = Command::new("/bin/sh");
         command
@@ -595,7 +634,7 @@ mod unix_tests {
         tree.prepare(&mut command);
         let mut child = command.spawn().expect("启动进程组");
         tree.attach(&child).expect("登记进程组");
-        let leader = child.id().expect("子进程尚未等待");
+        let leader = child.id().expect("子进程尚未等待") as libc::pid_t;
         let mut stdout = BufReader::new(child.stdout.take().expect("标准输出管道"));
         let mut line = String::new();
         tokio::time::timeout(Duration::from_secs(5), stdout.read_line(&mut line))
@@ -603,10 +642,14 @@ mod unix_tests {
             .expect("后代编号必须按期输出")
             .expect("读取后代编号");
         let descendant: u32 = line.trim().parse().expect("后代编号必须是数字");
-        child.wait().await.expect("等待进程组首领");
-        tree.reaped(leader);
-
-        drop(tree);
+        tokio::time::timeout(Duration::from_secs(5), tree.wait(&mut child))
+            .await
+            .expect("进程组首领必须按期回收")
+            .expect("等待进程组首领");
+        assert!(
+            !tree.pgids.contains(&leader),
+            "首领回收后组号可能被复用，不得留在登记里"
+        );
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while pid_exists(descendant) && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -615,7 +658,7 @@ mod unix_tests {
         if !gone {
             unsafe { libc::kill(descendant as libc::pid_t, libc::SIGKILL) };
         }
-        assert!(gone, "首领退出后仍存活的后代必须随进程组结束");
+        assert!(gone, "首领回收前必须结束整组，仍存活的后代不得泄漏");
     }
 
     #[test]

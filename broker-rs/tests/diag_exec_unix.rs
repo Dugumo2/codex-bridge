@@ -460,3 +460,21 @@ async fn 被信号结束按_shell_惯例记录退出码() {
         json!({"outcome":"exited","exitCode":143})
     );
 }
+
+#[tokio::test]
+async fn 调用方发_sigterm_时先结束整组再退出() {
+    let (harness, mut child, indexes) = tree(10000).await;
+    let pid = child.id().expect("diag-exec 尚未退出") as libc::pid_t;
+    unsafe {
+        assert_eq!(libc::kill(pid, libc::SIGTERM), 0);
+    }
+    let (status, _, _) = capture(&mut child).await;
+    assert!(
+        status.code().is_some(),
+        "diag-exec 必须收尾后自行退出，而不是被信号直接结束：{status:?}"
+    );
+    assert!(
+        indexes.iter().all(|&i| harness.processes[i].ended()),
+        "取消后诊断进程组不得残留"
+    );
+}

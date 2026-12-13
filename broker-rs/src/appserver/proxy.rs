@@ -165,15 +165,9 @@ async fn spawn_command(mut command: Command) -> Result<(Child, ChildTree), Strin
 }
 
 async fn supervise(mut child: Child, mut tree: ChildTree, mut stop: oneshot::Receiver<()>) {
-    let pid = child.id();
     tokio::select! {
         biased;
-        result = child.wait() => {
-            if result.is_ok() {
-                if let Some(pid) = pid {
-                    tree.reaped(pid);
-                }
-            }
+        result = tree.wait(&mut child) => {
             if let Err(error) = result { tracing::warn!(%error, "等待 proxy 退出失败"); }
             // 直接子进程已退出也要清理仍持有管道的子孙。
             drop(tree);
@@ -183,14 +177,9 @@ async fn supervise(mut child: Child, mut tree: ChildTree, mut stop: oneshot::Rec
     }
     // ws 已释放 stdin/stdout，最多等 5 秒优雅退出；之后独立进程树结束整棵树。
     let exited = matches!(
-        tokio::time::timeout(Duration::from_secs(5), child.wait()).await,
+        tokio::time::timeout(Duration::from_secs(5), tree.wait(&mut child)).await,
         Ok(Ok(_))
     );
-    if exited {
-        if let Some(pid) = pid {
-            tree.reaped(pid);
-        }
-    }
     drop(tree);
     if !exited {
         let _ = child.start_kill();

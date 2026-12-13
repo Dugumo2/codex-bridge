@@ -488,3 +488,28 @@ fn sigterm_正常关闭并清理套接字与_app_server() {
     wait_pid_exit(app_pid, "正常关闭必须回收 app-server");
     drop(client);
 }
+
+#[test]
+fn 绑定后启动期间收到_sigterm_也正常退出并清理套接字() {
+    let env = Env::new("startup-sigterm");
+    let (socket, endpoint) = env.endpoint();
+    let mut serve = env
+        .command("serve", &endpoint)
+        .env("CXB_TEST_PAUSE_AFTER_BIND_MS", "5000")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("直接启动 serve");
+    wait_until(|| socket.exists(), "serve 绑定套接字");
+    unsafe {
+        assert_eq!(libc::kill(serve.id() as libc::pid_t, libc::SIGTERM), 0);
+    }
+    let status = wait_child(&mut serve, "启动期间收到 SIGTERM 的 serve");
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "绑定后、开始服务前收到 SIGTERM 也必须走正常关闭：{status:?}"
+    );
+    wait_socket_removed(&socket);
+}

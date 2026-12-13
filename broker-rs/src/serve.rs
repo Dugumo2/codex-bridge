@@ -93,6 +93,13 @@ async fn serve(config: ServeConfig, launched_breakaway: Option<bool>) -> Result<
         return Err(BrokerError::UnsupportedEndpoint(endpoint));
     }
 
+    // 关闭信号必须在端点可连接之前登记：绑定后才登记的话，这段时间里收到 SIGTERM 会按默认动作退出并留下套接字。
+    let (mailbox, inbox) = mpsc::unbounded_channel::<CoreMsg>();
+    #[cfg(unix)]
+    let startup_shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
+    #[cfg(unix)]
+    spawn_signal_shutdown(mailbox.clone(), startup_shutdown.clone());
+
     let listener = match PipeListener::bind_first(&transport_name) {
         Ok(listener) => listener,
         Err(BindError::Taken) => {
@@ -102,15 +109,18 @@ async fn serve(config: ServeConfig, launched_breakaway: Option<bool>) -> Result<
         Err(BindError::Io(e)) => return Err(e.into()),
     };
 
-    let (mailbox, inbox) = mpsc::unbounded_channel::<CoreMsg>();
+    // 调试构建专用：在端点刚可连接时停留，供测试在这一时段发送关闭信号。
+    #[cfg(debug_assertions)]
+    if let Some(pause) = std::env::var("CXB_TEST_PAUSE_AFTER_BIND_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+    }
     let conn_mailbox = mailbox.clone();
     let accept = spawn_accept_loop(listener, ConnConfig::default(), move |ev| {
         let _ = conn_mailbox.send(CoreMsg::Conn(ev));
     });
-    #[cfg(unix)]
-    let startup_shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
-    #[cfg(unix)]
-    spawn_signal_shutdown(mailbox.clone(), startup_shutdown.clone());
     tracing::info!(endpoint = %transport_name, idle_timeout_ms = config.idle_timeout.as_millis() as u64, "已占用本机端点，等待 app-server 握手");
 
     let options = PrivateOptions {

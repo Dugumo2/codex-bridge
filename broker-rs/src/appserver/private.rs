@@ -267,7 +267,7 @@ async fn connect_once(options: &PrivateOptions) -> Result<AppConnection, Startup
     #[cfg(target_os = "macos")]
     let instance = pid.and_then(crate::store::lifecycle::instance_from_pid);
     #[cfg(all(not(windows), not(target_os = "macos")))]
-    let instance: Option<crate::store::lifecycle::Instance> = None;
+    let instance: Option<crate::store::lifecycle::Instance> = pid.and(None);
     let stdin = child.stdin.take().expect("已配置 stdin 管道");
     let mut stdout = child.stdout.take().expect("已配置 stdout 管道");
     let stderr = child.stderr.take().expect("已配置 stderr 管道");
@@ -340,7 +340,6 @@ async fn connect_once(options: &PrivateOptions) -> Result<AppConnection, Startup
                 child,
                 tree,
                 instance,
-                pid,
             },
             stop_rx,
             reporter,
@@ -375,7 +374,6 @@ struct SupervisedProcess {
     child: Child,
     tree: ChildTree,
     instance: Option<crate::store::lifecycle::Instance>,
-    pid: Option<u32>,
 }
 
 async fn supervise(
@@ -389,19 +387,10 @@ async fn supervise(
         mut child,
         mut tree,
         instance,
-        pid,
     } = process;
-    let note_reaped = |tree: &mut ChildTree| {
-        if let Some(pid) = pid {
-            tree.reaped(pid);
-        }
-    };
     tokio::select! {
         biased;
-        result = child.wait() => {
-            if result.is_ok() {
-                note_reaped(&mut tree);
-            }
+        result = tree.wait(&mut child) => {
             if let Err(error) = result {
                 tracing::warn!(%error, "等待 app-server 退出失败");
             }
@@ -415,9 +404,8 @@ async fn supervise(
         _ = &mut stop => {}
     }
     // RPC 写任务先丢弃 stdin，再通知本任务；从这里起执行 5 秒 + 3 秒的关闭时序。
-    match tokio::time::timeout(STDIN_EXIT_WAIT, child.wait()).await {
+    match tokio::time::timeout(STDIN_EXIT_WAIT, tree.wait(&mut child)).await {
         Ok(Ok(_)) => {
-            note_reaped(&mut tree);
             exited.send_replace(true);
             if let Some(instance) = instance.clone() {
                 exit_events.private_instance_exited(instance);

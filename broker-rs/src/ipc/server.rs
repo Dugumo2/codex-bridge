@@ -142,6 +142,7 @@ pub struct PipeListener {
     name: String,
     listener: UnixListener,
     path: std::path::PathBuf,
+    identity: Option<(u64, u64)>,
     _lock: std::fs::File,
 }
 
@@ -170,11 +171,40 @@ fn check_fallback_directory(path: &std::path::Path) -> io::Result<()> {
     Ok(())
 }
 
-/// 准备套接字父目录。`/tmp/cxb-<uid>` 是跨数据根共享的回退目录，必须按设计核验；
-/// 其他父目录只有在本进程创建时才立即收紧为 0700，避免改动调用方已有目录。
+/// 不跟随符号链接地新建单层目录，创建时就带 0700；返回本次是否新建。
+#[cfg(unix)]
+fn create_private_directory(path: &std::path::Path) -> io::Result<bool> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    match std::fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(unix)]
+fn tighten_created_directory(path: &std::path::Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    // umask 可能去掉属主位；只对本次新建的目录收紧权限。
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+}
+
+/// 准备套接字父目录。`/tmp/cxb-<uid>` 是跨数据根共享的回退目录：本次新建才收紧权限，
+/// 已有对象先按符号链接本身核验，核验通过前不改任何权限。其他父目录只有在本进程创建时才收紧为 0700，
+/// 避免改动调用方已有目录。
 #[cfg(unix)]
 fn prepare_socket_directory(path: &std::path::Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    prepare_socket_directory_in(path, &fallback_directory())
+}
+
+#[cfg(unix)]
+fn prepare_socket_directory_in(
+    path: &std::path::Path,
+    fallback: &std::path::Path,
+) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
 
     let Some(parent) = path.parent() else {
         return Err(io::Error::new(
@@ -182,27 +212,50 @@ fn prepare_socket_directory(path: &std::path::Path) -> io::Result<()> {
             "Unix 套接字路径没有父目录",
         ));
     };
-    let fallback = parent == fallback_directory();
-    let existed = parent.exists();
-    if !existed {
-        // 创建时就带 0700，避免先出现可进入的目录再收紧权限的竞态。
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)?;
+    if parent == fallback {
+        if create_private_directory(parent)? {
+            tighten_created_directory(parent)?;
+        }
+        return check_fallback_directory(parent);
     }
-    if fallback && existed {
-        check_fallback_directory(parent)?;
-    }
-    if !existed || fallback {
-        let mut permissions = std::fs::metadata(parent)?.permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(parent, permissions)?;
-    }
-    if fallback {
-        check_fallback_directory(parent)?;
+    let created = match create_private_directory(parent) {
+        Ok(created) => created,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if let Some(grandparent) = parent.parent() {
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(grandparent)?;
+            }
+            create_private_directory(parent)?
+        }
+        Err(error) => return Err(error),
+    };
+    if created {
+        tighten_created_directory(parent)?;
     }
     Ok(())
+}
+
+/// 文件锁锁住的是打开的文件对象：运行中锁文件被临时目录清理删掉后，新实例能锁住新建的锁文件。
+/// 因此删除旧套接字前还要确认它已无人服务：能连上说明另一个 broker 仍在服务，拒绝连接才是崩溃残留。
+#[cfg(unix)]
+fn stale_socket(path: &std::path::Path) -> io::Result<bool> {
+    match std::os::unix::net::UnixStream::connect(path) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(unix)]
+fn file_identity(path: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|metadata| (metadata.dev(), metadata.ino()))
 }
 
 #[cfg(unix)]
@@ -239,7 +292,14 @@ impl PipeListener {
         }
         match std::fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.file_type().is_socket() => {
-                std::fs::remove_file(&path).map_err(BindError::Io)?;
+                if !stale_socket(&path).map_err(BindError::Io)? {
+                    return Err(BindError::Taken);
+                }
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(BindError::Io(error)),
+                }
             }
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -257,10 +317,12 @@ impl PipeListener {
             let _ = std::fs::remove_file(&path);
             return Err(BindError::Io(error));
         }
+        let identity = file_identity(&path);
         Ok(Self {
             name: name.to_owned(),
             listener,
             path,
+            identity,
             _lock: lock,
         })
     }
@@ -281,7 +343,10 @@ impl PipeListener {
 impl Drop for PipeListener {
     fn drop(&mut self) {
         // 先删除套接字，之后 `_lock` 随结构释放；锁文件保留，供下次启动重新加锁。
-        let _ = std::fs::remove_file(&self.path);
+        // 路径上已换成别的实例的套接字时不删：它属于仍在服务的新端点。
+        if self.identity.is_some() && file_identity(&self.path) == self.identity {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -770,6 +835,114 @@ mod tests {
         assert_eq!(lock_mode, 0o600);
         assert_eq!(directory_mode, 0o700);
         drop(listener);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn unique_directory(label: &str) -> std::path::PathBuf {
+        let salt = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::path::Path::new("/tmp")
+            .join(format!("cxb-ipc-{label}-{}-{salt}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        root
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_锁文件被清理后仍在服务的端点不被接管() {
+        let name = unique_endpoint_name();
+        let first = PipeListener::bind_first(&name).expect("首实例绑定");
+        std::fs::remove_file(format!("{name}.lock")).expect("模拟临时目录清理删除锁文件");
+        assert!(matches!(
+            PipeListener::bind_first(&name),
+            Err(BindError::Taken)
+        ));
+        assert!(
+            std::os::unix::net::UnixStream::connect(&name).is_ok(),
+            "首实例的端点必须仍可连接"
+        );
+        drop(first);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_端点已被替换时旧实例退出不删除新套接字() {
+        let name = unique_endpoint_name();
+        let path = std::path::Path::new(&name);
+        let first = PipeListener::bind_first(&name).expect("首实例绑定");
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(format!("{name}.lock")).unwrap();
+        let second = PipeListener::bind_first(&name).expect("新实例绑定");
+        drop(first);
+        assert!(path.exists(), "旧实例退出不得删除新实例的套接字");
+        assert!(std::os::unix::net::UnixStream::connect(&name).is_ok());
+        drop(second);
+        assert!(!path.exists(), "实例退出时删除自己的套接字");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_回退目录是符号链接时拒绝且不改目标权限() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = unique_directory("fallback-link");
+        let target = root.join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let fallback = root.join("fallback");
+        std::os::unix::fs::symlink(&target, &fallback).unwrap();
+        let error = prepare_socket_directory_in(&fallback.join("broker.sock"), &fallback)
+            .expect_err("指向别处的符号链接必须拒绝");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "核验通过前不得修改链接目标的权限");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_已有回退目录权限过宽时拒绝且不收紧() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = unique_directory("fallback-mode");
+        let fallback = root.join("fallback");
+        std::fs::create_dir(&fallback).unwrap();
+        std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o755)).unwrap();
+        prepare_socket_directory_in(&fallback.join("broker.sock"), &fallback)
+            .expect_err("已有目录权限过宽必须拒绝");
+        let mode = std::fs::metadata(&fallback).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "已有目录不得被悄悄收紧后放行");
+        std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o700)).unwrap();
+        prepare_socket_directory_in(&fallback.join("broker.sock"), &fallback)
+            .expect("属主为本用户且 0700 的已有目录可用");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_本次新建的回退目录收紧为0700_已有普通父目录不动() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = unique_directory("fallback-new");
+        let fallback = root.join("fallback");
+        prepare_socket_directory_in(&fallback.join("broker.sock"), &fallback)
+            .expect("新建回退目录");
+        let mode = std::fs::symlink_metadata(&fallback)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
+        let shared = root.join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+        prepare_socket_directory_in(&shared.join("broker.sock"), &fallback)
+            .expect("已有普通父目录");
+        let mode = std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "不是本次创建的普通父目录不改权限");
         std::fs::remove_dir_all(root).unwrap();
     }
 
