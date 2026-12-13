@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
-import { checkSnapshot, processCreated, snapshotProcesses, updateDescendants } from "./process-tree";
+import { checkSnapshot, parseUnixProcessSnapshot, processCreated, snapshotProcesses, updateDescendants } from "./process-tree";
 import { collectTests, groupTests, main, parseArgs, parseJunit } from "./test-shards";
 import { killProcessGroup, reapTestProcess } from "./process-identity";
 
@@ -205,6 +205,13 @@ describe("测试分片：进程树跟踪", () => {
     expect(checkSnapshot(entries, 5)).toEqual(entries);
     expect(() => checkSnapshot(entries, 6)).toThrow("不完整");
     expect(() => checkSnapshot([], 6)).toThrow("不完整");
+  });
+
+  test("Unix 快照的进程名可以含空格", () => {
+    expect(parseUnixProcessSnapshot("  12     1    12 Keychain Circle \n  13    12    12 bun\n", 13)).toEqual([
+      { pid: 12, parent: 1, group: 12, name: "Keychain Circle" },
+      { pid: 13, parent: 12, group: 12, name: "bun" },
+    ]);
   });
 
   test("真实快照能看到本进程及其父进程", () => {
