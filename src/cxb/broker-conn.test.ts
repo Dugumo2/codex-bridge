@@ -324,6 +324,36 @@ unixTest("Unix 残留套接字拒绝连接时按未运行拉起，最多三次",
   expect(lines.filter((line) => line.includes("候选进程已拉起：pid="))).toHaveLength(3);
 }, 10_000);
 
+unixTest("Unix 连接前核验回退目录：不安全时拒绝连接，只探测且目录不存在时按未运行处理，均不尝试连接", async () => {
+  const directory = join("/tmp", `cxb-${process.getuid!()}`);
+  const socket = join(directory, `${randomBytes(4).toString("hex")}-0123456789abcdef.sock`);
+  const target = { ...workspace, pipePath: socket, endpoint: `unix:${socket}` };
+  const lstat = fs.lstatSync;
+  const mkdir = fs.mkdirSync;
+  let state: "unsafe" | "missing" = "unsafe";
+  const stats = spyOn(fs, "lstatSync").mockImplementation(((path: fs.PathLike, ...rest: unknown[]) => {
+    if (String(path) !== directory) return (lstat as (...args: unknown[]) => unknown)(path, ...rest);
+    if (state === "missing") throw Object.assign(new Error("不存在"), { code: "ENOENT" });
+    return { isDirectory: () => true, uid: process.getuid!(), mode: 0o40777 } as unknown as fs.Stats;
+  }) as unknown as typeof fs.lstatSync);
+  const create = spyOn(fs, "mkdirSync").mockImplementation(((path: fs.PathLike, ...rest: unknown[]) => {
+    if (String(path) !== directory) return (mkdir as (...args: unknown[]) => unknown)(path, ...rest);
+    throw Object.assign(new Error("已存在"), { code: "EEXIST" });
+  }) as unknown as typeof fs.mkdirSync);
+  try {
+    for (const probe of [true, false]) {
+      try { await connectBroker({ ...options, workspace: target, probe, timeoutMs: 2000 }); throw new Error("预期拒绝连接"); } catch (error) {
+        expect(error).toBeInstanceOf(CxbError);
+        expect((error as CxbError).code).toBe("LOCAL_ERROR");
+        expect((error as Error).message).toContain("必须归当前用户所有且权限为 0700");
+      }
+    }
+    state = "missing";
+    await expectError(connectBroker({ ...options, workspace: target, probe: true, timeoutMs: 2000 }), "BROKER_UNAVAILABLE");
+    expect(lines.filter((line) => line.includes("连接 broker：") || line.includes("拉起 broker"))).toEqual([]);
+  } finally { stats.mockRestore(); create.mockRestore(); }
+});
+
 test("空闲旧版本确认关闭并释放管道后替换为真 broker", async () => {
   let shutdownParams: unknown;
   const server = await simulate((socket, message) => {
