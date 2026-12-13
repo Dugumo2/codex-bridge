@@ -231,7 +231,7 @@ fi
 prefix=$(normalize_path "$prefix")
 # 安装会整体替换前缀里的 scripts、prompts、skill、bin，所以只装进 cxb 专用目录：
 # 有安装标记、不存在或为空的前缀可以安装；没有标记、只含这四个子目录且装着 cxb 的前缀是加标记以前的旧安装，也可以；
-# 其余一律拒绝，不删除任何内容。构建前查一次，替换前再查一次。
+# 其余一律拒绝，不删除任何内容。Finder 留下的 .DS_Store 不算外来条目。构建前查一次，替换前再查一次。
 install_marker=.cxb-install
 check_install_prefix() {
     local restore entry
@@ -245,14 +245,15 @@ check_install_prefix() {
     shopt -s nullglob dotglob
     entries=("$prefix"/*)
     eval "$restore"
-    (( ${#entries[@]} == 0 )) && return 0
-    local foreign=0
+    local foreign=0 owned=0
     for entry in "${entries[@]}"; do
         case ${entry##*/} in
-            scripts|prompts|skill|bin) ;;
+            .DS_Store) ;;
+            scripts|prompts|skill|bin) owned=1 ;;
             *) foreign=1 ;;
         esac
     done
+    (( foreign == 0 && owned == 0 )) && return 0
     if (( foreign == 0 )) && [[ -f $prefix/scripts/cxb.js && -f $prefix/scripts/cxb-broker && -f $prefix/skill/cxb/SKILL.md ]]; then
         return 0
     fi
