@@ -5,31 +5,26 @@ import { join, resolve, sep } from "node:path";
 
 /**
  * 固定基线早于 Unix 套接字移植；只在导出副本中替换连接地址计算，不改基线的命令行为与输出。
- * 替换逻辑必须与现行 workspace.ts 的 Unix 路径逐字节一致，否则基线 CLI 找不到同一 broker。
+ * 替换后直接调用现行 workspace.ts 的 Unix 路径算法，不另抄一份，基线 CLI 与现行 CLI 总是连同一个 broker。
  */
 function patchUnixWorkspace(dir: string): void {
   const file = join(dir, "src/cxb/workspace.ts");
   const source = readFileSync(file, "utf8");
   const marker = "export const resolveWorkspace: ResolveWorkspace = (dir, env = process.env) => {";
   if (!source.includes(marker)) throw new Error("冻结 CLI 工作区入口不匹配");
-  const helper = `/** 与现行实现一致的 Unix broker 套接字路径；只用于固定基线副本。 */
+  const current = resolve(import.meta.dir, "../workspace.ts");
+  const helper = `import { unixBrokerSocketPath as currentUnixBrokerSocketPath } from ${JSON.stringify(current)};
+
+/** 直接调用现行 workspace.ts 的 Unix 套接字路径算法；只用于固定基线副本。 */
 function unixBaselineBrokerSocketPath(dataRoot: string, key: string): string {
-  const direct = join(dataRoot, "run", \`\${key}.sock\`);
-  if (Buffer.byteLength(direct, "utf8") < 104) return direct;
-  const uid = process.getuid!();
-  const directory = join("/tmp", \`cxb-\${uid}\`);
-  let stats: ReturnType<typeof lstatSync> | null = null;
-  try { stats = lstatSync(directory); }
+  try { return currentUnixBrokerSocketPath(dataRoot, key); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw new CxbError("LOCAL_ERROR", \`无法检查 Unix 套接字回退目录：\${directory}\`, { cause: error });
+    // 现行模块的 CxbError 与基线的不是同一个类；换成基线自己的，基线的错误输出与退出码不变。
+    if (error instanceof Error && "code" in error) {
+      throw new CxbError((error as unknown as CxbError).code, error.message, { cause: error });
     }
+    throw error;
   }
-  if (stats && (!stats.isDirectory() || stats.uid !== uid || (stats.mode & 0o777) !== 0o700)) {
-    throw new CxbError("LOCAL_ERROR", \`Unix 套接字回退目录不安全：\${directory}（必须归当前用户所有且权限为 0700）\`);
-  }
-  const rootHash = createHash("sha256").update(dataRoot, "utf8").digest("hex").slice(0, 8);
-  return join(directory, \`\${rootHash}-\${key}.sock\`);
 }
 
 `;

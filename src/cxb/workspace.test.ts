@@ -9,6 +9,7 @@ import { createRpcEndpoint } from "../rpc";
 import * as harness from "../test-support/broker-harness";
 import { CxbError } from "./contracts";
 import { canonicalWorkspacePath, normalizeCanonicalPath, resolveWorkspace, secureUnixSocketDirectory, unixBrokerSocketPath } from "./workspace";
+import { upstreamBaselineCli } from "./test-fixtures/upstream-baseline";
 import { bounded, CLEANUP_HOOK_TIMEOUT_MS, cleanupTestResources, eventually, makeTemp, privateTestEnv, ProcessTracker } from "./test-fixtures/ws-test-support";
 
 let temporary: string;
@@ -311,6 +312,33 @@ unixTest("Unix 直连还是回退按规范化数据根判断：长短不同的�
     }
   } finally { for (const path of created.reverse()) fs.rmSync(path, { recursive: true, force: true }); }
 });
+
+unixTest("固定基线 CLI 与现行 CLI 按同一算法计算 Unix 端点：数据根的长链接写法与短真实目录得到同一端点", async () => {
+  const baseline = upstreamBaselineCli();
+  const created: string[] = [];
+  try {
+    const frozen = await import(join(dirname(baseline.main), "workspace.ts")) as typeof import("./workspace");
+    const prefix = join(realpathSync.native("/tmp"), `cxb-ws-frozen-${randomUUID().slice(0, 8)}-`);
+    const real = `${prefix}r`;
+    mkdirSync(real);
+    created.push(real);
+    // 链接写法超过 104 字节上限、真实目录走直连：按原始写法判断的算法会退到 /tmp，与现行 CLI 分叉。
+    const link = prefix + "l".repeat(120);
+    symlinkSync(real, link, "dir");
+    created.push(link);
+    const repo = directory("基线对照");
+    const expected = resolveWorkspace(repo, { ...process.env, CXB_HOME: real }).endpoint;
+    expect(expected.startsWith(`unix:${real}/run/`)).toBe(true);
+    for (const home of [real, link]) {
+      const env = { ...process.env, CXB_HOME: home };
+      expect(resolveWorkspace(repo, env).endpoint).toBe(expected);
+      expect(frozen.resolveWorkspace(repo, env).endpoint).toBe(expected);
+    }
+  } finally {
+    for (const path of created.reverse()) fs.rmSync(path, { recursive: true, force: true });
+    baseline.dispose();
+  }
+}, 30_000);
 
 unixTest("Unix 连接前核验回退目录：只探测时不存在即视为未运行，需要时新建，已存在但不安全则拒绝且不改权限", () => {
   const socket = join("/tmp", `cxb-${process.getuid!()}`, "0123abcd-0123456789abcdef.sock");
