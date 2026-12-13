@@ -8,12 +8,11 @@ use crate::claim::{Action, ClaimToken, Machine, Operation, RequestContext, Timer
 use crate::relations::{RelationKind, MAX_DEPTH};
 use crate::runs::{LateTurnOutcome, LateTurnStop};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// 看守保留时长：确认后到期即解除看守、恢复普通退订；`None` 表示不设时限。调整时只改这一处。
 pub const STOP_GUARD_HOLD_MS: Option<u64> = Some(600_000);
 const MAX_STOP_GUARDS: usize = 64;
-const MAX_GUARD_HANDLED: usize = 256;
 const MAX_GUARD_VERIFY_RETRIES: u8 = 2;
 const MAX_INTERRUPT_ERROR_CHARS: usize = 120;
 
@@ -25,7 +24,8 @@ pub struct StopGuard {
     pub roots: BTreeSet<String>,
     pub threads: BTreeSet<String>,
     pub forgotten: BTreeSet<String>,
-    pub handled: VecDeque<(String, String)>,
+    /// 随看守存续、随看守释放；看守有时长上限且总数受 `MAX_STOP_GUARDS` 限制，不另设容量。
+    pub handled: BTreeSet<(String, String)>,
     pub pending: BTreeMap<(String, String), u64>,
     pub verify_retries: BTreeMap<(String, String), u8>,
     pub reads: BTreeMap<(String, String), u64>,
@@ -34,20 +34,7 @@ pub struct StopGuard {
 
 impl StopGuard {
     fn mark_handled(&mut self, thread: &str, turn: &str) {
-        let key = (thread.to_owned(), turn.to_owned());
-        if self.handled.contains(&key) {
-            return;
-        }
-        if self.handled.len() >= MAX_GUARD_HANDLED {
-            if let Some(index) = self
-                .handled
-                .iter()
-                .position(|key| !self.pending.contains_key(key))
-            {
-                self.handled.remove(index);
-            }
-        }
-        self.handled.push_back(key);
+        self.handled.insert((thread.to_owned(), turn.to_owned()));
     }
 }
 
@@ -80,7 +67,7 @@ impl Machine {
             roots,
             threads,
             forgotten: BTreeSet::new(),
-            handled: VecDeque::new(),
+            handled: BTreeSet::new(),
             pending: BTreeMap::new(),
             verify_retries: BTreeMap::new(),
             reads: BTreeMap::new(),

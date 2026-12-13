@@ -1083,7 +1083,7 @@ fn 整树停止期间已结束的同根子轮重复开始不再补停() {
 }
 
 #[test]
-fn 待核实补停在已处理表满后重放不重复中断() {
+fn 待核实补停在大量后续轮之后重放不重复中断() {
     let mut s = confirmed_stop(false);
     s.hold.push(("turn/interrupt".into(), C.into()));
     auto_turn(&mut s, C, LATE, Some(json!(T)));
@@ -1097,7 +1097,7 @@ fn 待核实补停在已处理表满后重放不重复中断() {
             .find_map(|guard| guard.pending.get(&key).copied())
             .expect("第一轮应待核实");
 
-    for index in 0..256 {
+    for index in 0..300 {
         auto_turn(&mut s, C, &format!("后续轮{index}"), Some(json!(T)));
     }
     let replay = auto_turn(&mut s, C, LATE, Some(json!(T)));
@@ -1124,6 +1124,85 @@ fn 待核实补停在已处理表满后重放不重复中断() {
         ),
         "原回包不应被当成过期丢弃"
     );
+}
+
+#[test]
+fn 看守期间成员轮完成超过旧容量后已结束轮重放不补停() {
+    for shared in [false, true] {
+        let mut s = confirmed_stop(shared);
+        assert!(
+            s.m.records
+                .get(C)
+                .is_some_and(|record| record.ended_turns.iter().any(|turn| turn == WAKE)),
+            "共享={shared}：整树停止中被中断的子轮应已登记结束"
+        );
+        for index in 0..300 {
+            s.turn_completed(C, &format!("满额轮{index}"), "completed");
+        }
+        assert!(
+            s.m.records.get(C).is_some_and(|record| {
+                !record.ended_turns.iter().any(|turn| turn == WAKE)
+                    && !record.ended_turns.iter().any(|turn| turn == "满额轮0")
+            }),
+            "共享={shared}：线程级上限应挤出早期已结束轮"
+        );
+
+        let replay = auto_turn(&mut s, C, WAKE, Some(json!(T)));
+        assert!(
+            !interrupted(&replay, C, WAKE),
+            "共享={shared}：确认时已结束轮重放不应再次中断"
+        );
+        assert!(
+            late_entry(&s, C, WAKE).is_none(),
+            "共享={shared}：确认时已结束轮重放不应新增补停诊断"
+        );
+
+        let first = "满额轮0";
+        let replay = auto_turn(&mut s, C, first, Some(json!(T)));
+        assert!(
+            !interrupted(&replay, C, first),
+            "共享={shared}：看守期间已结束轮重放不应再次中断"
+        );
+        assert!(
+            late_entry(&s, C, first).is_none(),
+            "共享={shared}：看守期间已结束轮重放不应新增补停诊断"
+        );
+    }
+}
+
+#[test]
+fn 中断失败的补停在成员轮完成超过旧容量后仍能在原轮结束时改为已补停() {
+    for shared in [false, true] {
+        let mut s = confirmed_stop(shared);
+        s.hold.push(("turn/interrupt".into(), C.into()));
+        auto_turn(&mut s, C, LATE, Some(json!(T)));
+        release_held_interrupt(
+            &mut s,
+            C,
+            Err(json!({"code": -32000, "message": "服务器拒绝"})),
+        );
+        assert_eq!(
+            late_entry(&s, C, LATE).map(|entry| entry.outcome),
+            Some(LateTurnOutcome::Unconfirmed),
+            "共享={shared}：中断失败应先记为未确认"
+        );
+
+        for index in 0..300 {
+            s.turn_completed(C, &format!("满额轮{index}"), "completed");
+        }
+        assert_eq!(
+            late_entry(&s, C, LATE).map(|entry| entry.outcome),
+            Some(LateTurnOutcome::Unconfirmed),
+            "共享={shared}：大量其他轮结束本身不应改判未确认补停"
+        );
+
+        s.turn_completed(C, LATE, "interrupted");
+        assert_eq!(
+            late_entry(&s, C, LATE).map(|entry| entry.outcome),
+            Some(LateTurnOutcome::Stopped),
+            "共享={shared}：原轮结束仍应改为已补停"
+        );
+    }
 }
 
 #[test]
