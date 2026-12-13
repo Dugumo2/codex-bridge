@@ -51,11 +51,14 @@ export function processGroupAlive(pgid: number): boolean {
   }
 }
 
-/** 强制结束 Unix 进程组；组已经消失不算失败。 */
+/** 强制结束 Unix 进程组；组已经消失或 SIGKILL 已在内核中生效不算失败。 */
 export function killProcessGroup(pgid: number): void {
   if (!Number.isSafeInteger(pgid) || pgid <= 0) throw new Error(`进程组号无效：${pgid}`);
   try { process.kill(-pgid, "SIGKILL"); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    // macOS 对已收到 SIGKILL、正在退出但尚未完全消失的进程组返回 EPERM，而不是 ESRCH。
+    // 测试拉起的进程同属当前用户；真正的存活组第一次 kill 不会得到 EPERM。
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ESRCH" && !(process.platform === "darwin" && code === "EPERM")) throw error;
   }
 }
 

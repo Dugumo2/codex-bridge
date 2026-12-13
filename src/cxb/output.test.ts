@@ -244,16 +244,18 @@ describe("输出与错误约定", () => {
         else Reflect.deleteProperty(process.stderr, "isTTY");
       }
       await deadline(out!.flush());
-      // 只核对保留标准描述符的设计约束，不约束路径参数、调用顺序或其他选项。
-      const redirectedFds = [...(!stdoutTTY ? [1] : []), ...(!stderrTTY ? [2] : [])];
+      // Windows 只核对保留标准描述符的设计约束；Unix 使用 process.stdout/stderr 自身的异步管道实现，不另建文件流。
+      const redirectedFds = process.platform === "win32" ? [...(!stdoutTTY ? [1] : []), ...(!stderrTTY ? [2] : [])] : [];
       expect(streamOptions).toHaveLength(redirectedFds.length);
       for (const fd of redirectedFds) {
         expect(streamOptions).toContainEqual(expect.objectContaining({ fd, autoClose: false }));
       }
-      expect(terminalOut.text()).toBe(stdoutTTY ? "终端结果🙂" : "");
-      expect(terminalErr.text()).toBe(stderrTTY ? "终端诊断🙂\n" : "");
-      expect(redirectedOut.text()).toBe(stdoutTTY ? "" : "终端结果🙂");
-      expect(redirectedErr.text()).toBe(stderrTTY ? "" : "终端诊断🙂\n");
+      const terminalCapture = process.platform !== "win32" || stdoutTTY;
+      const diagnosticCapture = process.platform !== "win32" || stderrTTY;
+      expect(terminalOut.text()).toBe(terminalCapture ? "终端结果🙂" : "");
+      expect(terminalErr.text()).toBe(diagnosticCapture ? "终端诊断🙂\n" : "");
+      expect(redirectedOut.text()).toBe(process.platform === "win32" && !stdoutTTY ? "终端结果🙂" : "");
+      expect(redirectedErr.text()).toBe(process.platform === "win32" && !stderrTTY ? "终端诊断🙂\n" : "");
     });
   }
 

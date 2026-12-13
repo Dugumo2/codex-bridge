@@ -32,16 +32,21 @@ fn exit_outcome(status: ExitStatus) -> Result<Outcome, String> {
     Err("诊断进程退出状态不可识别".into())
 }
 
-fn kill_process_group(pgid: libc::pid_t) -> Result<(), String> {
-    if unsafe { libc::kill(-pgid, libc::SIGKILL) } == 0 {
-        return Ok(());
-    }
-    let error = std::io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ESRCH) {
+fn kill_process_group_error(error: std::io::Error) -> Result<(), String> {
+    // macOS 对已收到 SIGKILL、正在退出但尚未完全消失的进程组返回 EPERM；这不同于真正的权限不足。
+    let already_fatal = cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::EPERM);
+    if error.raw_os_error() == Some(libc::ESRCH) || already_fatal {
         Ok(())
     } else {
         Err(format!("终止诊断进程组失败：{error}"))
     }
+}
+
+fn kill_process_group(pgid: libc::pid_t) -> Result<(), String> {
+    if unsafe { libc::kill(-pgid, libc::SIGKILL) } == 0 {
+        return Ok(());
+    }
+    kill_process_group_error(std::io::Error::last_os_error())
 }
 
 fn process_group_exists(pgid: libc::pid_t) -> Result<bool, std::io::Error> {
@@ -148,6 +153,17 @@ mod tests {
                 exit_outcome(status).unwrap(),
                 Outcome::Exited { exit_code: code }
             );
+        }
+    }
+
+    #[test]
+    fn 进程组已消失或已在收尾时不算结束失败() {
+        assert!(kill_process_group_error(std::io::Error::from_raw_os_error(libc::ESRCH)).is_ok());
+        let eperm = kill_process_group_error(std::io::Error::from_raw_os_error(libc::EPERM));
+        if cfg!(target_os = "macos") {
+            assert!(eperm.is_ok(), "macOS 对已收到 SIGKILL 的进程组返回 EPERM");
+        } else {
+            assert!(eperm.is_err(), "其他 Unix 的 EPERM 必须保留为权限错误");
         }
     }
 

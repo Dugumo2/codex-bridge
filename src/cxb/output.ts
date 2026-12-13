@@ -2,8 +2,8 @@
 //
 // stdout 只放结果（文本或一个 JSON 对象），过程、提醒、错误一律 stderr；正常路径等两路写回调都完成后
 // 才设置 process.exitCode，不调用 process.exit()。信号或自有标准流写出失败时，在有界清理与 flush 后强制退出。
-// 自有标准流接管道或文件时使用异步文件流，避免 Windows/Bun 的同步标准流写入阻塞事件循环，使期限失效；
-// 交互式终端仍用 process.stdout/stderr（见 ownStream）。
+// Windows 的自有标准流接管道或文件时使用异步文件流，避免同步写入阻塞事件循环；Unix 直接使用本身异步的
+// process.stdout/stderr（见 ownStream）。
 // 注入流的失败只返回并设置失败退出码，不终止宿主进程，也不关闭注入流。
 // result 只在非 JSON 模式写出、resultJson 只在 JSON 模式写出，命令可以两个都调，由模式决定实际输出哪一个。
 
@@ -174,12 +174,13 @@ function createWriter(stream: NodeJS.WritableStream, name: string, ownedStream: 
 }
 
 /**
- * 自有标准流：管道与文件用按描述符写的异步文件流（不会被不读的下游卡住事件循环；fd 已给出时不打开路径，
- * autoClose:false 保留进程的标准描述符）。交互式终端仍用 process.stdout/stderr：Windows 控制台要经 libuv
- * 转成宽字符写出，直接写原始字节会按控制台代码页解释，中文变成乱码；终端也不存在「下游不读」的问题。
+ * 自有标准流：Windows 管道与文件用按描述符写的异步文件流（不会被不读的下游卡住事件循环；fd 已给出时不打开路径，
+ * autoClose:false 保留进程的标准描述符）。Unix 的 process.stdout/stderr 本身就是异步管道流；改用同一 fd 的
+ * createWriteStream 会把非阻塞写成的 EAGAIN 当错误，反而绕过 flush 期限。交互式终端仍用 process.stdout/stderr：
+ * Windows 控制台要经 libuv 转成宽字符写出，直接写原始字节会按控制台代码页解释，中文变成乱码。
  */
 function ownStream(fd: 1 | 2, std: NodeJS.WriteStream): NodeJS.WritableStream {
-  return std.isTTY ? std : createWriteStream("", { fd, autoClose: false });
+  return std.isTTY || process.platform !== "win32" ? std : createWriteStream("", { fd, autoClose: false });
 }
 
 export function createOutput(opts: OutputOptions): Output {
