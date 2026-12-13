@@ -1,5 +1,7 @@
 //! 整树停止确认之后，成员线程上同根的自动开轮仍须补停。
 use super::*;
+use crate::claim::{TimerKey, MAX_HISTORY};
+use crate::relations::RelationKind;
 use crate::runs::LateTurnOutcome;
 use crate::stop::late_turn::STOP_GUARD_HOLD_MS;
 use crate::stop::tree::TREE_VERIFY_MS;
@@ -127,6 +129,122 @@ fn release_held_interrupt(s: &mut Sim, thread: &str, result: Result<Value, Value
         .expect("停后看守中断已扣住");
     let context = s.held.remove(index);
     s.apply(Event::Reply { context, result })
+}
+
+fn mark_external_turn(s: &mut Sim, thread: &str, turn: &str, status: &str) {
+    let turns = s.turns.entry(thread.into()).or_default();
+    let (_, current) = turns
+        .iter_mut()
+        .find(|(id, _)| id == turn)
+        .expect("外部轮次存在");
+    *current = status.into();
+}
+
+fn complete_external_in_progress(s: &mut Sim, thread: &str) {
+    if let Some(turns) = s.turns.get_mut(thread) {
+        for (_, status) in turns.iter_mut() {
+            if status == "inProgress" {
+                *status = "interrupted".into();
+            }
+        }
+    }
+}
+
+/// 让活动核实先读到 active 元数据，再读到不含目标轮的空存储页。
+fn active_missing_verify(s: &mut Sim, other_turn: &str) -> Vec<Action> {
+    s.turns
+        .entry(C.into())
+        .or_default()
+        .push((other_turn.into(), "inProgress".into()));
+    s.hold.push(("thread/read".into(), C.into()));
+    s.hold.push(("thread/turns/list".into(), C.into()));
+    let mut all = s.advance(TREE_VERIFY_MS);
+    assert!(
+        s.m.status_reads.reads.values().any(|read| matches!(
+            read.caller,
+            crate::claim::status_read::StatusCaller::StopGuardVerify { .. }
+        )),
+        "核实读取应已开始"
+    );
+    all.extend(s.release("thread/read", C));
+    complete_external_in_progress(s, C);
+    all.extend(s.release("thread/turns/list", C));
+    all
+}
+
+fn discover_descendant(s: &mut Sim, parent: &str, parent_turn: &str, child: &str) {
+    s.mock.register(child, Some(parent), "v2", false, true);
+    s.children
+        .entry(parent.into())
+        .or_default()
+        .push(child.into());
+    let item = format!("派{child}");
+    let (started, completed) =
+        SubagentMock::v2_activity("started", parent, parent_turn, &item, child);
+    s.apply(started);
+    s.apply(completed);
+    assert!(s.m.thread_relation(child).is_some(), "新后代血缘应先被发现");
+}
+
+/// 子线程上的独立认领运行：上游接受开轮，随后开始并正常结束。
+fn independent_turn(s: &mut Sim, thread: &str, run: &str, turn: &str) -> Vec<Action> {
+    s.m.records.entry(thread.into()).or_default().subscribed = true;
+    let mut all = s.client(
+        2,
+        "turn/start",
+        json!({"threadId": thread, "input": [{"type": "text", "text": "直接输入"}]}),
+        Some(run),
+    );
+    let start = all
+        .iter()
+        .find_map(|a| match a {
+            Action::Request(c) if c.method == "turn/start" => Some(c.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("独立认领开轮应转发：{all:?}"));
+    if let Some(index) = s.held.iter().position(|c| {
+        c.method == "turn/start"
+            && c.params.as_ref().and_then(|p| p["threadId"].as_str()) == Some(thread)
+    }) {
+        s.held.remove(index);
+    }
+    all.extend(s.apply(Event::Reply {
+        context: start,
+        result: Ok(json!({"turn": {"id": turn}})),
+    }));
+    all.extend(s.turn_started(thread, turn));
+    all.extend(s.turn_completed(thread, turn, "completed"));
+    all
+}
+
+fn begin_held_guard_verify_read(s: &mut Sim) -> u64 {
+    s.hold.push(("thread/read".into(), C.into()));
+    s.advance(TREE_VERIFY_MS);
+    s.m.status_reads
+        .reads
+        .iter()
+        .find_map(|(id, read)| {
+            matches!(
+                read.caller,
+                crate::claim::status_read::StatusCaller::StopGuardVerify { .. }
+            )
+            .then_some(*id)
+        })
+        .expect("核实读取应已登记")
+}
+
+fn status_read_canceled(s: &Sim, actions: &[Action], read_id: u64) -> bool {
+    let unscheduled = actions
+        .iter()
+        .any(|a| matches!(a, Action::Unschedule { key } if key == &TimerKey::StatusRead(read_id)));
+    let timer_gone = !s.timers.iter().any(|(_, _, token, kind)| {
+        kind.key(token).as_ref() == Some(&TimerKey::StatusRead(read_id))
+    });
+    !s.m.status_reads.reads.contains_key(&read_id) && unscheduled && timer_gone
+}
+
+fn unsubscribe_count(s: &Sim, thread: &str) -> usize {
+    s.requests(&s.log, "thread/unsubscribe", thread).len()
 }
 
 #[test]
@@ -540,5 +658,322 @@ fn 看守解除时待核实补停按未确认记录() {
     assert_eq!(
         late_entry(&s, C, LATE).map(|entry| entry.outcome),
         Some(LateTurnOutcome::Unconfirmed)
+    );
+}
+
+#[test]
+fn 核实读到线程活动但无本轮时不算已补停并再核实() {
+    let mut s = confirmed_stop(false);
+    s.never.insert(C.into());
+    let actions = auto_turn(&mut s, C, LATE, Some(json!(T)));
+    assert!(interrupted(&actions, C, LATE));
+    mark_external_turn(&mut s, C, LATE, "interrupted");
+
+    active_missing_verify(&mut s, "其他活动甲");
+    assert_eq!(
+        late_entry(&s, C, LATE).map(|entry| entry.outcome),
+        Some(LateTurnOutcome::Stopping),
+        "首次读到活动但无本轮时仍应待核实"
+    );
+    assert!(
+        s.timers.iter().any(|(_, _, _, kind)| matches!(
+            kind,
+            TimerKind::StopGuardVerify { turn, .. } if turn == LATE
+        )),
+        "首次读到活动但无本轮时应重排核实"
+    );
+
+    active_missing_verify(&mut s, "其他活动乙");
+    assert_eq!(
+        late_entry(&s, C, LATE).map(|entry| entry.outcome),
+        Some(LateTurnOutcome::Stopping),
+        "第一次重读仍应再核实一次"
+    );
+    active_missing_verify(&mut s, "其他活动丙");
+    let entry = late_entry(&s, C, LATE).expect("补停诊断存在");
+    assert_eq!(entry.outcome, LateTurnOutcome::Unconfirmed);
+    assert_eq!(
+        entry.reason.as_deref(),
+        Some("线程仍在活动，未能核实本轮已结束")
+    );
+
+    s.turn_completed(C, LATE, "interrupted");
+    assert_eq!(
+        late_entry(&s, C, LATE).map(|entry| entry.outcome),
+        Some(LateTurnOutcome::Stopped),
+        "随后收到完成通知仍应改为已补停"
+    );
+}
+
+#[test]
+fn 看守不纳入以成员为父的非子代理线程() {
+    let mut s = confirmed_stop(false);
+    let review = "审执";
+    let subagent = "丙";
+    discover_descendant(&mut s, C, WAKE, review);
+    discover_descendant(&mut s, C, WAKE, subagent);
+    s.m.relations
+        .edges
+        .get_mut(review)
+        .expect("审执边存在")
+        .kind = RelationKind::ReviewExecution;
+
+    let review_actions = auto_turn(&mut s, review, LATE, Some(json!(T)));
+    assert!(
+        !interrupted(&review_actions, review, LATE),
+        "非子代理边挂到成员下不应纳入看守"
+    );
+    assert!(
+        !guard_thread_held(&s, review),
+        "非子代理线程不应进入看守成员表"
+    );
+    assert!(
+        late_entry(&s, review, LATE).is_none(),
+        "非子代理线程不应写补停诊断"
+    );
+
+    let subagent_actions = auto_turn(&mut s, subagent, LATE, Some(json!(T)));
+    assert!(
+        interrupted(&subagent_actions, subagent, LATE),
+        "子代理后代仍应补停"
+    );
+}
+
+#[test]
+fn 遗忘成员线程时结算待核实补停并不再纳入() {
+    let mut s = confirmed_stop(false);
+    let descendant = "丙";
+    discover_descendant(&mut s, C, WAKE, descendant);
+    let descendant_first = auto_turn(&mut s, descendant, "后代先看守轮", Some(json!(T)));
+    assert!(interrupted(&descendant_first, descendant, "后代先看守轮"));
+    assert!(guard_thread_held(&s, descendant));
+    s.hold.push(("turn/interrupt".into(), C.into()));
+    let actions = auto_turn(&mut s, C, LATE, Some(json!(T)));
+    assert!(interrupted(&actions, C, LATE));
+
+    // 归档回包经同一个遗忘入口；直接调用入口可保留血缘边，专门核对遗忘屏障。
+    let mut forgotten_actions = Vec::new();
+    s.m.run_forget_thread(C, &mut forgotten_actions);
+    s.absorb(forgotten_actions);
+    let entry = late_entry(&s, C, LATE).expect("补停诊断存在");
+    assert_eq!(entry.outcome, LateTurnOutcome::Unconfirmed);
+    assert_eq!(entry.reason.as_deref(), Some("线程已遗忘"));
+    assert!(
+        !s.timers.iter().any(|(_, _, _, kind)| matches!(
+            kind,
+            TimerKind::StopGuardVerify { turn, .. } if turn == LATE
+        )),
+        "遗忘后不应留下核实计时"
+    );
+    assert!(
+        !s.m.stop_guard_holds(descendant),
+        "经过已遗忘祖先的成员不应再被看守持有"
+    );
+
+    let again = auto_turn(&mut s, C, "遗忘后开轮", Some(json!(T)));
+    assert!(
+        !interrupted(&again, C, "遗忘后开轮"),
+        "已遗忘成员不应重新纳入看守"
+    );
+    let descendant_again = auto_turn(&mut s, descendant, "遗忘后代开轮", Some(json!(T)));
+    assert!(
+        !interrupted(&descendant_again, descendant, "遗忘后代开轮"),
+        "经过已遗忘祖先的后代不应纳入看守"
+    );
+}
+
+#[test]
+fn 看守期间子线程独立运行结束后解除看守时退订() {
+    let mut s = confirmed_stop(false);
+    s.m.relations
+        .edges
+        .get_mut(C)
+        .expect("成员边存在")
+        .can_accept_direct_input = Some(true);
+    let before = unsubscribe_count(&s, C);
+    independent_turn(&mut s, C, "独立运行", "独立轮");
+    assert_eq!(
+        unsubscribe_count(&s, C),
+        before,
+        "看守期间不应退订独立运行结束的子线程"
+    );
+
+    let hold = STOP_GUARD_HOLD_MS.expect("看守有时限");
+    s.advance(hold + TREE_VERIFY_MS);
+    assert!(
+        unsubscribe_count(&s, C) > before,
+        "解除看守后应补排子线程退订"
+    );
+}
+
+#[test]
+fn 漏收完成通知时空闲核实补记观察完成且到期后可释放() {
+    let mut s = confirmed_stop(false);
+    s.never.insert(C.into());
+    auto_turn(&mut s, C, LATE, Some(json!(T)));
+    mark_external_turn(&mut s, C, LATE, "interrupted");
+    let before = unsubscribe_count(&s, C);
+
+    s.advance(TREE_VERIFY_MS);
+    assert!(
+        s.m.relations.aux.observed.get(C).is_some_and(|turns| turns
+            .iter()
+            .any(|observed| observed.turn == LATE && observed.started && observed.completed)),
+        "空闲核实应补记该轮观察完成"
+    );
+
+    let hold = STOP_GUARD_HOLD_MS.expect("看守有时限");
+    s.advance(hold + TREE_VERIFY_MS);
+    assert!(
+        unsubscribe_count(&s, C) > before,
+        "补记完成后看守到期应能释放子线程"
+    );
+}
+
+#[test]
+fn 关闭时待核实补停按未确认落盘() {
+    let mut s = confirmed_stop(false);
+    s.hold.push(("turn/interrupt".into(), C.into()));
+    auto_turn(&mut s, C, LATE, Some(json!(T)));
+    let actions = s.apply(Event::Shutdown);
+    let outcomes = late_write_outcomes(&actions, C, LATE);
+    assert!(
+        outcomes.contains(&LateTurnOutcome::Unconfirmed),
+        "关闭落盘应写入未确认：{outcomes:?}"
+    );
+    let entry = late_entry(&s, C, LATE).expect("补停诊断存在");
+    assert_eq!(entry.outcome, LateTurnOutcome::Unconfirmed);
+    assert_eq!(entry.reason.as_deref(), Some("broker 关闭"));
+    assert!(s.m.trees.aux.guards.is_empty(), "关闭后看守表应为空");
+}
+
+#[test]
+fn 结算与解除撤销在途核实读取() {
+    for path in ["轮结束", "看守解除"] {
+        let mut s = confirmed_stop(false);
+        s.never.insert(C.into());
+        auto_turn(&mut s, C, LATE, Some(json!(T)));
+        let read_id = begin_held_guard_verify_read(&mut s);
+        let actions = if path == "轮结束" {
+            s.turn_completed(C, LATE, "interrupted")
+        } else {
+            s.client(
+                OWNER,
+                "turn/start",
+                json!({"threadId": P, "input": []}),
+                Some("新运行"),
+            )
+        };
+        assert!(
+            status_read_canceled(&s, &actions, read_id),
+            "{path}后应撤销在途核实读取 {read_id}"
+        );
+    }
+}
+
+#[test]
+fn 整树停止期间已结束的同根子轮重复开始不再补停() {
+    let mut s = confirmed_stop(false);
+    assert!(
+        s.m.records
+            .get(C)
+            .is_some_and(|record| record.ended_turns.iter().any(|turn| turn == WAKE)),
+        "整树停止中被中断的子轮应已登记结束"
+    );
+    let actions = auto_turn(&mut s, C, WAKE, Some(json!(T)));
+    assert!(
+        !interrupted(&actions, C, WAKE),
+        "已结束轮次的重复开始不应再次中断"
+    );
+    assert!(
+        late_entry(&s, C, WAKE).is_none(),
+        "已结束轮次的重复开始不应新增补停诊断"
+    );
+}
+
+#[test]
+fn 待核实补停在已处理表满后重放不重复中断() {
+    let mut s = confirmed_stop(false);
+    s.hold.push(("turn/interrupt".into(), C.into()));
+    auto_turn(&mut s, C, LATE, Some(json!(T)));
+    s.hold.clear();
+    let key = (C.to_owned(), LATE.to_owned());
+    let first_round =
+        s.m.trees
+            .aux
+            .guards
+            .values()
+            .find_map(|guard| guard.pending.get(&key).copied())
+            .expect("第一轮应待核实");
+
+    for index in 0..256 {
+        auto_turn(&mut s, C, &format!("后续轮{index}"), Some(json!(T)));
+    }
+    let replay = auto_turn(&mut s, C, LATE, Some(json!(T)));
+    assert!(
+        !interrupted(&replay, C, LATE),
+        "待核实第一轮重放不应再次中断"
+    );
+    let current_round =
+        s.m.trees
+            .aux
+            .guards
+            .values()
+            .find_map(|guard| guard.pending.get(&key).copied());
+    assert_eq!(
+        current_round,
+        Some(first_round),
+        "待核实第一轮的轮次号不应被覆盖"
+    );
+
+    let released = s.release("turn/interrupt", C);
+    assert!(
+        !released.iter().any(
+            |a| matches!(a, Action::Debug(message) if message.contains("丢弃过期停后看守中断回包"))
+        ),
+        "原回包不应被当成过期丢弃"
+    );
+}
+
+#[test]
+fn 看守期间历史淘汰保留看守线程记录且到期后退订根线程() {
+    let mut s = confirmed_stop(false);
+    for thread in [P, C, "甲"] {
+        if let Some(record) = s.m.records.get_mut(thread) {
+            record.watchers.clear();
+            record.pending_meta.clear();
+            record.result_pending = false;
+        }
+    }
+    for index in 0..MAX_HISTORY + 10 {
+        s.m.record(&format!("历史{index}"));
+    }
+    s.notify(json!({"method": "noop", "params": {}}));
+    assert!(s.m.records.contains_key(P), "历史淘汰应保留看守根线程记录");
+    assert!(
+        s.m.records.contains_key(C),
+        "历史淘汰应保留看守成员线程记录"
+    );
+    // 淘汰压力已经验证过；解除看守后不再制造新一轮淘汰，只核对本次退订收尾。
+    for index in 0..MAX_HISTORY + 10 {
+        if let Some(record) = s.m.records.get_mut(&format!("历史{index}")) {
+            record.watchers.push(u64::MAX);
+        }
+    }
+
+    let before = unsubscribe_count(&s, P);
+    let hold = STOP_GUARD_HOLD_MS.expect("看守有时限");
+    let expiry = s.advance(hold + TREE_VERIFY_MS);
+    assert!(
+        unsubscribe_count(&s, P) > before,
+        "看守到期后应能按保留记录退订根线程；记录 {:?}，动作 {expiry:?}",
+        s.m.records.get(P).map(|record| {
+            (
+                record.subscribed,
+                record.last_claim_id,
+                record.goal_active,
+                record.watchers.len(),
+            )
+        })
     );
 }

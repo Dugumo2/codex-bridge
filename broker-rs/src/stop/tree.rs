@@ -2341,7 +2341,7 @@ impl Machine {
         self.trees.operations.clear();
         self.trees.aux.work.clear();
         self.trees.aux.derived.clear();
-        self.trees.aux.guards.clear();
+        self.stop_guard_shutdown(actions);
         self.trees.aux.dirty.clear();
         self.runs.tree_retained.clear();
         for (_, check) in std::mem::take(&mut self.trees.aux.lifecycle) {

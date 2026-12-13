@@ -5,7 +5,7 @@
 use super::tree::TREE_VERIFY_MS;
 use crate::claim::status_read::{StatusCaller, StatusDone, StatusQuery, StatusResult};
 use crate::claim::{Action, ClaimToken, Machine, Operation, RequestContext, TimerKey, TimerKind};
-use crate::relations::MAX_DEPTH;
+use crate::relations::{RelationKind, MAX_DEPTH};
 use crate::runs::{LateTurnOutcome, LateTurnStop};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub const STOP_GUARD_HOLD_MS: Option<u64> = Some(600_000);
 const MAX_STOP_GUARDS: usize = 64;
 const MAX_GUARD_HANDLED: usize = 256;
+const MAX_GUARD_VERIFY_RETRIES: u8 = 2;
 const MAX_INTERRUPT_ERROR_CHARS: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,8 +24,11 @@ pub struct StopGuard {
     pub runs: BTreeSet<String>,
     pub roots: BTreeSet<String>,
     pub threads: BTreeSet<String>,
+    pub forgotten: BTreeSet<String>,
     pub handled: VecDeque<(String, String)>,
     pub pending: BTreeMap<(String, String), u64>,
+    pub verify_retries: BTreeMap<(String, String), u8>,
+    pub reads: BTreeMap<(String, String), u64>,
     pub round: u64,
 }
 
@@ -35,7 +39,13 @@ impl StopGuard {
             return;
         }
         if self.handled.len() >= MAX_GUARD_HANDLED {
-            self.handled.pop_front();
+            if let Some(index) = self
+                .handled
+                .iter()
+                .position(|key| !self.pending.contains_key(key))
+            {
+                self.handled.remove(index);
+            }
         }
         self.handled.push_back(key);
     }
@@ -69,8 +79,11 @@ impl Machine {
             runs: work.runs.clone(),
             roots,
             threads,
+            forgotten: BTreeSet::new(),
             handled: VecDeque::new(),
             pending: BTreeMap::new(),
+            verify_retries: BTreeMap::new(),
+            reads: BTreeMap::new(),
             round: 0,
         };
         self.trees.aux.guards.insert(tree_op, guard);
@@ -113,21 +126,48 @@ impl Machine {
             .aux
             .guards
             .values()
-            .any(|guard| guard.threads.contains(thread))
+            .any(|guard| guard.threads.contains(thread) && self.stop_guard_thread_in(guard, thread))
     }
 
-    fn stop_guard_thread_in(&self, guard: &StopGuard, thread: &str) -> bool {
-        if guard.threads.contains(thread) {
-            return true;
-        }
+    fn stop_guard_member_has_forgotten_ancestor(&self, guard: &StopGuard, thread: &str) -> bool {
         let mut current = thread.to_owned();
         for _ in 0..=MAX_DEPTH {
             let Some(edge) = self.thread_relation(&current) else {
                 return false;
             };
             let parent = edge.parent_thread_id;
-            if guard.threads.contains(&parent) {
+            if guard.forgotten.contains(&parent) {
                 return true;
+            }
+            current = parent;
+        }
+        false
+    }
+
+    fn stop_guard_thread_in(&self, guard: &StopGuard, thread: &str) -> bool {
+        if guard.forgotten.contains(thread) {
+            return false;
+        }
+        if guard.threads.contains(thread) {
+            return !self.stop_guard_member_has_forgotten_ancestor(guard, thread);
+        }
+        let mut current = thread.to_owned();
+        for _ in 0..=MAX_DEPTH {
+            if guard.forgotten.contains(&current) {
+                return false;
+            }
+            let Some(edge) = self.thread_relation(&current) else {
+                return false;
+            };
+            if edge.kind != RelationKind::Subagent {
+                return false;
+            }
+            let parent = edge.parent_thread_id;
+            if guard.forgotten.contains(&parent) {
+                return false;
+            }
+            if guard.threads.contains(&parent) {
+                return !self.stop_guard_member_has_forgotten_ancestor(guard, &parent);
             }
             current = parent;
         }
@@ -165,14 +205,22 @@ impl Machine {
         }) else {
             return;
         };
+        let key = (thread.to_owned(), turn.to_owned());
         if let Some(guard) = self.trees.aux.guards.get_mut(&guard_id) {
             guard.threads.insert(thread.to_owned());
-            if guard
-                .handled
-                .contains(&(thread.to_owned(), turn.to_owned()))
-            {
+            if guard.pending.contains_key(&key) || guard.handled.contains(&key) {
                 return;
             }
+        }
+        if self
+            .records
+            .get(thread)
+            .is_some_and(|record| record.ended_turns.iter().any(|ended| ended == turn))
+        {
+            if let Some(guard) = self.trees.aux.guards.get_mut(&guard_id) {
+                guard.mark_handled(thread, turn);
+            }
+            return;
         }
         if self.tree_covers(thread) {
             return;
@@ -357,18 +405,23 @@ impl Machine {
         if !self.stop_guard_valid_pending(guard, &thread, &turn, round) {
             return;
         }
-        self.begin_status_read(
+        let read_id = self.begin_status_read(
             &thread,
             None,
             StatusQuery::Activity,
             StatusCaller::StopGuardVerify {
                 guard,
                 thread: thread.clone(),
-                turn,
+                turn: turn.clone(),
                 round,
             },
             actions,
         );
+        if let Some(state) = self.trees.aux.guards.get_mut(&guard) {
+            if state.pending.get(&(thread.clone(), turn.clone())) == Some(&round) {
+                state.reads.insert((thread, turn), read_id);
+            }
+        }
     }
 
     pub(crate) fn stop_guard_verify_done(&mut self, done: StatusDone, actions: &mut Vec<Action>) {
@@ -381,18 +434,39 @@ impl Machine {
         else {
             return;
         };
+        let key = (thread.clone(), turn.clone());
+        if let Some(state) = self.trees.aux.guards.get_mut(&guard) {
+            if state.reads.get(&key) == Some(&done.read_id) {
+                state.reads.remove(&key);
+            }
+        }
         if !self.stop_guard_valid_pending(guard, &thread, &turn, round) {
             return;
         }
         match done.result {
-            StatusResult::Idle => self.stop_guard_settle(
-                guard,
-                &thread,
-                &turn,
-                LateTurnOutcome::Stopped,
-                None,
-                actions,
-            ),
+            StatusResult::Idle => {
+                let incomplete = self
+                    .relations
+                    .aux
+                    .observed
+                    .get(&thread)
+                    .is_some_and(|turns| {
+                        turns.iter().any(|observed| {
+                            observed.turn == turn && observed.started && !observed.completed
+                        })
+                    });
+                if incomplete {
+                    self.observe_turn(&thread, &turn, false, true, actions);
+                }
+                self.stop_guard_settle(
+                    guard,
+                    &thread,
+                    &turn,
+                    LateTurnOutcome::Stopped,
+                    None,
+                    actions,
+                );
+            }
             StatusResult::Active(active) if active.iter().any(|id| id == &turn) => self
                 .stop_guard_settle(
                     guard,
@@ -402,14 +476,42 @@ impl Machine {
                     Some("15 秒后本轮仍在进行".into()),
                     actions,
                 ),
-            StatusResult::Active(_) => self.stop_guard_settle(
-                guard,
-                &thread,
-                &turn,
-                LateTurnOutcome::Stopped,
-                None,
-                actions,
-            ),
+            StatusResult::Active(_) => {
+                let retries = self
+                    .trees
+                    .aux
+                    .guards
+                    .get(&guard)
+                    .and_then(|state| state.verify_retries.get(&key).copied())
+                    .unwrap_or(0);
+                if retries >= MAX_GUARD_VERIFY_RETRIES {
+                    self.stop_guard_settle(
+                        guard,
+                        &thread,
+                        &turn,
+                        LateTurnOutcome::Unconfirmed,
+                        Some("线程仍在活动，未能核实本轮已结束".into()),
+                        actions,
+                    );
+                } else {
+                    if let Some(state) = self.trees.aux.guards.get_mut(&guard) {
+                        state.verify_retries.insert(key, retries + 1);
+                    }
+                    actions.push(Action::Schedule {
+                        token: ClaimToken {
+                            thread_id: thread.clone(),
+                            claim_id: 0,
+                        },
+                        kind: TimerKind::StopGuardVerify {
+                            guard,
+                            thread,
+                            turn,
+                            round,
+                        },
+                        delay_ms: TREE_VERIFY_MS,
+                    });
+                }
+            }
             StatusResult::Unknown(reason) => self.stop_guard_settle(
                 guard,
                 &thread,
@@ -445,12 +547,18 @@ impl Machine {
                 turn: turn.to_owned(),
             },
         });
-        let Some(run) = self.trees.aux.guards.get_mut(&guard).map(|guard| {
-            guard.pending.remove(&(thread.to_owned(), turn.to_owned()));
-            guard.run.clone()
+        let key = (thread.to_owned(), turn.to_owned());
+        let Some((run, read_id)) = self.trees.aux.guards.get_mut(&guard).map(|guard| {
+            guard.pending.remove(&key);
+            guard.verify_retries.remove(&key);
+            let read_id = guard.reads.remove(&key);
+            (guard.run.clone(), read_id)
         }) else {
             return;
         };
+        if let Some(read_id) = read_id {
+            self.cancel_status_read(read_id, actions);
+        }
         let now = self.clock.now_ms;
         if let Some(mut entry) = self
             .runs
@@ -530,9 +638,16 @@ impl Machine {
             key: TimerKey::StopGuardExpire(guard),
         });
         self.release_idle_children(None, actions);
-        let thread = guard_state.root_thread;
-        if !self.claims.contains_key(&thread) {
-            if let Some(claim_id) = self.records.get(&thread).map(|record| record.last_claim_id) {
+        for thread in guard_state.threads {
+            if self.claims.contains_key(&thread) {
+                continue;
+            }
+            let claim_id = self
+                .records
+                .get(&thread)
+                .filter(|record| record.subscribed)
+                .map(|record| record.last_claim_id);
+            if let Some(claim_id) = claim_id {
                 self.schedule_unsubscribe(
                     ClaimToken {
                         thread_id: thread,
@@ -558,6 +673,30 @@ impl Machine {
         }
     }
 
+    pub(crate) fn stop_guard_shutdown(&mut self, actions: &mut Vec<Action>) {
+        let guards: Vec<u64> = self.trees.aux.guards.keys().copied().collect();
+        for guard in guards {
+            let pending: Vec<(String, String)> = self
+                .trees
+                .aux
+                .guards
+                .get(&guard)
+                .map(|state| state.pending.keys().cloned().collect())
+                .unwrap_or_default();
+            for (thread, turn) in pending {
+                self.stop_guard_settle(
+                    guard,
+                    &thread,
+                    &turn,
+                    LateTurnOutcome::Unconfirmed,
+                    Some("broker 关闭".into()),
+                    actions,
+                );
+            }
+        }
+        self.trees.aux.guards.clear();
+    }
+
     pub(crate) fn stop_guard_forget_thread(&mut self, thread: &str, actions: &mut Vec<Action>) {
         let release: Vec<u64> = self
             .trees
@@ -570,8 +709,36 @@ impl Machine {
         for guard in release {
             self.stop_guard_release(guard, actions);
         }
-        for guard in self.trees.aux.guards.values_mut() {
-            guard.threads.remove(thread);
+        let guards: Vec<u64> = self.trees.aux.guards.keys().copied().collect();
+        for guard_id in guards {
+            let pending: Vec<(String, String)> = self
+                .trees
+                .aux
+                .guards
+                .get(&guard_id)
+                .map(|guard| {
+                    guard
+                        .pending
+                        .keys()
+                        .filter(|(pending_thread, _)| pending_thread == thread)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            for (_, turn) in pending {
+                self.stop_guard_settle(
+                    guard_id,
+                    thread,
+                    &turn,
+                    LateTurnOutcome::Unconfirmed,
+                    Some("线程已遗忘".into()),
+                    actions,
+                );
+            }
+            if let Some(guard) = self.trees.aux.guards.get_mut(&guard_id) {
+                guard.threads.remove(thread);
+                guard.forgotten.insert(thread.to_owned());
+            }
         }
     }
 }

@@ -3877,6 +3877,7 @@ impl Machine {
     fn evict_records(&mut self) {
         let eligible = |id: &str, record: &ThreadRecord| {
             !self.claims.contains_key(id)
+                && !self.stop_guard_holds(id)
                 && !record.result_pending
                 && record.watchers.is_empty()
                 && record.pending_meta.is_empty()
