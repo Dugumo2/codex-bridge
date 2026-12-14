@@ -93,7 +93,7 @@ First public release.
 - `cxb wait --tree` and `cxb show --log --tree` show the sub-agent tree of a run, each sub-agent's result, and an aggregated log. Result reads have an overall window and a per-read deadline; results that are unavailable or truncated are marked as such.
 - `run --resume` can continue a thread that has sub-agents. A hand-off note is generated automatically, and only sub-agents that belong to the current run are counted, including after a broker restart.
 - The parent thread can follow up with a sub-agent (`followup_task`) or leave it a message (`send_message`) without getting stuck waiting for it. New threads are paired using upstream raw events. After a restart, where raw events are not available, the broker reads only the session file of the thread in question, as returned by the protocol, and does not store its contents. If a Codex update changes the file format, pairing falls back to a looser mode.
-- New diagnostics `pairingMode`, `pairingSource`, `fallbackReason`, `awaitingPairingSince` and `receiverStates` are available through `cxb show <thread> --json`.
+- Diagnostics `pairingMode`, `pairingSource`, `fallbackReason`, `awaitingPairingSince` and `receiverStates` are available through `cxb show <thread> --json`.
 
 ### Architecture and commands
 
@@ -132,7 +132,7 @@ First public release.
 
 ### Development
 
-- `bun run test:shards` runs the CLI test suite in 3 parallel shards, cutting the run time from about 21 minutes to about 7.4 minutes.
+- `bun run test:shards` runs the CLI test suite in 3 parallel shards.
 - Test temporary directories follow `TEMP` and `TMP`. The install script builds inside the repository by default.
 
 [0.5.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.1...v0.5.2

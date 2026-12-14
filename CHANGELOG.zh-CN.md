@@ -88,10 +88,10 @@
 
 ### 子代理与续跑
 
-- 新增 `cxb wait --tree` 与 `cxb show --log --tree`：查看本次运行的子代理树、各子代理结果和聚合日志。读取结果有总窗口和单次期限，读不到或被截断都会明确标出。
+- `cxb wait --tree` 与 `cxb show --log --tree`：查看本次运行的子代理树、各子代理结果和聚合日志。读取结果有总窗口和单次期限，读不到或被截断都会明确标出。
 - `run --resume` 可以直接续跑带子代理的线程：自动生成交接单，只把真正属于本次运行的子代理算进来，broker 重启后也一样。
 - 父线程可以跟进子代理（`followup_task`），也可以给它留言（`send_message`），不会因此卡在「等待子代理」。新线程靠上游的 raw 事件配对；重启后恢复时没有 raw，broker 只读协议返回的本线程会话文件来配对，不保存正文。Codex 升级后如果文件格式变了，会退回宽松配对。
-- 新增诊断字段 `pairingMode`、`pairingSource`、`fallbackReason`、`awaitingPairingSince`、`receiverStates`，可用 `cxb show <线程> --json` 查看。
+- 诊断字段 `pairingMode`、`pairingSource`、`fallbackReason`、`awaitingPairingSince`、`receiverStates`，可用 `cxb show <线程> --json` 查看。
 
 ### 架构与命令
 
@@ -122,15 +122,15 @@
 ### 诊断与运行控制
 
 - 上游报错即时显示在标准错误中，并在 `ls`、`show` 与 JSON 中展示；子代理报错按线程提示并归入父运行，敏感内容会脱敏。
-- 新增 `--stall-timeout` 无进展期限（默认 600 秒，`0` 关闭）：重复的上游报错不算进展，等待审批或提问时暂停计时，确认仍无进展才停止运行；分离运行同样适用。
-- 新增 `--upstream-error-policy stop-access`：出现结构化的认证、付费或权限错误（HTTP 401、402、403）时停止运行；默认只观察。停止诊断区分「已请求停止」与「已确认停止」。
+- `--stall-timeout` 无进展期限（默认 600 秒，`0` 关闭）：重复的上游报错不算进展，等待审批或提问时暂停计时，确认仍无进展才停止运行；分离运行同样适用。
+- `--upstream-error-policy stop-access`：出现结构化的认证、付费或权限错误（HTTP 401、402、403）时停止运行；默认只观察。停止诊断区分「已请求停止」与「已确认停止」。
 - 支持按线程关闭 MCP：用 `mcp-disabled`、`mcp-when-never`、`--mcp` 与 `--no-mcp` 控制 cxb 线程及其子代理的服务，不修改 Codex 配置文件；恢复仍在使用中的线程时，上游可能延后应用。
 - 子线程随根线程退订，需要时可重新订阅；活动中的子线程受保护，退订确认前不会被清除登记。
 - `cxb wait` 对同一线程只保留一个等待：新等待接替旧等待，旧等待以退出码 `10` 结束。
 
 ### 开发
 
-- 新增 `bun run test:shards`：把 CLI 测试按文件分成 3 份并行，全量从约 21 分钟缩短到约 7.4 分钟。
+- `bun run test:shards`：把 CLI 测试按文件分成 3 份并行运行。
 - 测试临时目录跟随 `TEMP`、`TMP`；安装脚本默认编译到仓库内。
 
 [0.5.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.1...v0.5.2
