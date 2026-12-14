@@ -177,6 +177,89 @@ fn 数据根目录与工作区哈希() {
     assert_eq!(process_start_ft(), 0);
 }
 
+#[test]
+fn 数据根保留符号链接与上级段的原始写法() {
+    assert_eq!(
+        data_root_from(|name| (name == HOME_ENV).then(|| "/x/link/../data".into())).unwrap(),
+        PathBuf::from("/x/link/../data")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn 数据根按操作系统语义解析符号链接与上级段() {
+    use std::os::unix::fs::symlink;
+
+    let temp = Temp::new();
+    let base = temp.root.join("base");
+    let long = base.join("long");
+    let child = long.join("child");
+    fs::create_dir_all(&child).unwrap();
+    let unique = format!(
+        "cxb-store-dotdot-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let link = Path::new("/tmp").join(unique);
+    symlink(&child, &link).unwrap();
+    let key = "0123456789abcdef";
+    let real_long = long.canonicalize().unwrap();
+    let expected_data = real_long.join("data");
+    let link_text = link.to_string_lossy().into_owned();
+    let base_text = base.to_string_lossy().into_owned();
+    // 与 TypeScript 工作区测试使用同一组符号链接加 .. 布局，两端互为镜像。
+    let cases = vec![
+        (format!("{link_text}/../data"), true, expected_data.clone()),
+        (format!("{link_text}/../data"), false, expected_data.clone()),
+        (
+            format!("{link_text}/../data/"),
+            false,
+            expected_data.clone(),
+        ),
+        (
+            format!("{link_text}/./../data"),
+            false,
+            expected_data.clone(),
+        ),
+        (
+            format!("{link_text}/../missing/../data"),
+            false,
+            expected_data.clone(),
+        ),
+        (
+            format!("{base_text}/missing/.."),
+            false,
+            base.canonicalize().unwrap(),
+        ),
+    ];
+    for (raw, data_exists, expected_root) in cases {
+        if data_exists {
+            fs::create_dir_all(long.join("data")).unwrap();
+        }
+        let root = data_root_from(|name| (name == HOME_ENV).then(|| raw.clone().into())).unwrap();
+        let target = root.join("workspaces").join(key);
+        fs::create_dir_all(&target).unwrap();
+        assert_eq!(
+            target.canonicalize().unwrap(),
+            expected_root
+                .canonicalize()
+                .unwrap()
+                .join("workspaces")
+                .join(key)
+        );
+        if long.join("data").exists() {
+            fs::remove_dir_all(long.join("data")).unwrap();
+        }
+        if base.join("workspaces").exists() {
+            fs::remove_dir_all(base.join("workspaces")).unwrap();
+        }
+    }
+    fs::remove_file(&link).unwrap();
+}
+
 #[tokio::test]
 async fn 外壳与每文件_revision_跨启动延续() {
     let temp = Temp::new();

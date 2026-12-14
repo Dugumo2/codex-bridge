@@ -5,6 +5,7 @@ import { CONFIG_KEYS } from "./config-schema";
 import { builtinTemplatesDir, listTemplates } from "./config-cmd";
 import { DoctorHarness } from "./test-fixtures/doctor-support";
 import { readUserConfig, writeUserConfig } from "./user-config";
+import { physicalPath } from "./workspace";
 
 let h: DoctorHarness;
 beforeEach(() => { h = new DoctorHarness(); });
@@ -13,7 +14,7 @@ afterEach(async () => { await h.cleanup(); }, 10_000);
 test("显示全部及单键 JSON 形状，不连接 broker", async () => {
   const all = await h.invoke(["config", "--json"]);
   expect(all.code).toBe(0);
-  expect(JSON.parse(all.stdout)).toEqual({ ok: true, command: "config", path: join(h.home, "config.json"), values: {
+  expect(JSON.parse(all.stdout)).toEqual({ ok: true, command: "config", path: join(process.platform === "win32" ? h.home : physicalPath(h.home), "config.json"), values: {
     model: { value: null, source: "default" }, reasoning: { value: null, source: "default" }, sandbox: { value: "workspace-write", source: "default" }, approval: { value: "never", source: "default" }, timeout: { value: 3600, source: "default" }, "converge-timeout": { value: 3600, source: "default" }, "stall-timeout": { value: 600, source: "default" }, "upstream-error-policy": { value: "observe", source: "default" }, memory: { value: false, source: "default" }, server: { value: "auto", source: "default" }, "broker-idle-timeout": { value: 300, source: "default" }, "mcp-disabled": { value: null, source: "default" }, "mcp-when-never": { value: "keep", source: "default" },
   }, unknownKeys: [] });
   expect(JSON.parse((await h.invoke(["config", "timeout", "--json"])).stdout)).toEqual({ ok: true, command: "config", key: "timeout", value: 3600, source: "default" });

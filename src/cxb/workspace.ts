@@ -37,7 +37,27 @@ const UNIX_SOCKET_PATH_MAX_BYTES = 104;
  * 回退套接字名按数据根的规范形式计算：末尾斜杠、`.`、`..` 与已存在部分的符号链接不得得到不同端点，
  * 否则同一份工作区存储会对应两个端点与两把锁。尚不存在的尾部按字面拼回。
  */
+/**
+ * Unix 上按操作系统语义取得物理路径：已存在部分先跟符号链接再处理 `..`，缺失尾部按字面拼回。
+ * 缺失尾部之后由 broker 逐层创建为真实目录，因此尾部的 `..` 与 OS 继续解析的结果一致。
+ */
+export function physicalPath(raw: string): string {
+  let current = isAbsolute(raw) ? raw : `${process.cwd()}/${raw}`;
+  while (current.length > 1 && current.endsWith("/")) current = current.slice(0, -1);
+  const missing: string[] = [];
+  while (true) {
+    try { return join(realpathSync.native(current), ...missing.reverse()); }
+    catch {
+      const parent = dirname(current);
+      if (parent === current) return current;
+      missing.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
 export function socketDataRoot(dataRoot: string): string {
+  if (process.platform !== "win32") return physicalPath(dataRoot);
   const absolute = resolve(dataRoot);
   const missing: string[] = [];
   let current = absolute;
@@ -129,12 +149,12 @@ export const resolveWorkspace: ResolveWorkspace = (dir, env = process.env) => {
   let dataRoot: string;
   if (configured) {
     if (!isAbsolute(configured)) throw new CxbError("USAGE", "CXB_HOME 必须是绝对路径。");
-    dataRoot = configured;
+    dataRoot = process.platform === "win32" ? configured : physicalPath(configured);
   } else {
     const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME";
     const home = env[homeVariable];
     if (!home) throw new CxbError("LOCAL_ERROR", `无法确定数据目录：CXB_HOME 和 ${homeVariable} 均未设置。`);
-    dataRoot = join(home, ".codex-bridge");
+    dataRoot = process.platform === "win32" ? join(home, ".codex-bridge") : physicalPath(`${home}/.codex-bridge`);
   }
 
   let root = absolute;

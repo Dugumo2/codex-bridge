@@ -8,7 +8,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createRpcEndpoint } from "../rpc";
 import * as harness from "../test-support/broker-harness";
 import { CxbError } from "./contracts";
-import { canonicalWorkspacePath, normalizeCanonicalPath, resolveWorkspace, secureUnixSocketDirectory, unixBrokerSocketPath } from "./workspace";
+import { canonicalWorkspacePath, normalizeCanonicalPath, physicalPath, resolveWorkspace, secureUnixSocketDirectory, socketDataRoot, unixBrokerSocketPath } from "./workspace";
 import { upstreamBaselineCli } from "./test-fixtures/upstream-baseline";
 import { bounded, CLEANUP_HOOK_TIMEOUT_MS, cleanupTestResources, eventually, makeTemp, privateTestEnv, ProcessTracker } from "./test-fixtures/ws-test-support";
 
@@ -54,7 +54,7 @@ function directory(name: string): string {
   return path;
 }
 
-function expectedPipePath(key: string, dataRoot = env.CXB_HOME!): string {
+function expectedPipePath(key: string, dataRoot = expectedDataRoot(env.CXB_HOME!)): string {
   return process.platform === "win32" ? `\\\\.\\pipe\\cxb-${key}` : unixBrokerSocketPath(dataRoot, key);
 }
 
@@ -64,6 +64,10 @@ function expectedEndpoint(pipePath: string): string {
 
 const unixTest = process.platform === "win32" ? test.skip : test;
 const windowsTest = process.platform === "win32" ? test : test.skip;
+
+function expectedDataRoot(raw: string): string {
+  return process.platform === "win32" ? raw : physicalPath(raw);
+}
 
 function dataRootForSocketBytes(byteLength: number): string {
   // `<dataRoot>/run/<16 位键>.sock` 在 dataRoot 之外固定占 26 字节。
@@ -171,7 +175,7 @@ test("临时仓库根及子目录得到同一根、键与端点", () => {
   expect(a.key).toMatch(/^[0-9a-f]{16}$/);
   expect(a.pipePath).toBe(expectedPipePath(a.key));
   expect(a.endpoint).toBe(expectedEndpoint(a.pipePath));
-  expect(a.workspaceDir).toBe(join(env.CXB_HOME!, "workspaces", a.key));
+  expect(a.workspaceDir).toBe(join(expectedDataRoot(env.CXB_HOME!), "workspaces", a.key));
   expect(b.dir).toBe(resolve(root, "a", "b"));
 });
 
@@ -179,11 +183,11 @@ test("非仓库目录以自身为根，解析过程不创建数据目录", () =>
   const dir = directory("plain");
   const workspace = resolveWorkspace(dir, env);
   expect(workspace.root).toBe(resolve(dir));
-  expect(workspace.dataRoot).toBe(env.CXB_HOME!);
+  expect(workspace.dataRoot).toBe(expectedDataRoot(env.CXB_HOME!));
   expect(workspace.key).toMatch(/^[0-9a-f]{16}$/);
   expect(workspace.pipePath).toBe(expectedPipePath(workspace.key));
   expect(workspace.endpoint).toBe(expectedEndpoint(workspace.pipePath));
-  expect(workspace.workspaceDir).toBe(join(env.CXB_HOME!, "workspaces", workspace.key));
+  expect(workspace.workspaceDir).toBe(join(expectedDataRoot(env.CXB_HOME!), "workspaces", workspace.key));
   expect(existsSync(workspace.dataRoot)).toBe(false);
   expect(workspace.key).toBe(createHash("sha256").update(realpathSync.native(dir)).digest("hex").slice(0, 16));
 });
@@ -218,7 +222,7 @@ test("CXB_HOME 必须绝对，空值回退平台主目录变量，缺少主目�
   const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME";
   const homeEnv = { ...env, CXB_HOME: "", USERPROFILE: undefined, HOME: undefined, [homeVariable]: temporary };
   const emptyHome = resolveWorkspace(temporary, homeEnv);
-  expect(emptyHome.dataRoot).toBe(join(temporary, ".codex-bridge"));
+  expect(emptyHome.dataRoot).toBe(expectedDataRoot(join(temporary, ".codex-bridge")));
   const absentHome = resolveWorkspace(temporary, { ...homeEnv, CXB_HOME: undefined });
   expect(absentHome.dataRoot).toBe(emptyHome.dataRoot);
   try { resolveWorkspace(temporary, { CXB_HOME: "" }); throw new Error("应该报错"); }
@@ -312,6 +316,126 @@ unixTest("Unix 直连还是回退按规范化数据根判断：长短不同的�
     }
   } finally { for (const path of created.reverse()) fs.rmSync(path, { recursive: true, force: true }); }
 });
+
+unixTest("Unix 数据根规范化先解析已存在部分的符号链接，再按字面处理缺失尾部", () => {
+  const key = "0123456789abcdef";
+  const workspaceDir = directory("规范化对照工作区");
+  const cleanup: string[] = [];
+  // 与 Rust store 测试使用同一组符号链接加 .. 布局，两端互为镜像。
+  const layout = (longBase: boolean) => {
+    const base = join(realpathSync.native("/tmp"), `cxb-ws-dotdot-${longBase ? "l".repeat(80) : "s"}-${randomUUID()}`);
+    const long = join(base, "long");
+    const child = join(long, "child");
+    mkdirSync(child, { recursive: true });
+    const link = join("/tmp", `cxb-ws-dotdot-link-${randomUUID()}`);
+    symlinkSync(child, link, "dir");
+    cleanup.push(link, base);
+    return { base, long, link };
+  };
+  try {
+    for (const longBase of [false, true]) {
+      const { base, long, link } = layout(longBase);
+      const realLong = realpathSync.native(long);
+      const expectedData = join(realLong, "data");
+      const rows = [
+        ["已存在的尾部", `${link}/../data`, true, expectedData],
+        ["缺失的尾部", `${link}/../data`, false, expectedData],
+        ["末尾斜杠", `${link}/../data/`, false, expectedData],
+        ["点段与上级段", `${link}/./../data`, false, expectedData],
+        ["缺失尾部里的上级段", `${link}/../missing/../data`, false, expectedData],
+        ["缺失尾部最后回到已存在目录", `${base}/missing/..`, false, realpathSync.native(base)],
+      ] as const;
+      for (const [label, raw, createData, expected] of rows) {
+        if (createData) mkdirSync(expected, { recursive: true });
+        expect(socketDataRoot(raw)).toBe(expected);
+        const workspace = resolveWorkspace(workspaceDir, { ...env, CXB_HOME: raw });
+        expect(workspace.dataRoot).toBe(expected);
+        expect(workspace.workspaceDir).toBe(join(expected, "workspaces", workspace.key));
+        const stats = mockFallbackStats({ isDirectory: true, uid: process.getuid!(), mode: 0o40700 });
+        try {
+          const canonicalSocket = unixBrokerSocketPath(expected, key);
+          expect(unixBrokerSocketPath(raw, key)).toBe(canonicalSocket);
+          expect(workspace.pipePath).toBe(unixBrokerSocketPath(expected, workspace.key));
+          if (longBase) expect(dirname(canonicalSocket)).toBe(join("/tmp", `cxb-${process.getuid!()}`));
+          else expect(canonicalSocket).toBe(join(expected, "run", `${key}.sock`));
+        } finally { stats.mockRestore(); }
+        if (!expected.endsWith("data")) continue;
+        expect(expected).not.toBe(join("/tmp", "data"));
+        if (createData) fs.rmSync(expected, { recursive: true, force: true });
+      }
+      const withoutHome = { ...env, CXB_HOME: undefined, HOME: `${link}/..` };
+      expect(resolveWorkspace(workspaceDir, withoutHome).dataRoot).toBe(join(realLong, ".codex-bridge"));
+    }
+  } finally {
+    for (const path of cleanup.reverse()) fs.rmSync(path, { recursive: true, force: true });
+  }
+}, 30_000);
+
+unixTest("真 broker 仍按原始 CXB_HOME 访问同一数据根，TS 端点与账本目录一致", async () => {
+  const base = join(realpathSync.native("/tmp"), `cxb-ws-broker-dotdot-${randomUUID()}`);
+  const long = join(base, "long");
+  const childDirectory = join(long, "child");
+  mkdirSync(childDirectory, { recursive: true });
+  const link = join("/tmp", `cxb-ws-broker-link-${randomUUID()}`);
+  symlinkSync(childDirectory, link, "dir");
+  const raw = `${link}/../data`;
+  const repo = directory("真 broker 数据根对照");
+  const workspace = resolveWorkspace(repo, { ...env, CXB_HOME: raw });
+  const mock = harness.createMockCodex(directory(`mock-dotdot-${randomUUID()}`));
+  const mockPid = join(mock, "pid.txt");
+  const script = join(mock, "codex-mock.ts");
+  const originalScript = readFileSync(script, "utf8");
+  const instrumentation = `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(mockPid)}, String(process.pid));\n`;
+  writeFileSync(script, `${instrumentation}${originalScript.replace(/^#![^\n]*\n/, "")}`);
+  const childEnv = privateTestEnv(harness.envWithPathPrefix(mock));
+  const child = processes.add(Bun.spawn([harness.BROKER_BIN, "serve", "--endpoint", workspace.endpoint, "--cwd", workspace.root, "--idle-timeout", "30000"], {
+    cwd: temporary,
+    env: { ...childEnv, CXB_HOME: raw, CODEX_HOME: directory(`codex-dotdot-${randomUUID()}`), CXB_SERVER: "private" },
+    stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true,
+  }));
+  const stdout = new Response(child.stdout).text();
+  const stderr = new Response(child.stderr).text();
+  let socket: net.Socket | undefined;
+  let rpc: ReturnType<typeof createRpcEndpoint> | undefined;
+  try {
+    const deadline = Date.now() + 10000;
+    while (!socket) {
+      if (child.exitCode !== null) throw new Error(`测试 broker 提前退出：${await bounded(stderr, 1000, "读取错误输出超时")}`);
+      try { socket = await connect(workspace.pipePath); }
+      catch { if (Date.now() >= deadline) throw new Error("测试 broker 管道未就绪"); await Bun.sleep(20); }
+    }
+    const connected = socket;
+    connected.setEncoding("utf8");
+    rpc = createRpcEndpoint({
+      label: "数据根对照测试", requestTimeout: 5000,
+      send: (text) => { connected.write(text); },
+      downReason: () => connected.destroyed ? "测试连接已关闭" : null,
+      overflowReason: "测试响应超过上限", onOverflow: () => connected.destroy(), writeFailedPrefix: "测试写入失败：",
+    });
+    const endpoint = rpc;
+    connected.on("data", (chunk: string) => endpoint.feed(chunk));
+    connected.on("close", () => endpoint.fail("测试连接已断开"));
+    connected.on("error", () => endpoint.fail("测试管道错误"));
+    await rpc.request("initialize", { clientInfo: { name: "workspace-test", version: "0.0.1" }, capabilities: { cxb: { protocolVersion: 1 } } });
+    rpc.notify("initialized");
+    const brokerWorkspace = `${raw}/workspaces/${workspace.key}`;
+    await eventually(() => existsSync(brokerWorkspace), 10_000);
+    expect(realpathSync.native(brokerWorkspace)).toBe(workspace.workspaceDir);
+    expect(existsSync(join("/tmp", "data"))).toBe(false);
+  } finally {
+    try {
+      if (existsSync(mockPid)) processes.descendants.add(Number(readFileSync(mockPid, "utf8")));
+      if (rpc && !socket?.destroyed) await rpc.request("broker/shutdown", { ifIdle: true });
+    } finally {
+      rpc?.markClosed();
+      socket?.destroy();
+      expect(await processes.exited(child)).toBe(0);
+      await bounded(Promise.all([stdout, stderr]), 1000, "读取 broker 输出超时");
+      fs.rmSync(link, { force: true });
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  }
+}, 45_000);
 
 unixTest("固定基线 CLI 与现行 CLI 按同一算法计算 Unix 端点：数据根的长链接写法与短真实目录得到同一端点", async () => {
   const baseline = upstreamBaselineCli();
