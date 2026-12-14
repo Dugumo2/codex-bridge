@@ -1,5 +1,5 @@
-# 在 PR 与 main 上跑全量检查；本地只跑受影响的测试和 CI 覆盖不到的项目。
-name: Windows CI
+# 在 PR 与 main 上跑各支持平台的全量检查；本地只跑受影响的测试和 CI 覆盖不到的项目。
+name: CI
 
 on:
   pull_request:
@@ -10,7 +10,7 @@ on:
       - main
   workflow_dispatch:
 
-# 同一引用只保留最新运行，避免旧提交继续占用 Windows 运行时间。
+# 同一引用只保留最新运行，避免旧提交继续占用运行时间。
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -134,6 +134,90 @@ jobs:
             ForEach-Object { [IO.Path]::GetRelativePath($root, $_.FullName) })
           if ($tests.Count -eq 0) { throw '未找到 src/cxb 之外的 Bun 测试文件' }
           bun test @tests
+
+  macos:
+    name: macOS 验证
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+      # 与 Windows 作业同一 Rust 版本；目标三元组随运行器架构。
+      RUST_TOOLCHAIN: "1.98.1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          # 部分用例要从历史提交导出冻结版 CLI 做逐字对比，需要完整历史。
+          fetch-depth: 0
+
+      - name: 缓存 Cargo 依赖与构建产物
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            broker-rs/target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('broker-rs/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-${{ env.RUST_TOOLCHAIN }}-
+
+      - name: 配置 Rust 工具链
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -c clippy --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+          rustc -V
+          cargo -V
+
+      - name: 安装 Bun 1.4.5
+        run: |
+          version=1.4.5
+          case "$(uname -m)" in
+            arm64) asset=bun-darwin-aarch64; expected=b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10 ;;
+            x86_64) asset=bun-darwin-x64; expected=a4972e778cce4b6a194d7d289f326aa61576d71d80b7a53e9da2f3739566e5fd ;;
+            *) echo "不支持的架构：$(uname -m)" >&2; exit 1 ;;
+          esac
+          zip="$RUNNER_TEMP/$asset.zip"
+          curl -fsSL -o "$zip" "https://github.com/oven-sh/bun/releases/download/bun-v$version/$asset.zip"
+          actual=$(shasum -a 256 "$zip" | cut -d' ' -f1)
+          if [ "$actual" != "$expected" ]; then echo "Bun $version 校验和不匹配：$actual" >&2; exit 1; fi
+          dest="$RUNNER_TEMP/bun-$version"
+          mkdir -p "$dest"
+          unzip -q -o "$zip" -d "$dest"
+          test -x "$dest/$asset/bun" || { echo "Bun 解包结果缺少 bun" >&2; exit 1; }
+          echo "$dest/$asset" >> "$GITHUB_PATH"
+          "$dest/$asset/bun" --version
+
+      # 格式与类型检查与平台无关，只在 Windows 作业里跑。
+      - name: 运行 Rust 静态检查
+        working-directory: broker-rs
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: 编译调试版 broker
+        working-directory: broker-rs
+        run: cargo build
+
+      - name: 运行 Rust 单元测试
+        working-directory: broker-rs
+        run: cargo test --lib
+
+      - name: 安装 TypeScript 依赖
+        run: bun install --frozen-lockfile
+
+      - name: 运行 src/cxb 分片测试
+        env:
+          CXB_BROKER_BIN: ${{ github.workspace }}/broker-rs/target/debug/cxb-broker
+        run: bun run test:shards
+
+      - name: 运行 src/cxb 之外的 Bun 测试
+        run: |
+          tests=()
+          while IFS= read -r file; do tests+=("$file"); done < <(find src -path src/cxb -prune -o -type f -name '*.test.ts' -print | sort)
+          if [ "${#tests[@]}" -eq 0 ]; then echo "未找到 src/cxb 之外的 Bun 测试文件" >&2; exit 1; fi
+          bun test "${tests[@]}"
 
   public-text:
     name: 公开文字检查
