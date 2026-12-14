@@ -13,7 +13,7 @@ export function upstreamBaselineCli() {
     rmSync(target, { recursive: true, force: true });
   };
   try {
-    const archive = spawnSync("git", ["archive", "--format=tar", "--output", join(dir, "source.tar"), "946971e", "src", "package.json"],
+    const archive = spawnSync("git", ["archive", "--format=tar", "--output", join(dir, "source.tar"), "bd14e6e", "src", "package.json"],
       { cwd: resolve(import.meta.dir, "../../.."), timeout: 30_000, windowsHide: true, encoding: "utf8" });
     if (archive.status !== 0) throw new Error(`导出冻结 CLI 失败：${archive.stderr || archive.error?.message}`);
     // 使用相对文件名，兼容把 Windows 盘符误当远端主机的 Git tar。
