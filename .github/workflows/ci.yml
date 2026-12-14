@@ -43,6 +43,8 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          # 部分用例要从历史提交导出冻结版 CLI 做逐字对比，需要完整历史。
+          fetch-depth: 0
 
       - name: 缓存 Cargo 依赖与构建产物
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
