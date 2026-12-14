@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 A Chinese version is available in [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## [0.5.2] - 2026-12-14
+
+This release closes a gap in `cxb stop`: after a stop was confirmed, a sub-agent in the stopped tree could still start a new turn on its own and keep running.
+
+### Fixed
+
+- After `cxb stop` confirms that a run with sub-agents has stopped, the broker keeps watching the stopped tree for 10 minutes. If a thread in the tree starts a new turn that belongs to the stopped run (for example, a sub-agent woken by a message that was already queued), the broker interrupts it. Turns from other runs or other clients are left alone. The watch ends early when the root thread starts a new run, when the thread is removed with `cxb rm`, or when the broker restarts.
+
+### Added
+
+- `cxb show <thread>` lists turns stopped this way, for example `确认停止后线程 … 又自动开了一轮 …，已补停` (a turn started automatically after the stop was confirmed; stopped). JSON output carries `stopDiagnostics.lateTurns`.
+
+### Known limitations
+
+- During the 10-minute watch the broker stays subscribed to the watched threads, so Codex keeps them loaded together with their MCP servers until the watch ends.
+
 ## [0.5.1] - 2026-12-12
 
 This release makes `cxb stop` reliable for runs where sub-agents assign work to each other, accepts reasoning efforts that new models add, and shows which MCP servers a running thread is actually connected to.
@@ -119,6 +135,7 @@ First public release.
 - `bun run test:shards` runs the CLI test suite in 3 parallel shards, cutting the run time from about 21 minutes to about 7.4 minutes.
 - Test temporary directories follow `TEMP` and `TMP`. The install script builds inside the repository by default.
 
+[0.5.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Dugumo2/codex-bridge/releases/tag/v0.4.0

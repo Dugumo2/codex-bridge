@@ -4,6 +4,22 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。英文版见 [CHANGELOG.md](CHANGELOG.md)。
 
+## [0.5.2] - 2026-12-14
+
+本版补上 `cxb stop` 的一个缺口：停止确认之后，被停任务树里的子代理仍可能自己开一轮新的、继续运行。
+
+### 修复
+
+- `cxb stop` 确认带子代理的运行已经停止后，broker 会继续看守这棵树 10 分钟。树内线程如果又开了一轮属于这次被停运行的新轮（例如子代理被早已排队的消息唤醒），broker 会把它中断。其他运行或其他客户端的轮次不受影响。根线程开始新运行、用 `cxb rm` 移除线程或 broker 重启时，看守提前结束。
+
+### 新增
+
+- `cxb show <线程>` 会列出这样被中断的轮次，例如 `确认停止后线程 … 又自动开了一轮 …，已补停`。JSON 输出带 `stopDiagnostics.lateTurns`。
+
+### 已知限制
+
+- 看守的 10 分钟里，broker 会一直订阅被看守的线程，Codex 因此会让这些线程连同各自的 MCP 服务保持加载，直到看守结束。
+
 ## [0.5.1] - 2026-12-12
 
 本版让 `cxb stop` 在子代理互相派活时也能可靠停下，支持新模型增加的推理强度，并能查看运行中线程实际连接了哪些 MCP 服务。
@@ -117,6 +133,7 @@
 - 新增 `bun run test:shards`：把 CLI 测试按文件分成 3 份并行，全量从约 21 分钟缩短到约 7.4 分钟。
 - 测试临时目录跟随 `TEMP`、`TMP`；安装脚本默认编译到仓库内。
 
+[0.5.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Dugumo2/codex-bridge/releases/tag/v0.4.0
