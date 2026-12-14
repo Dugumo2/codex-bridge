@@ -10,13 +10,13 @@ A Chinese version is available in [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
 This release closes a gap in `cxb stop`: after a stop was confirmed, a sub-agent in the stopped tree could still start a new turn on its own and keep running.
 
-### Fixed
-
-- After `cxb stop` confirms that a run with sub-agents has stopped, the broker keeps watching the stopped tree for 10 minutes. If a thread in the tree starts a new turn that belongs to the stopped run (for example, a sub-agent woken by a message that was already queued), the broker interrupts it. Turns from other runs or other clients are left alone. The watch ends early when the root thread starts a new run, when the thread is removed with `cxb rm`, or when the broker restarts.
-
 ### Added
 
 - `cxb show <thread>` lists turns stopped this way, for example `确认停止后线程 … 又自动开了一轮 …，已补停` (a turn started automatically after the stop was confirmed; stopped). JSON output carries `stopDiagnostics.lateTurns`.
+
+### Fixed
+
+- After `cxb stop` confirms that a run with sub-agents has stopped, the broker keeps watching the stopped tree for 10 minutes. If a thread in the tree starts a new turn that belongs to the stopped run (for example, a sub-agent woken by a message that was already queued), the broker interrupts it. Turns from other runs or other clients are left alone. The watch ends early when the root thread starts a new run, when the thread is removed with `cxb rm`, or when the broker restarts.
 
 ### Known limitations
 

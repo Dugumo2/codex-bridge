@@ -12,7 +12,7 @@ cxb 是 Claude 与 Codex 之间的桥：每个工作区（git 顶层目录或当
 - **Claude 当架构师**：用会话里的检索工具（Grep、Glob、语义检索）几分钟内摸清结构，写规划简报；不逐个通读源码，不把实现代码写进提示词——那是 Codex 会重做的活。
 - **Codex 动手**：自己读源码、实现、跑验证。
 - **Claude 收口**：核对实际改动后再汇报（第 8 节）。派出去以后 Claude 继续做自己的事，不空等。
-- 派单、续跑、停止、归档等会改变状态的动作，按用户的授权规矩先说方案。
+- 派任务、续跑、停止、归档等会改变状态的动作，按用户的授权规矩先说方案。
 
 ## 2. 按场景选参数
 
@@ -49,7 +49,7 @@ cxb 是 Claude 与 Codex 之间的桥：每个工作区（git 顶层目录或当
   - 单次运行：`--mcp <名,...>` 豁免本次 cxb 的关闭策略（优先于上面两项），仍按 Codex 有效配置，不会启用 Codex 里已停用的服务；`--no-mcp <名,...>` 额外关闭；同一名字不能两边都写。
   - 只影响 cxb 开的线程和它派生的子代理，不改 Codex 的 `config.toml`；有效服务名来自 Codex 的有效配置，包含项目层 `.codex/config.toml`。不存在或已停用的名字只提示、不下发；名字含「.」无法按线程关闭，跳过并提示；读不到配置时本次不关闭任何服务。Codex 自带的 computer-use 关不掉。
   - `--resume`、`--continue` 与 broker 内部恢复都会带上关闭覆盖。恢复已有线程时，线程若仍被其他连接使用或正在运行，本次开关会被 Codex 忽略，下次冷恢复才生效；要确保立即生效请不带 `--resume` 新开线程。冷恢复不带关闭覆盖会重新起服务。
-  - 派单前判断任务要不要用某个 MCP（如代码检索用 serena、查文档用 context7），需要就加 `--mcp <名>`，否则保持关闭省内存。
+  - 派任务前判断任务要不要用某个 MCP（如代码检索用 serena、查文档用 context7），需要就加 `--mcp <名>`，否则保持关闭省内存。
 - review 的 `-s`、`--approval` 只告警、被忽略；`--goal` 不可用。
 - 普通 `cxb review` 在新建的独立线程上审查；`--resume <线程ID>` 在该线程上追加一轮审查。
 - 模板：`cxb config templates` 列出内置和用户模板（用户模板放数据根目录下的 `templates\<名称>.md`，同名时优先于内置；数据根目录是 `CXB_HOME`，未设时为 `~\.codex-bridge`）；模板建议的沙箱只在没显式给 `-s` 时生效。
@@ -105,7 +105,7 @@ Codex 需要人回应时，cxb 把线程交给 broker 托管、以退出码 5 �
 
 - 审批策略的实际行为：`never` 下命令与改文件审批自动通过、权限申请按会话授予、MCP 表单接受空内容，**提问仍进收件箱**；`auto` 是 on-request 加 Guardian 审核，被拒成 `gd_`；其余策略每个请求都进收件箱。不要把 `on-request` 当无人值守任务的默认值。
 - **`gd_ yes` 不会让已结束的那一轮接着跑**：回复后用 `cxb run --resume <线程ID> "继续"` 开下一轮。
-- 要等用户拍板时，告诉用户「Codex 在等，1 小时后过期按拒绝处理」。过期或已撤销的事项 reply 返回 2；broker 重启后旧事项全部过期。
+- 要等用户拍板时，告诉用户「Codex 在等，过期前没回复按拒绝处理」（提问、审批、MCP 表单 1 小时，Guardian 拒绝 24 小时后过期，过期后维持拒绝）。过期或已撤销的事项 reply 返回 2；broker 重启后旧事项全部过期。
 - Codex 也可能不走提问工具，而是用文字写出问题并结束本轮：读结果，用 `cxb run --resume <线程ID> "回答……"` 继续。
 
 ## 6. 退出码怎么处理
@@ -144,7 +144,7 @@ Codex 需要人回应时，cxb 把线程交给 broker 托管、以退出码 5 �
 - `backgroundCleanup.state` 为 `capabilityLimited`（本次后台方法不存在，或当前连接缺少其 `experimentalApi` 能力）时，重复 stop 补不了证据，线程会一直处于停止中直到 broker 重启（已知限制）：告诉用户，可改用私有档（`cxb config server private`）。判定仅接受匹配本次请求 ID 的 `-32601`，或 `-32600` 且顶层消息为 ``Invalid request: unknown variant `<本次方法>`, expected …`` / 精确为 `<本次方法> requires experimentalApi capability`；其他含 experimental、unsupported、not supported 的消息不据此判为能力受限。
 - 停止确认的后台清理范围仅为「Codex 受管的后台命令」；空列表不保证操作系统没有残留后代进程。
 
-已卸载线程若有当前 app-server 连接的关闭依据，可返回 `confirmed`；`backgroundCleanup.state` 仍为 `notLoaded`，`verificationBasis` 写明 `thread/closed` 或 `thread/read:notLoaded` 的来源和观察时间。stop 不会为了取得空列表而 resume；正常新派单的 resume 不受此限制。
+已卸载线程若有当前 app-server 连接的关闭依据，可返回 `confirmed`；`backgroundCleanup.state` 仍为 `notLoaded`，`verificationBasis` 写明 `thread/closed` 或 `thread/read:notLoaded` 的来源和观察时间。stop 不会为了取得空列表而 resume；正常新派任务的 resume 不受此限制。
 
 ## 8. 结果核对与汇报
 
@@ -157,10 +157,11 @@ Codex 需要人回应时，cxb 把线程交给 broker 托管、以退出码 5 �
 ```text
 cxb run [提示词] | - | -f <文件>   [--resume <ID> [--continue [--run <runId>]]] [--template <名称>] [--goal <完成条件> [--budget <token>]] [--detach] [--memory]
 cxb review [说明] [--mode pr|uncommitted|commit|custom] [--ref <提交>] [--base <分支>] [--resume <ID>]
+  （run、review 另有：--converge-timeout <秒>、--stall-timeout <秒>、--upstream-error-policy observe|stop-access、--mcp <名,...>、--no-mcp <名,...>）
 cxb show <ID> [--tail|--log|--follow] [--server] [--limit <行>] [--full]
 cxb show <根线程ID> --log|--tail --tree [--full] [--limit <行>]
 cxb ls [--all|--limit <数量>] [--local]
-cxb inbox [--kind <类型>] [--limit <数量>]
+cxb inbox [--kind <类型>] [--limit <数量>] [--all]
 cxb reply <事项ID> <内容>|-
 cxb wait [线程ID|事项ID] [--timeout <秒>] | cxb wait <线程ID> --tree
 cxb stop <ID> [--clear] [--run <runId> [--abandon]]
@@ -169,7 +170,7 @@ cxb config [<键> [值]] [--unset] | cxb config templates
 cxb doctor
 ```
 
-全局选项（命令前后都可）：`-d <目录>`、`--json`、`-v`、`--timeout <秒>`（默认 3600）、`-m <模型>`、`-r <推理强度>`、`-s <沙箱>`、`--approval <策略>`。可用模型看 `cxb doctor`；`--memory` 允许 Codex 记忆新线程，默认关。
+全局选项（命令前后都可）：`-d <目录>`、`--json`、`-v`、`--timeout <秒>`（默认 3600）、`-m <模型>`、`-r <推理强度>`、`-s <沙箱>`、`--approval <策略>`。`-m`、`-r`、`-s`、`--approval` 只用于 run 和 review，`--timeout` 只用于 run、review、wait。可用模型看 `cxb doctor -v`；`--memory` 允许 Codex 记忆新线程，默认关。
 
 ## 10. 安全边界
 

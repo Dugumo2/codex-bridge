@@ -25,7 +25,7 @@ pwsh -File install.ps1 -Prefix <目录>    # 打包安装到并行目录试用
 | `src/cxb/contracts.ts` | 共用类型、退出码、`CxbError` |
 | `src/cxb/broker-conn.ts` | 拉起与连接 broker、版本握手 |
 | `src/cxb/run.ts`、`review.ts` | 派任务与审查；`continue-prompt.ts` 续跑；`ask-instructions.ts` 提问开关与开发者指令 |
-| `src/cxb/show.ts`、`ls.ts`、`rm.ts`、`inbox.ts`、`reply.ts`、`wait.ts`、`stop.ts` | 其余命令；`command-session.ts` 是它们共用的请求包装与退出码归类 |
+| `src/cxb/show.ts`、`ls.ts`、`rm.ts`、`inbox.ts`、`reply.ts`、`wait.ts`、`stop.ts`、`config-cmd.ts`、`doctor.ts` | 其余命令；`command-session.ts` 是它们共用的请求包装与退出码归类 |
 | `src/cxb/server-requests.ts`、`preflight.ts` | 服务端请求（审批、提问、MCP、Guardian）的处理与交接；审批预检 |
 | `src/cxb/ledger.ts`、`thread-ref.ts`、`wait-run.ts`、`stop-thread.ts` | 本地账本只读、线程 ID 解析、等待运行结果、停止 |
 | `src/cxb/workspace.ts`、`config-schema.ts` | 工作区键与数据根、持久配置键表 |

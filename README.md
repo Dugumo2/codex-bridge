@@ -148,7 +148,7 @@ Data lives in `%USERPROFILE%\.codex-bridge` (set `CXB_HOME` to move it): `config
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). All checks run locally. The changelog is in [CHANGELOG.md](CHANGELOG.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Every pull request runs the full test suite in CI. The changelog is in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

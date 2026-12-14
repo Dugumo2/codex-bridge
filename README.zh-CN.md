@@ -148,7 +148,7 @@ cxb config templates             # 列出内置与用户模板
 
 ## 开发
 
-见 [CONTRIBUTING.md](CONTRIBUTING.md)，所有检查都在本机进行。更新日志见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)。
+见 [CONTRIBUTING.md](CONTRIBUTING.md)；每个 PR 都由 CI 跑全量测试。更新日志见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)。
 
 ## 许可
 

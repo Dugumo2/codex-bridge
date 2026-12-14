@@ -96,9 +96,9 @@ jobs:
         working-directory: broker-rs
         run: cargo build
 
-      - name: 运行 Rust 单元测试
+      - name: 运行 Rust 测试（单元与集成）
         working-directory: broker-rs
-        run: cargo test --lib
+        run: cargo test
 
       - name: 安装 TypeScript 依赖
         run: bun install --frozen-lockfile
@@ -121,3 +121,45 @@ jobs:
             ForEach-Object { [IO.Path]::GetRelativePath($root, $_.FullName) })
           if ($tests.Count -eq 0) { throw '未找到 src/cxb 之外的 Bun 测试文件' }
           bun test @tests
+
+  public-text:
+    name: 公开文字检查
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # 提交说明与 PR 标题、正文只写改了什么和为什么；PR 文字经环境变量传入，不拼进脚本。
+      - name: 检查提交说明与 PR 文字
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        shell: python
+        run: |
+          import os, re, subprocess, sys
+          rules = [
+              ("AI 署名", r"(?im)^co-authored-by:"),
+              ("本机用户目录", r"(?i)\b[a-z]:\\{1,2}users\\{1,2}[a-z]|/Users/[a-z]|/home/[a-z]"),
+              ("个人邮箱", r"(?i)[\w.+-]+@(gmail|qq|163|126|outlook|hotmail|yahoo|foxmail)\."),
+              ("未完成标记", r"(?i)\bWIP\b|\bTODO\b|\bFIXME\b"),
+              ("测试条数", r"\d+\s*(项|条|个)?\s*(通过|失败|跳过)|\b\d+\s+(passed|failed|skipped)\b"),
+          ]
+          out = subprocess.run(["git", "log", "--format=%H%x00%B%x1e", f"{os.environ['BASE_SHA']}..{os.environ['HEAD_SHA']}"],
+                               capture_output=True, text=True, encoding="utf-8", check=True).stdout
+          texts = [(f"提交 {c.split(chr(0))[0][:7]}", c.split(chr(0), 1)[1]) for c in out.split("\x1e") if "\x00" in c]
+          texts += [("PR 标题", os.environ.get("PR_TITLE", "")), ("PR 正文", os.environ.get("PR_BODY", ""))]
+          bad = 0
+          for where, text in texts:
+              for name, pattern in rules:
+                  for line in text.splitlines():
+                      if re.search(pattern, line):
+                          bad += 1
+                          print(f"::error::{where}｜{name}｜{line.strip()[:160]}")
+          sys.exit(1 if bad else 0)

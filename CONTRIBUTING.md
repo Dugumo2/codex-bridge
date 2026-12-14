@@ -16,7 +16,9 @@ bun run src/cxb/main.ts --help
 
 源码运行时 CLI 在 `broker-rs\target\debug\cxb-broker.exe` 查找 broker；也可以用 `CXB_BROKER_BIN` 指定。编译目录可用 `CARGO_TARGET_DIR` 放到大容量盘。
 
-## 验证（全部在本机进行）
+## 验证
+
+每个 PR 由 CI 跑下面全部检查。本地跑改动影响到的测试，以及 CI 覆盖不到的真实上游测试。
 
 ```powershell
 cargo fmt --check --manifest-path broker-rs\Cargo.toml
@@ -45,7 +47,7 @@ C:\tools\cxb-dev\bin\cxb.cmd doctor
 ## 提交
 
 - 一次提交一个逻辑变更，提交信息用中文。
-- 提交前上面的验证全部通过。
+- 提交前跑改动影响到的检查；合入前 CI 必须全部通过。
 
 ## 行为准则
 
