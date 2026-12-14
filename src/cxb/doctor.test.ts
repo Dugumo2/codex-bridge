@@ -528,9 +528,11 @@ test("经真 diag-exec 运行：调用方取消时，诊断进程组随 diag-exe
   void work.catch(() => undefined);
   await until(() => existsSync(file) && Number(readFileSync(file, "utf8")) > 0, 5000, "子进程没有登记 PID");
   const pid = Number(readFileSync(file, "utf8")); children.add(pid);
+  const aborted = performance.now();
   control.abort();
-  await bounded(work.then(() => undefined, () => undefined), 9000);
-  await waitForProcessGone(pid, 3000, "取消后诊断子进程残留");
+  await expect(bounded(work, 2000)).rejects.toMatchObject({ code: "INTERRUPTED" });
+  await waitForProcessGone(pid, Math.max(1, 2000 - (performance.now() - aborted)), "取消后诊断子进程残留");
+  expect(performance.now() - aborted).toBeLessThan(2000);
   children.delete(pid);
 }, 15_000);
 
