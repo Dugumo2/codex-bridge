@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -85,6 +85,23 @@ function expectAccepted(prefix: string, exists: boolean, locale?: string) {
   else expect(existsSync(prefix)).toBe(false);
 }
 
+for (const [label, entries, relative] of [
+  ["旧安装的 bin 混有别的工具", { ...legacyLayout, "bin/other-tool": "x" }, join("bin", "other-tool")],
+  ["旧安装的 scripts 混有别的文件", { ...legacyLayout, "scripts/notes.txt": "x" }, join("scripts", "notes.txt")],
+  ["旧安装的 prompts 里有多余子目录", { ...legacyLayout, "prompts/sub/x.md": "x" }, join("prompts", "sub")],
+  ["旧安装的 skill 里有多余目录", { ...legacyLayout, "skill/other/SKILL.md": "x" }, join("skill", "other")],
+] as const) test(`安装前缀拒绝并保留原内容：${label}`, () => {
+  const prefix = prefixWith(entries);
+  const before = listing(prefix);
+  const result = install(prefix, withoutToolchain());
+  const output = `${result.stdout}${result.stderr}`;
+  expect(result.status).not.toBe(0);
+  expect(output).toContain("不属于 cxb");
+  expect(output).toContain(relative);
+  expect(output).not.toContain("缺少");
+  expect(listing(prefix)).toEqual(before);
+}, 60_000);
+
 for (const [label, entries] of [
   ["有安装标记，即使还有别的内容", { ".cxb-install": "x", "notes.txt": "x", "scripts/cxb.js": "x" }],
   ["空目录", {}],
@@ -98,6 +115,24 @@ test("安装前缀可以安装时通过前缀检查：目录不存在", () => {
 }, 60_000);
 
 const unixTest = process.platform === "win32" ? test.skip : test;
+
+unixTest("旧安装子目录是符号链接时拒绝并保留链接目标", () => {
+  const prefix = prefixWith(legacyLayout);
+  const outside = mkdtempSync(join(tmpdir(), "cxb-install-target-"));
+  roots.push(outside);
+  writeFileSync(join(outside, "other-tool"), "x");
+  rmSync(join(prefix, "bin"), { recursive: true, force: true });
+  symlinkSync(outside, join(prefix, "bin"), "dir");
+  const before = listing(prefix);
+  const result = install(prefix, withoutToolchain());
+  const output = `${result.stdout}${result.stderr}`;
+  expect(result.status).not.toBe(0);
+  expect(output).toContain("不属于 cxb");
+  expect(output).toContain("bin");
+  expect(output).not.toContain("缺少");
+  expect(listing(prefix)).toEqual(before);
+  expect(readdirSync(outside)).toEqual(["other-tool"]);
+}, 60_000);
 
 unixTest("macOS 留下的 .DS_Store 不算外来条目：旧安装布局与只有 .DS_Store 的目录都可以安装", () => {
   expectAccepted(prefixWith({ ...legacyLayout, ".DS_Store": "x" }), true);

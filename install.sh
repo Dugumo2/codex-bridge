@@ -233,8 +233,135 @@ prefix=$(normalize_path "$prefix")
 # 有安装标记、不存在或为空的前缀可以安装；没有标记、只含这四个子目录且装着 cxb 的前缀是加标记以前的旧安装，也可以；
 # 其余一律拒绝，不删除任何内容。Finder 留下的 .DS_Store 不算外来条目。构建前查一次，替换前再查一次。
 install_marker=.cxb-install
+
+legacy_foreign() {
+    local relative=$1
+    fail "安装目录 $prefix 像是旧版 cxb 安装，但 ${relative} 不属于 cxb；为避免误删已停止，请移走该条目或改用 cxb 专用目录"
+}
+
+require_listable() {
+    local dir=$1
+    if [[ ! -r $dir || ! -x $dir ]]; then
+        fail "无法列出安装目录 ${dir} 的内容（需要读取与进入权限）；为避免误删已停止安装"
+    fi
+}
+
+check_legacy_scripts() {
+    local dir=$prefix/scripts entry name restore
+    local -a items
+    [[ -e $dir || -L $dir ]] || return 0
+    [[ -L $dir ]] && legacy_foreign scripts
+    [[ -d $dir ]] || legacy_foreign scripts
+    require_listable "$dir"
+    restore=$(shopt -p nullglob dotglob || true)
+    shopt -s nullglob dotglob
+    items=("$dir"/*)
+    eval "$restore"
+    for entry in ${items[@]+"${items[@]}"}; do
+        name=${entry##*/}
+        [[ -L $entry ]] && legacy_foreign "scripts/$name"
+        case $name in
+            .DS_Store) ;;
+            cxb.js|cxb-broker)
+                [[ -f $entry ]] || legacy_foreign "scripts/$name"
+                ;;
+            *) legacy_foreign "scripts/$name" ;;
+        esac
+    done
+}
+
+check_legacy_prompts() {
+    local dir=$prefix/prompts entry name restore
+    local -a items
+    [[ -e $dir || -L $dir ]] || return 0
+    [[ -L $dir ]] && legacy_foreign prompts
+    [[ -d $dir ]] || legacy_foreign prompts
+    require_listable "$dir"
+    restore=$(shopt -p nullglob dotglob || true)
+    shopt -s nullglob dotglob
+    items=("$dir"/*)
+    eval "$restore"
+    for entry in ${items[@]+"${items[@]}"}; do
+        name=${entry##*/}
+        [[ -L $entry ]] && legacy_foreign "prompts/$name"
+        case $name in
+            .DS_Store) ;;
+            *.md)
+                [[ -f $entry ]] || legacy_foreign "prompts/$name"
+                ;;
+            *) legacy_foreign "prompts/$name" ;;
+        esac
+    done
+}
+
+check_legacy_skill() {
+    local dir=$prefix/skill entry name inner_entry inner_name restore
+    local inner=$dir/cxb
+    local -a items inner_items
+    [[ -e $dir || -L $dir ]] || return 0
+    [[ -L $dir ]] && legacy_foreign skill
+    [[ -d $dir ]] || legacy_foreign skill
+    require_listable "$dir"
+    restore=$(shopt -p nullglob dotglob || true)
+    shopt -s nullglob dotglob
+    items=("$dir"/*)
+    eval "$restore"
+    for entry in ${items[@]+"${items[@]}"}; do
+        name=${entry##*/}
+        [[ -L $entry ]] && legacy_foreign "skill/$name"
+        case $name in
+            .DS_Store) ;;
+            cxb)
+                [[ -d $entry ]] || legacy_foreign "skill/$name"
+                require_listable "$entry"
+                restore=$(shopt -p nullglob dotglob || true)
+                shopt -s nullglob dotglob
+                inner_items=("$entry"/*)
+                eval "$restore"
+                for inner_entry in ${inner_items[@]+"${inner_items[@]}"}; do
+                    inner_name=${inner_entry##*/}
+                    [[ -L $inner_entry ]] && legacy_foreign "skill/cxb/$inner_name"
+                    case $inner_name in
+                        .DS_Store) ;;
+                        SKILL.md|LICENSE.txt)
+                            [[ -f $inner_entry ]] || legacy_foreign "skill/cxb/$inner_name"
+                            ;;
+                        *) legacy_foreign "skill/cxb/$inner_name" ;;
+                    esac
+                done
+                ;;
+            *) legacy_foreign "skill/$name" ;;
+        esac
+    done
+    [[ -e $inner ]] || return 0
+}
+
+check_legacy_bin() {
+    local dir=$prefix/bin entry name restore
+    local -a items
+    [[ -e $dir || -L $dir ]] || return 0
+    [[ -L $dir ]] && legacy_foreign bin
+    [[ -d $dir ]] || legacy_foreign bin
+    require_listable "$dir"
+    restore=$(shopt -p nullglob dotglob || true)
+    shopt -s nullglob dotglob
+    items=("$dir"/*)
+    eval "$restore"
+    for entry in ${items[@]+"${items[@]}"}; do
+        name=${entry##*/}
+        [[ -L $entry ]] && legacy_foreign "bin/$name"
+        case $name in
+            .DS_Store) ;;
+            cxb)
+                [[ -f $entry ]] || legacy_foreign "bin/$name"
+                ;;
+            *) legacy_foreign "bin/$name" ;;
+        esac
+    done
+}
+
 check_install_prefix() {
-    local restore entry
+    local restore entry name
     local -a entries
     if [[ -e $prefix && ! -d $prefix ]]; then
         fail "安装目录已存在且不是目录：$prefix"
@@ -248,7 +375,9 @@ check_install_prefix() {
     local foreign=0 owned=0
     # bash 3.2 在 set -u 下展开空数组会报 unbound variable，空目录时 entries 为空。
     for entry in ${entries[@]+"${entries[@]}"}; do
-        case ${entry##*/} in
+        name=${entry##*/}
+        [[ -L $entry ]] && legacy_foreign "$name"
+        case $name in
             .DS_Store) ;;
             scripts|prompts|skill|bin) owned=1 ;;
             *) foreign=1 ;;
@@ -256,6 +385,10 @@ check_install_prefix() {
     done
     (( foreign == 0 && owned == 0 )) && return 0
     if (( foreign == 0 )) && [[ -f $prefix/scripts/cxb.js && -f $prefix/scripts/cxb-broker && -f $prefix/skill/cxb/SKILL.md ]]; then
+        check_legacy_scripts
+        check_legacy_prompts
+        check_legacy_skill
+        check_legacy_bin
         return 0
     fi
     fail "安装目录 $prefix 已存在、非空且没有 cxb 安装标记（${install_marker}）；安装会整体替换其中的 scripts、prompts、skill、bin，为避免误删，请改用 cxb 专用目录（默认 ~/.cxb）或空目录"

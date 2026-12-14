@@ -77,6 +77,69 @@ function Write-SkillMd([string]$PromptsDir, [string]$OutPath) {
 # 有安装标记、不存在或为空的前缀可以安装；没有标记、只含这四个子目录且装着 cxb 的前缀是加标记以前的旧安装，也可以；
 # 其余一律拒绝，不删除任何内容。构建前查一次，替换前再查一次。
 $InstallMarker = ".cxb-install"
+function Fail-LegacyForeign([string]$Relative) {
+    Fail "安装目录 $Prefix 像是旧版 cxb 安装，但 $Relative 不属于 cxb；为避免误删已停止，请移走该条目或改用 cxb 专用目录"
+}
+
+# 链接会让枚举跟着目标走，Windows PowerShell 5.1 的递归删除还会沿联接点删除目标内容；旧安装识别时一律拒绝。
+function Test-LegacyContainer([string]$Path, [string]$Relative) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item) { return $false }
+    if ($item.LinkType -or -not $item.PSIsContainer) { Fail-LegacyForeign $Relative }
+    return $true
+}
+
+function Test-LegacyEntry([System.IO.FileSystemInfo]$Item, [string]$Relative, [string[]]$AllowedFiles) {
+    if ($Item.LinkType) { Fail-LegacyForeign $Relative }
+    if ($Item.Name -eq ".DS_Store" -and -not $Item.PSIsContainer) { return }
+    if (($AllowedFiles -notcontains $Item.Name) -or $Item.PSIsContainer) { Fail-LegacyForeign $Relative }
+}
+
+function Test-LegacyScripts {
+    $relative = "scripts"
+    $path = Join-Path $Prefix $relative
+    if (-not (Test-LegacyContainer $path $relative)) { return }
+    foreach ($item in Get-ChildItem -LiteralPath $path -Force) {
+        Test-LegacyEntry $item (Join-Path $relative $item.Name) @("cxb.js", "cxb-broker.exe")
+    }
+}
+
+function Test-LegacyPrompts {
+    $relative = "prompts"
+    $path = Join-Path $Prefix $relative
+    if (-not (Test-LegacyContainer $path $relative)) { return }
+    foreach ($item in Get-ChildItem -LiteralPath $path -Force) {
+        $itemRelative = Join-Path $relative $item.Name
+        if ($item.LinkType) { Fail-LegacyForeign $itemRelative }
+        if ($item.Name -eq ".DS_Store" -and -not $item.PSIsContainer) { continue }
+        if ($item.PSIsContainer -or -not $item.Name.EndsWith(".md")) { Fail-LegacyForeign $itemRelative }
+    }
+}
+
+function Test-LegacySkill {
+    $relative = "skill"
+    $path = Join-Path $Prefix $relative
+    if (-not (Test-LegacyContainer $path $relative)) { return }
+    foreach ($item in Get-ChildItem -LiteralPath $path -Force) {
+        $itemRelative = Join-Path $relative $item.Name
+        if ($item.LinkType) { Fail-LegacyForeign $itemRelative }
+        if ($item.Name -eq ".DS_Store" -and -not $item.PSIsContainer) { continue }
+        if ($item.Name -ne "cxb" -or -not $item.PSIsContainer) { Fail-LegacyForeign $itemRelative }
+        foreach ($inner in Get-ChildItem -LiteralPath $item.FullName -Force) {
+            Test-LegacyEntry $inner (Join-Path $itemRelative $inner.Name) @("SKILL.md", "LICENSE.txt")
+        }
+    }
+}
+
+function Test-LegacyBin {
+    $relative = "bin"
+    $path = Join-Path $Prefix $relative
+    if (-not (Test-LegacyContainer $path $relative)) { return }
+    foreach ($item in Get-ChildItem -LiteralPath $path -Force) {
+        Test-LegacyEntry $item (Join-Path $relative $item.Name) @("cxb", "cxb.cmd")
+    }
+}
+
 function Test-InstallPrefix {
     if (Test-Path -LiteralPath $Prefix -PathType Leaf) { Fail "安装目录已存在且不是目录：$Prefix" }
     if (-not (Test-Path -LiteralPath $Prefix -PathType Container)) { return }
@@ -92,6 +155,10 @@ function Test-InstallPrefix {
     if (-not $legacy) {
         Fail "安装目录 $Prefix 已存在、非空且没有 cxb 安装标记（$InstallMarker）；安装会整体替换其中的 scripts、prompts、skill、bin，为避免误删，请改用 cxb 专用目录（默认 ~\.cxb）或空目录"
     }
+    Test-LegacyScripts
+    Test-LegacyPrompts
+    Test-LegacySkill
+    Test-LegacyBin
 }
 
 # 前置检查
