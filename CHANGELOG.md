@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 A Chinese version is available in [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
-## [0.5.2] - 2026-12-14
+## [0.5.2] - 2026-12-15
 
 This release closes a gap in `cxb stop`: after a stop was confirmed, a sub-agent in the stopped tree could still start a new turn on its own and keep running.
 

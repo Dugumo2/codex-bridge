@@ -4,7 +4,7 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。英文版见 [CHANGELOG.md](CHANGELOG.md)。
 
-## [0.5.2] - 2026-12-14
+## [0.5.2] - 2026-12-15
 
 本版补上 `cxb stop` 的一个缺口：停止确认之后，被停任务树里的子代理仍可能自己开一轮新的、继续运行。
 
