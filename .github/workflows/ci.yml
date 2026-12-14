@@ -210,7 +210,21 @@ jobs:
       - name: 运行 src/cxb 分片测试
         env:
           CXB_BROKER_BIN: ${{ github.workspace }}/broker-rs/target/debug/cxb-broker
-        run: bun run test:shards
+        run: bun run test:shards --log-dir "${{ runner.temp }}/shard-logs"
+
+      # 分片日志留在运行器上、跑完即丢；失败时把失败用例前的输出打到 CI 日志里，便于定位断言与报错。
+      - name: 分片测试失败时打印失败用例日志
+        if: failure()
+        run: |
+          found=0
+          while IFS= read -r log; do
+            found=1
+            if grep -q -E '\(fail\)|Unhandled error' "$log"; then
+              echo "===== $(basename "$log") ====="
+              grep -n -E -B 80 -A 5 -m 5 '\(fail\)|Unhandled error' "$log" || true
+            fi
+          done < <(find "${{ runner.temp }}/shard-logs" -type f -name 'shard-*.log' 2>/dev/null)
+          if [ "$found" -eq 0 ]; then echo "没有找到分片日志"; fi
 
       - name: 运行 src/cxb 之外的 Bun 测试
         run: |
