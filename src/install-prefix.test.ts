@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -44,11 +44,15 @@ function withoutToolchain(locale?: string): NodeJS.ProcessEnv {
   return env;
 }
 
+function installShell(): string {
+  return process.platform === "darwin" ? "/bin/bash" : "bash";
+}
+
 function install(prefix: string, env?: NodeJS.ProcessEnv) {
   if (process.platform === "win32") {
     return spawnSync(pwshPath(), ["-NoProfile", "-File", join(repo, "install.ps1"), "-Prefix", prefix], { encoding: "utf8", timeout: 60_000, env });
   }
-  return spawnSync("bash", [join(repo, "install.sh"), "--prefix", prefix], { encoding: "utf8", timeout: 60_000, env });
+  return spawnSync(installShell(), [join(repo, "install.sh"), "--prefix", prefix], { encoding: "utf8", timeout: 60_000, env });
 }
 
 function listing(root: string): string[] {
@@ -153,6 +157,21 @@ for (const [label, target] of [
   expect(output).toContain("无法列出安装目录");
   expect(output).not.toContain("缺少");
   expect(listing(prefix)).toEqual(before);
+}, 60_000);
+
+unixTest("安装中的展开错误经退出钩子仍非零退出", () => {
+  const root = mkdtempSync(join(tmpdir(), "cxb-install-trap-"));
+  roots.push(root);
+  const copied = join(root, "install.sh");
+  const source = readFileSync(join(repo, "install.sh"), "utf8");
+  const traps = source.match(/^trap .* EXIT$/gm) ?? [];
+  expect(traps).toHaveLength(1);
+  const trapLine = traps[0];
+  writeFileSync(copied, source.replace(trapLine + "\n", trapLine + "\n" + ': "${cxb_trap_probe_unset}"' + "\n"));
+  const result = spawnSync(installShell(), [copied, "--prefix", join(root, "prefix")], { encoding: "utf8", timeout: 60_000, env: withoutToolchain() });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("unbound variable");
+  expect(result.stderr).not.toContain("安装完成");
 }, 60_000);
 
 unixTest("macOS 留下的 .DS_Store 不算外来条目：旧安装布局与只有 .DS_Store 的目录都可以安装", () => {

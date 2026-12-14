@@ -91,7 +91,8 @@ cleanup() {
         rm -f "${tmp_files[@]}"
     fi
 }
-trap cleanup EXIT
+install_clean_exit=
+trap 'rc=$?; cleanup; if (( rc == 0 )) && [[ -z $install_clean_exit ]]; then rc=1; fi; exit "$rc"' EXIT
 
 # 只取 frontmatter 的 name、description、sandbox（与 CLI 的模板解析口径一致：首行 ---，到下一个 --- 为止）。
 template_row() {
@@ -205,6 +206,7 @@ while (($# > 0)); do
             ;;
         --help|-h)
             show_help
+            install_clean_exit=1
             exit 0
             ;;
         *)
@@ -513,3 +515,4 @@ escaped_bin=$(escape_for_double_quotes "$bin")
 # PATH 是要打印给用户执行的命令文本，不能在安装脚本里展开。
 # shellcheck disable=SC2016
 printf '  export PATH="%s:$PATH"\n' "$escaped_bin"
+install_clean_exit=1
