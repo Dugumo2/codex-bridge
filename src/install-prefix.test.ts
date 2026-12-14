@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -132,6 +132,27 @@ unixTest("旧安装子目录是符号链接时拒绝并保留链接目标", () =
   expect(output).not.toContain("缺少");
   expect(listing(prefix)).toEqual(before);
   expect(readdirSync(outside)).toEqual(["other-tool"]);
+}, 60_000);
+
+for (const [label, target] of [
+  ["空前缀目录", ""],
+  ["旧安装的 bin 目录", "bin"],
+] as const) unixTest(`无法列出${label}时拒绝安装且不改动原内容`, () => {
+  const prefix = prefixWith(target ? legacyLayout : {});
+  const protectedDir = target ? join(prefix, target) : prefix;
+  const before = listing(prefix);
+  chmodSync(protectedDir, 0o300);
+  let result;
+  try {
+    result = install(prefix, withoutToolchain());
+  } finally {
+    chmodSync(protectedDir, 0o700);
+  }
+  const output = `${result!.stdout}${result!.stderr}`;
+  expect(result!.status).not.toBe(0);
+  expect(output).toContain("无法列出安装目录");
+  expect(output).not.toContain("缺少");
+  expect(listing(prefix)).toEqual(before);
 }, 60_000);
 
 unixTest("macOS 留下的 .DS_Store 不算外来条目：旧安装布局与只有 .DS_Store 的目录都可以安装", () => {

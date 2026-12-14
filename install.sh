@@ -368,6 +368,7 @@ check_install_prefix() {
     fi
     [[ -d $prefix ]] || return 0
     [[ -f $prefix/$install_marker ]] && return 0
+    require_listable "$prefix"
     restore=$(shopt -p nullglob dotglob || true)
     shopt -s nullglob dotglob
     entries=("$prefix"/*)
