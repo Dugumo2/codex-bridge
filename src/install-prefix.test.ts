@@ -75,7 +75,7 @@ for (const [label, entries] of [
 
 const brokerFile = process.platform === "win32" ? "scripts/cxb-broker.exe" : "scripts/cxb-broker";
 const legacyLayout = {
-  "scripts/cxb.js": "x", [brokerFile]: "x", "skill/cxb/SKILL.md": "x", "prompts/run.md": "x", "bin/cxb": "x",
+  "scripts/cxb.js": "x", [brokerFile]: "x", "skill/cxb/SKILL.md": "x", "prompts/collab.md": "x", "bin/cxb": "x",
 };
 
 function expectAccepted(prefix: string, exists: boolean, locale?: string) {
@@ -94,6 +94,8 @@ for (const [label, entries, relative] of [
   ["旧安装的 scripts 混有别的文件", { ...legacyLayout, "scripts/notes.txt": "x" }, join("scripts", "notes.txt")],
   ["旧安装的 prompts 里有多余子目录", { ...legacyLayout, "prompts/sub/x.md": "x" }, join("prompts", "sub")],
   ["旧安装的 skill 里有多余目录", { ...legacyLayout, "skill/other/SKILL.md": "x" }, join("skill", "other")],
+  ["旧安装的 prompts 里有用户自己的 .md", { ...legacyLayout, "prompts/my-notes.md": "x" }, join("prompts", "my-notes.md")],
+  ["旧安装的 bin 里有同名 .DS_Store 目录", { ...legacyLayout, "bin/.DS_Store/notes.txt": "x" }, join("bin", ".DS_Store")],
 ] as const) test(`安装前缀拒绝并保留原内容：${label}`, () => {
   const prefix = prefixWith(entries);
   const before = listing(prefix);
@@ -148,6 +150,13 @@ for (const [label, target] of [
   chmodSync(protectedDir, 0o300);
   let result;
   try {
+    // root 等环境下 0300 仍可列出，这条用例在那里不适用；只在确实列不出时断言拒绝。
+    let listable = true;
+    try { readdirSync(protectedDir); } catch { listable = false; }
+    if (listable) {
+      console.warn(`跳过：当前用户在权限 0300 下仍能列出 ${protectedDir}`);
+      return;
+    }
     result = install(prefix, withoutToolchain());
   } finally {
     chmodSync(protectedDir, 0o700);

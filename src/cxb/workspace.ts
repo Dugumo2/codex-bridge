@@ -38,22 +38,35 @@ const UNIX_SOCKET_PATH_MAX_BYTES = 104;
  * 否则同一份工作区存储会对应两个端点与两把锁。尚不存在的尾部按字面拼回。
  */
 /**
- * Unix 上按操作系统语义取得物理路径：已存在部分先跟符号链接再处理 `..`，缺失尾部按字面拼回。
- * 缺失尾部之后由 broker 逐层创建为真实目录，因此尾部的 `..` 与 OS 继续解析的结果一致。
+ * Unix 上按操作系统语义取得物理路径：已存在部分先跟符号链接再处理 `..`。
+ * 缺失部分会由 broker 逐层创建为真实目录，所以缺失尾部也要逐段走：`..` 回到物理上一级，
+ * 回到已存在目录后的下一段若存在（含符号链接）仍按物理路径解析，不能整段按字面折叠。
  */
 export function physicalPath(raw: string): string {
   let current = isAbsolute(raw) ? raw : `${process.cwd()}/${raw}`;
   while (current.length > 1 && current.endsWith("/")) current = current.slice(0, -1);
   const missing: string[] = [];
   while (true) {
-    try { return join(realpathSync.native(current), ...missing.reverse()); }
+    try { return walkMissingTail(realpathSync.native(current), missing.reverse()); }
     catch {
       const parent = dirname(current);
-      if (parent === current) return current;
+      if (parent === current) return walkMissingTail(current, missing.reverse());
       missing.push(basename(current));
       current = parent;
     }
   }
+}
+
+/** 从已解析的物理路径出发逐段处理缺失尾部，模拟「逐层创建后再由操作系统解析」的结果。 */
+function walkMissingTail(base: string, tail: string[]): string {
+  let current = base;
+  for (const part of tail) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") { current = dirname(current); continue; }
+    const next = current === "/" ? `/${part}` : `${current}/${part}`;
+    try { current = realpathSync.native(next); } catch { current = next; }
+  }
+  return current;
 }
 
 export function socketDataRoot(dataRoot: string): string {

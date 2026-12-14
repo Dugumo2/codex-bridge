@@ -329,6 +329,7 @@ unixTest("Unix 数据根规范化先解析已存在部分的符号链接，再�
     mkdirSync(child, { recursive: true });
     const link = join("/tmp", `cxb-ws-dotdot-link-${randomUUID()}`);
     symlinkSync(child, link, "dir");
+    symlinkSync(child, join(base, "lnk"), "dir");
     cleanup.push(link, base);
     return { base, long, link };
   };
@@ -344,6 +345,7 @@ unixTest("Unix 数据根规范化先解析已存在部分的符号链接，再�
         ["点段与上级段", `${link}/./../data`, false, expectedData],
         ["缺失尾部里的上级段", `${link}/../missing/../data`, false, expectedData],
         ["缺失尾部最后回到已存在目录", `${base}/missing/..`, false, realpathSync.native(base)],
+        ["缺失段经上级段回到已存在目录后再经符号链接", `${base}/missing2/../lnk/../data`, false, expectedData],
       ] as const;
       for (const [label, raw, createData, expected] of rows) {
         if (createData) mkdirSync(expected, { recursive: true });
@@ -376,7 +378,10 @@ unixTest("真 broker 仍按原始 CXB_HOME 访问同一数据根，TS 端点与�
   const long = join(base, "long");
   const childDirectory = join(long, "child");
   mkdirSync(childDirectory, { recursive: true });
-  const link = join("/tmp", `cxb-ws-broker-link-${randomUUID()}`);
+  // 链接放在本测试独占的父目录里：按字面折叠的错误结果落在这个父目录下，不依赖全局 /tmp/data。
+  const linkParent = join(realpathSync.native("/tmp"), `cxb-ws-broker-links-${randomUUID()}`);
+  mkdirSync(linkParent, { recursive: true });
+  const link = join(linkParent, "link");
   symlinkSync(childDirectory, link, "dir");
   const raw = `${link}/../data`;
   const repo = directory("真 broker 数据根对照");
@@ -421,7 +426,7 @@ unixTest("真 broker 仍按原始 CXB_HOME 访问同一数据根，TS 端点与�
     const brokerWorkspace = `${raw}/workspaces/${workspace.key}`;
     await eventually(() => existsSync(brokerWorkspace), 10_000);
     expect(realpathSync.native(brokerWorkspace)).toBe(workspace.workspaceDir);
-    expect(existsSync(join("/tmp", "data"))).toBe(false);
+    expect(existsSync(join(linkParent, "data"))).toBe(false);
   } finally {
     try {
       if (existsSync(mockPid)) processes.descendants.add(Number(readFileSync(mockPid, "utf8")));
@@ -431,7 +436,7 @@ unixTest("真 broker 仍按原始 CXB_HOME 访问同一数据根，TS 端点与�
       socket?.destroy();
       expect(await processes.exited(child)).toBe(0);
       await bounded(Promise.all([stdout, stderr]), 1000, "读取 broker 输出超时");
-      fs.rmSync(link, { force: true });
+      fs.rmSync(linkParent, { recursive: true, force: true });
       fs.rmSync(base, { recursive: true, force: true });
     }
   }

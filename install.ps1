@@ -112,7 +112,8 @@ function Test-LegacyPrompts {
         $itemRelative = Join-Path $relative $item.Name
         if ($item.LinkType) { Fail-LegacyForeign $itemRelative }
         if ($item.Name -eq ".DS_Store" -and -not $item.PSIsContainer) { continue }
-        if ($item.PSIsContainer -or -not $item.Name.EndsWith(".md")) { Fail-LegacyForeign $itemRelative }
+        # 只认历史上随 cxb 发布过的内置模板；用户自己放的其他 .md 不能随目录一起删掉。
+        if ($item.PSIsContainer -or $item.Name -notin @("adversarial-review.md", "collab.md", "plan-review.md")) { Fail-LegacyForeign $itemRelative }
     }
 }
 

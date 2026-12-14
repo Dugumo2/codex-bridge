@@ -205,6 +205,7 @@ fn 数据根按操作系统语义解析符号链接与上级段() {
     );
     let link = Path::new("/tmp").join(unique);
     symlink(&child, &link).unwrap();
+    symlink(&child, base.join("lnk")).unwrap();
     let key = "0123456789abcdef";
     let real_long = long.canonicalize().unwrap();
     let expected_data = real_long.join("data");
@@ -233,6 +234,11 @@ fn 数据根按操作系统语义解析符号链接与上级段() {
             format!("{base_text}/missing/.."),
             false,
             base.canonicalize().unwrap(),
+        ),
+        (
+            format!("{base_text}/missing2/../lnk/../data"),
+            false,
+            expected_data.clone(),
         ),
     ];
     for (raw, data_exists, expected_root) in cases {

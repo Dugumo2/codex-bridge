@@ -233,7 +233,7 @@ fi
 prefix=$(normalize_path "$prefix")
 # 安装会整体替换前缀里的 scripts、prompts、skill、bin，所以只装进 cxb 专用目录：
 # 有安装标记、不存在或为空的前缀可以安装；没有标记、只含这四个子目录且装着 cxb 的前缀是加标记以前的旧安装，也可以；
-# 其余一律拒绝，不删除任何内容。Finder 留下的 .DS_Store 不算外来条目。构建前查一次，替换前再查一次。
+# 其余一律拒绝，不删除任何内容。Finder 留下的 .DS_Store（普通文件）不算外来条目。构建前查一次，替换前再查一次。
 install_marker=.cxb-install
 
 legacy_foreign() {
@@ -263,7 +263,9 @@ check_legacy_scripts() {
         name=${entry##*/}
         [[ -L $entry ]] && legacy_foreign "scripts/$name"
         case $name in
-            .DS_Store) ;;
+            .DS_Store)
+                [[ -f $entry ]] || legacy_foreign "scripts/$name"
+                ;;
             cxb.js|cxb-broker)
                 [[ -f $entry ]] || legacy_foreign "scripts/$name"
                 ;;
@@ -287,8 +289,11 @@ check_legacy_prompts() {
         name=${entry##*/}
         [[ -L $entry ]] && legacy_foreign "prompts/$name"
         case $name in
-            .DS_Store) ;;
-            *.md)
+            .DS_Store)
+                [[ -f $entry ]] || legacy_foreign "prompts/$name"
+                ;;
+            # 只认历史上随 cxb 发布过的内置模板；用户自己放的其他 .md 不能随目录一起删掉。
+            adversarial-review.md|collab.md|plan-review.md)
                 [[ -f $entry ]] || legacy_foreign "prompts/$name"
                 ;;
             *) legacy_foreign "prompts/$name" ;;
@@ -312,7 +317,9 @@ check_legacy_skill() {
         name=${entry##*/}
         [[ -L $entry ]] && legacy_foreign "skill/$name"
         case $name in
-            .DS_Store) ;;
+            .DS_Store)
+                [[ -f $entry ]] || legacy_foreign "skill/$name"
+                ;;
             cxb)
                 [[ -d $entry ]] || legacy_foreign "skill/$name"
                 require_listable "$entry"
@@ -324,7 +331,9 @@ check_legacy_skill() {
                     inner_name=${inner_entry##*/}
                     [[ -L $inner_entry ]] && legacy_foreign "skill/cxb/$inner_name"
                     case $inner_name in
-                        .DS_Store) ;;
+                        .DS_Store)
+                            [[ -f $inner_entry ]] || legacy_foreign "skill/cxb/$inner_name"
+                            ;;
                         SKILL.md|LICENSE.txt)
                             [[ -f $inner_entry ]] || legacy_foreign "skill/cxb/$inner_name"
                             ;;
@@ -353,7 +362,9 @@ check_legacy_bin() {
         name=${entry##*/}
         [[ -L $entry ]] && legacy_foreign "bin/$name"
         case $name in
-            .DS_Store) ;;
+            .DS_Store)
+                [[ -f $entry ]] || legacy_foreign "bin/$name"
+                ;;
             cxb)
                 [[ -f $entry ]] || legacy_foreign "bin/$name"
                 ;;
@@ -381,7 +392,7 @@ check_install_prefix() {
         name=${entry##*/}
         [[ -L $entry ]] && legacy_foreign "$name"
         case $name in
-            .DS_Store) ;;
+            .DS_Store) [[ -f $entry ]] || foreign=1 ;;
             scripts|prompts|skill|bin) owned=1 ;;
             *) foreign=1 ;;
         esac
