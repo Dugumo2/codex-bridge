@@ -354,6 +354,43 @@ unixTest("Unix 连接前核验回退目录：不安全时拒绝连接，只探�
   } finally { stats.mockRestore(); create.mockRestore(); }
 });
 
+unixTest("Unix 连接前先检查取消：已取消时不核验也不创建回退目录", async () => {
+  const directory = join("/tmp", `cxb-${process.getuid!()}`);
+  const socket = join(directory, `${randomBytes(4).toString("hex")}-0123456789abcdef.sock`);
+  const target = { ...workspace, pipePath: socket, endpoint: `unix:${socket}` };
+  const lstat = fs.lstatSync;
+  const mkdir = fs.mkdirSync;
+  let state: "safe" | "missing" = "safe";
+  const stats = spyOn(fs, "lstatSync").mockImplementation(((path: fs.PathLike, ...rest: unknown[]) => {
+    if (String(path) !== directory) return (lstat as (...args: unknown[]) => unknown)(path, ...rest);
+    if (state === "missing") throw Object.assign(new Error("不存在"), { code: "ENOENT" });
+    return { isDirectory: () => true, uid: process.getuid!(), mode: 0o40700 } as unknown as fs.Stats;
+  }) as unknown as typeof fs.lstatSync);
+  const create = spyOn(fs, "mkdirSync").mockImplementation(((path: fs.PathLike, ...rest: unknown[]) => {
+    if (String(path) !== directory) return (mkdir as (...args: unknown[]) => unknown)(path, ...rest);
+    return undefined;
+  }) as unknown as typeof fs.mkdirSync);
+  const fallbackCalls = () => ({
+    lstat: stats.mock.calls.filter(([path]) => String(path) === directory).length,
+    mkdir: create.mock.calls.filter(([path]) => String(path) === directory).length,
+  });
+  try {
+    for (const probe of [true, false]) {
+      stats.mockClear(); create.mockClear(); lines = [];
+      await expect(connectBroker({ ...options, workspace: target, probe, signal: AbortSignal.abort(), timeoutMs: 2000 }))
+        .rejects.toMatchObject({ code: "INTERRUPTED", exitCode: 4 });
+      expect(fallbackCalls()).toEqual({ lstat: 0, mkdir: 0 });
+      expect(lines.filter((line) => line.includes("连接 broker：") || line.includes("拉起 broker"))).toEqual([]);
+    }
+    state = "missing";
+    stats.mockClear(); create.mockClear(); lines = [];
+    await expect(connectBroker({ ...options, workspace: target, probe: true, signal: AbortSignal.abort(), timeoutMs: 2000 }))
+      .rejects.toMatchObject({ code: "INTERRUPTED", exitCode: 4 });
+    expect(fallbackCalls()).toEqual({ lstat: 0, mkdir: 0 });
+    expect(lines.filter((line) => line.includes("连接 broker：") || line.includes("拉起 broker"))).toEqual([]);
+  } finally { stats.mockRestore(); create.mockRestore(); }
+});
+
 test("空闲旧版本确认关闭并释放管道后替换为真 broker", async () => {
   let shutdownParams: unknown;
   const server = await simulate((socket, message) => {
