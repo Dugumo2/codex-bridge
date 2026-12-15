@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { envWithPathPrefix, writeMockCodexScript } from "../test-support/broker-harness";
-import { SubagentJoinHarness, SUBAGENT_JOIN_ROOT as P } from "../test-support/subagent-join-harness";
+import { quickDiscoveryRetry, SubagentJoinHarness, SUBAGENT_JOIN_ROOT as P } from "../test-support/subagent-join-harness";
 import { readRunLog, readRunRecord, readThreadIndex } from "./ledger";
 import { resolveWorkspace } from "./workspace";
 import { upstreamBaselineCli } from "./test-fixtures/upstream-baseline";
@@ -33,7 +33,7 @@ function scenario(name: string, body: (h: H) => Promise<void>, timeout = 30000, 
     const h = new SubagentJoinHarness();
     try {
       await h.open({ pageSize: 16 });
-      if (start) await h.start({ cxbConvergence: { timeoutMs: 20000, discoveryTimeoutMs: 400, wakeVerifyTimeoutMs: 600 } });
+      if (start) await h.start({ cxbConvergence: { timeoutMs: 20000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400), wakeVerifyTimeoutMs: 600 } });
       await body(h);
     } finally { await h.close(); }
   }, timeout);
@@ -55,7 +55,7 @@ async function finishSummary(h: H, markers: string[], skip = 1) {
 /** 第二次运行：沿用同一父线程开新运行，等它的首轮开始。 */
 async function nextRun(h: H) {
   const response: any = await h.owner.request("turn/start", { threadId: P, input: [{ type: "text", text: "第二次运行" }], model: "original-model", effort: "high",
-    cxbConvergence: { timeoutMs: 20000, discoveryTimeoutMs: 400, wakeVerifyTimeoutMs: 600 } });
+    cxbConvergence: { timeoutMs: 20000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400), wakeVerifyTimeoutMs: 600 } });
   h.runId = response.runId;
   await h.until(async () => {
     const turns = (await h.state()).threads.root.turns; h.firstTurn = turns.at(-1)?.id ?? "";
@@ -159,7 +159,7 @@ async function locked(h: H, where: string) {
   await h.until(async () => (await h.record()).subagentJoin?.terminalReason === "ownershipConflict", 5000, `${where}发现真实输入后未立即锁定归属冲突`);
 }
 for (const where of ["核实分页", "快轮完成全文"] as const) for (const real of [true, false]) scenario(`${where}${real ? "才发现真实输入" : "删除真实插话"}：路径与终态可核验`, async h => {
-  await h.start({ cxbConvergence: { timeoutMs: 30000, discoveryTimeoutMs: 400, wakeVerifyTimeoutMs: 10000 } });
+  await h.start({ cxbConvergence: { timeoutMs: 30000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400), wakeVerifyTimeoutMs: 10000 } });
   await h.spawn(); await h.finish("child", mark());
   await h.control("startBehavior", { threadId: P, mode: "replyLost" });
   // 先扣提交请求，保证父轮的结果补读不受后面的分页隔离影响。

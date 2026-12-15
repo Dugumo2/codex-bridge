@@ -1,9 +1,9 @@
 /** 真实 broker 验证跟进活动乱序、并入已有轮与最终汇总释放。 */
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { SubagentJoinHarness, SUBAGENT_JOIN_ROOT as P } from "../test-support/subagent-join-harness";
+import { quickDiscoveryRetry, SubagentJoinHarness, SUBAGENT_JOIN_ROOT as P } from "../test-support/subagent-join-harness";
 
-const config = { timeoutMs: 20000, discoveryTimeoutMs: 400, wakeVerifyTimeoutMs: 600 };
+const config = { timeoutMs: 20000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400), wakeVerifyTimeoutMs: 600 };
 
 test("未知接收方不入成员表，也不阻塞本运行结束", async () => {
   const h = new SubagentJoinHarness();

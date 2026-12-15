@@ -12,6 +12,13 @@ import type { SubagentJoinOptions, SubagentJoinSnapshot } from "./subagent-join-
 export interface SubagentJoinPersistedExpectation { state: string; status?: string; children?: string[] }
 
 export const SUBAGENT_JOIN_ROOT = "root";
+/**
+ * 测试把发现超时设得很短时，发现重试的退避与最长间隔也要同比缩短：
+ * 否则一次读取超时就要等默认的 5 秒以上才重试，超过用例的等待期限。
+ */
+export function quickDiscoveryRetry(discoveryTimeoutMs: number) {
+  return { discoveryBackoffMs: [discoveryTimeoutMs / 4, discoveryTimeoutMs / 2, discoveryTimeoutMs], discoveryMaxIntervalMs: discoveryTimeoutMs * 2 };
+}
 /** 每个场景独立进程、目录、连接；失败路径同样清理。 */
 export class SubagentJoinHarness {
   readonly tempDir = mkdtempSync(join(tmpdir(), "subagent-join-e-"));

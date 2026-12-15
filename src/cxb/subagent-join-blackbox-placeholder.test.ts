@@ -1,6 +1,6 @@
 /** 真实 broker 跨进程回归：失败跟进撤销占位，但保留本运行受管轮与最终释放门禁。 */
 import { expect, test } from "bun:test";
-import { SubagentJoinHarness, SUBAGENT_JOIN_ROOT as ROOT } from "../test-support/subagent-join-harness";
+import { quickDiscoveryRetry, SubagentJoinHarness, SUBAGENT_JOIN_ROOT as ROOT } from "../test-support/subagent-join-harness";
 import { bounded } from "./wait-run";
 import { followup } from "./test-fixtures/v2-followup";
 
@@ -8,7 +8,7 @@ const CHILD = "placeholder-child";
 const HISTORY = "historical-child";
 const CURRENT_OUTPUT = "本运行受管轮结果-占位回归";
 const HISTORY_OUTPUT = "历史运行结果-不得进入本次汇总";
-const convergence = { timeoutMs: 20_000, discoveryTimeoutMs: 1200, wakeVerifyTimeoutMs: 1200 };
+const convergence = { timeoutMs: 20_000, discoveryTimeoutMs: 1200, ...quickDiscoveryRetry(1200), wakeVerifyTimeoutMs: 1200 };
 
 /** 夹具负责杀超时进程；外层期限同时约束进程退出与输出管道 EOF。 */
 function cli(h: SubagentJoinHarness, args: string[], timeoutMs: number) {

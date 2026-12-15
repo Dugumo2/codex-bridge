@@ -1,13 +1,13 @@
 /** 输入门禁黑盒：初始输入身份与真实插话分开，启用前插话仍走原有子代理流程。 */
 import { expect, test } from "bun:test";
-import { SubagentJoinHarness, SUBAGENT_JOIN_ROOT as P } from "../test-support/subagent-join-harness";
+import { quickDiscoveryRetry, SubagentJoinHarness, SUBAGENT_JOIN_ROOT as P } from "../test-support/subagent-join-harness";
 
 for (const automatic of [false, true]) {
   test(`${automatic ? "自动轮" : "首轮"}插话后派生不启用，初始输入标识不算汇总请求`, async () => {
     const h = new SubagentJoinHarness();
     try {
       await h.open({ pageSize: 16 });
-      await h.start({ cxbConvergence: { timeoutMs: 20000, discoveryTimeoutMs: 400, wakeVerifyTimeoutMs: 600 } });
+      await h.start({ cxbConvergence: { timeoutMs: 20000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400), wakeVerifyTimeoutMs: 600 } });
       const initial = await h.starts();
       expect(initial).toHaveLength(1);
       expect(typeof initial[0].params.clientUserMessageId).toBe("string");

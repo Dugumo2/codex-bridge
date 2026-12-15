@@ -1,10 +1,10 @@
 /** 真实 broker 与模拟上游：验证 CLI 树投影、只读补读与既有等待出口。 */
 import { expect, test } from "bun:test";
-import { SubagentJoinHarness, SUBAGENT_JOIN_ROOT as ROOT } from "../test-support/subagent-join-harness";
+import { quickDiscoveryRetry, SubagentJoinHarness, SUBAGENT_JOIN_ROOT as ROOT } from "../test-support/subagent-join-harness";
 import type { TreeView } from "./tree-contracts";
 import { bounded } from "./wait-run";
 
-const convergence = { timeoutMs: 20_000, discoveryTimeoutMs: 400, wakeVerifyTimeoutMs: 600 };
+const convergence = { timeoutMs: 20_000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400), wakeVerifyTimeoutMs: 600 };
 
 function scenario(name: string, body: (h: SubagentJoinHarness) => Promise<void>, timeout = 45_000) {
   test(`wait --tree 真实 broker：${name}`, async () => {

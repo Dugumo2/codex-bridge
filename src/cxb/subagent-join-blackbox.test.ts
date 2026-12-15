@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test";
 import { appendFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { SubagentJoinHarness, SUBAGENT_JOIN_ROOT as P } from "../test-support/subagent-join-harness";
+import { quickDiscoveryRetry, SubagentJoinHarness, SUBAGENT_JOIN_ROOT as P } from "../test-support/subagent-join-harness";
 
 type H = SubagentJoinHarness;
 const mark = () => `SUBAGENT_JOIN_${randomUUID().replaceAll("-", "")}`;
@@ -18,7 +18,7 @@ function scenario(id: string, name: string, body: (h: H) => Promise<void>, timeo
     const h = new SubagentJoinHarness(); let setup = false, error: unknown;
     try {
       await h.open({ pageSize: 16 });
-      await h.start({ cxbConvergence: { timeoutMs: ["E05", "E06", "E19"].includes(id) ? 1500 : id === "E09" ? 180000 : 20000, discoveryTimeoutMs: id === "E09" ? 20000 : 400, wakeVerifyTimeoutMs: name.startsWith("超大批次") ? 20000 : 600 } });
+      await h.start({ cxbConvergence: { timeoutMs: ["E05", "E06", "E19"].includes(id) ? 1500 : id === "E09" ? 180000 : 20000, discoveryTimeoutMs: id === "E09" ? 20000 : 400, ...(id === "E09" ? {} : quickDiscoveryRetry(400)), wakeVerifyTimeoutMs: name.startsWith("超大批次") ? 20000 : 600 } });
       setup = true; await body(h);
     }
     catch (e) { error = e; throw e; }
