@@ -75,11 +75,16 @@ fn process_group_exists(pgid: libc::pid_t) -> Result<bool, std::io::Error> {
     if unsafe { libc::kill(-pgid, 0) } == 0 {
         return Ok(true);
     }
-    let error = std::io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ESRCH) {
-        Ok(false)
-    } else {
-        Err(error)
+    group_query_error(std::io::Error::last_os_error())
+}
+
+/// 查询进程组失败时的含义：ESRCH 表示组已消失。macOS 对正在退出、尚未完全消失的进程组
+/// 同样返回 EPERM（见 [`kill_process_group_error`]），此时组仍算存在，由调用方在期限内继续等待。
+fn group_query_error(error: std::io::Error) -> Result<bool, std::io::Error> {
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => Ok(false),
+        Some(libc::EPERM) if cfg!(target_os = "macos") => Ok(true),
+        _ => Err(error),
     }
 }
 
@@ -200,6 +205,23 @@ mod tests {
         } else {
             assert!(eperm.is_err(), "其他 Unix 的 EPERM 必须保留为权限错误");
         }
+    }
+
+    #[test]
+    fn 查询正在收尾的进程组不算失败() {
+        let gone = group_query_error(std::io::Error::from_raw_os_error(libc::ESRCH));
+        assert!(!gone.unwrap(), "ESRCH 表示进程组已消失");
+        let eperm = group_query_error(std::io::Error::from_raw_os_error(libc::EPERM));
+        if cfg!(target_os = "macos") {
+            assert!(
+                eperm.unwrap(),
+                "macOS 对正在退出的进程组返回 EPERM，应继续等待"
+            );
+        } else {
+            assert!(eperm.is_err(), "其他 Unix 的 EPERM 必须保留为权限错误");
+        }
+        let other = group_query_error(std::io::Error::from_raw_os_error(libc::EINVAL));
+        assert!(other.is_err(), "其他错误照常报告");
     }
 
     #[test]
