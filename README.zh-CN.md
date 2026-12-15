@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/Dugumo2/codex-bridge/releases"><img src="https://img.shields.io/github/v/release/Dugumo2/codex-bridge?label=version&sort=semver" alt="版本"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Dugumo2/codex-bridge" alt="许可证：MIT"></a>
-  <img src="https://img.shields.io/badge/platform-Windows-0078D6" alt="平台：Windows">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078D6" alt="平台：Windows、macOS">
   <img src="https://img.shields.io/badge/Codex%20CLI-0.173%2B-10A37F" alt="Codex CLI 0.173+">
   <img src="https://img.shields.io/badge/broker-Rust-DEA584" alt="broker：Rust">
   <img src="https://img.shields.io/badge/CLI-Bun-F9F1E1" alt="CLI：Bun">
@@ -15,7 +15,7 @@
 
 **cxb** 让 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 把活交给 [OpenAI Codex](https://github.com/openai/codex)，结果直接回到同一个会话。可以派任务、审查代码、续聊、回答 Codex 中途的审批和提问，并等 Codex 的子代理全部做完。全部是普通命令，退出码稳定，支持 JSON 输出。
 
-> 状态：0.5.2。**目前只支持 Windows。** 已用 Codex CLI 0.177.4、Bun 1.4.5 测试。
+> 状态：0.6.0。**支持 Windows 和 macOS。** 已用 Codex CLI 0.177.4、Bun 1.4.5 测试。
 
 ## 为什么需要它
 
@@ -43,22 +43,24 @@ cxb 在每个工作区跑一个小 broker，由它保持和 `codex app-server` �
 ```mermaid
 flowchart LR
   CC["Claude Code"] -->|"cxb 命令"| CLI["cxb 命令行<br/>（TypeScript，Bun）"]
-  CLI -->|"命名管道"| B["cxb-broker<br/>（Rust，每个工作区一个）"]
+  CLI -->|"命名管道 / Unix 套接字"| B["cxb-broker<br/>（Rust，每个工作区一个）"]
   B -->|"JSON-RPC"| AS["codex app-server"]
   AS --> S["Codex 线程<br/>与子代理"]
-  B --- D[("本地记录<br/>%USERPROFILE%\.codex-bridge")]
+  B --- D[("本地记录<br/>~/.codex-bridge")]
 ```
 
 broker 按需启动，空闲 5 分钟自动退出。它可以接入 Codex 桌面应用的 app-server（任务会显示在桌面应用里），也可以自己起一个私有的。
 
 ## 前置条件
 
-- Windows、PowerShell 7
+- Windows 加 PowerShell 7，或 macOS
 - [Bun](https://bun.sh/)（开发与测试用 1.4.5）
 - [Rust](https://rustup.rs/)（编译 broker）
 - [Codex CLI](https://github.com/openai/codex) 0.173 及以上：`npm install -g @openai/codex`，再 `codex login`
 
 ## 安装
+
+### Windows
 
 ```powershell
 git clone https://github.com/Dugumo2/codex-bridge.git
@@ -67,42 +69,66 @@ pwsh -File install.ps1                       # 默认装到 %USERPROFILE%\.cxb
 pwsh -File install.ps1 -Prefix C:\tools\cxb  # 或指定目录
 ```
 
+### macOS
+
+默认装到 `~/.cxb`：
+
+```bash
+git clone https://github.com/Dugumo2/codex-bridge.git
+cd codex-bridge
+./install.sh
+```
+
+也可以用 `--prefix` 指定其他目录：
+
+```bash
+./install.sh --prefix ~/tools/cxb
+```
+
 安装脚本会编译 broker 正式版、打包 CLI，并在安装目录生成：
 
 | 位置 | 内容 |
 |---|---|
-| `<Prefix>\bin\cxb.cmd`、`cxb` | 命令包装（CMD/PowerShell、Git Bash） |
-| `<Prefix>\scripts\cxb.js`、`cxb-broker.exe` | CLI 与 broker |
-| `<Prefix>\prompts\` | 内置模板 |
-| `<Prefix>\skill\cxb\SKILL.md` | 生成的 Claude Code 技能文件（供审阅） |
+| `<Prefix>/bin/cxb`（Windows 另有 `cxb.cmd`） | 命令包装 |
+| `<Prefix>/scripts/cxb.js`、`cxb-broker`（Windows 为 `cxb-broker.exe`） | CLI 与 broker |
+| `<Prefix>/prompts/` | 内置模板 |
+| `<Prefix>/skill/cxb/SKILL.md` | 生成的 Claude Code 技能文件（供审阅） |
 
-安装脚本**默认不改 PATH、不注册技能**，结束时会打印加入 PATH 的命令。装好后检查一遍：
+安装脚本**默认不改 PATH、不注册技能**，结束时会打印加入 PATH 的命令（macOS 上是一行 `export PATH=...`，可在当前 shell 直接执行，也可写进 shell 配置文件）。请给 cxb 单独一个安装目录：重装时其中的 `scripts`、`prompts`、`skill`、`bin` 会整体替换。PATH 生效后（Windows 需新开终端，macOS 执行那行 `export` 或重新加载配置文件），检查一遍：
 
-```powershell
+```
 cxb doctor
 ```
 
 ## 在 Claude Code 中使用
 
-注册技能，让 Claude 知道什么时候、怎么调用 cxb：
+注册技能，让 Claude 知道什么时候、怎么调用 cxb。技能文件写到 `<SkillDir>/cxb/SKILL.md`。
+
+Windows：
 
 ```powershell
-pwsh -File install.ps1 -SkillDir $env:USERPROFILE\.claude\skills   # 写入 <SkillDir>\cxb\SKILL.md
+pwsh -File install.ps1 -SkillDir $env:USERPROFILE\.claude\skills
+```
+
+macOS：
+
+```bash
+./install.sh --skill-dir ~/.claude/skills
 ```
 
 之后直接让 Claude 委派即可，比如「让 Codex 实现这个功能，再审一遍改动」。技能里写明了怎么写任务说明、选参数、把长任务放后台、处理收件箱和核对结果。
 
 ## 快速开始
 
-```powershell
-cxb run "这个项目是做什么的？" -s read-only        # 派任务，结果在标准输出
-cxb run --approval auto -f prompt.md              # 允许使用 MCP 工具和联网搜索
-cxb review --mode uncommitted                     # 审查未提交改动（永远只读）
-cxb run --resume <线程ID> "再检查一下错误处理"       # 同一线程续聊
-cxb run --detach "长任务……"; cxb wait <线程ID>      # 交给 broker 托管，之后等结果
-cxb inbox; cxb reply <事项ID> yes                  # 回答审批、提问和表单
-cxb show <线程ID> --log                            # 完整本地日志
-```
+| 命令 | 作用 |
+|---|---|
+| `cxb run "这个项目是做什么的？" -s read-only` | 派任务，结果在标准输出 |
+| `cxb run --approval auto -f prompt.md` | 允许使用 MCP 工具和联网搜索 |
+| `cxb review --mode uncommitted` | 审查未提交改动（永远只读） |
+| `cxb run --resume <线程ID> "再检查一下错误处理"` | 同一线程续聊 |
+| `cxb run --detach "长任务……"`，之后 `cxb wait <线程ID>` | 交给 broker 托管，之后等结果 |
+| `cxb inbox`，再 `cxb reply <事项ID> yes` | 回答审批、提问和表单 |
+| `cxb show <线程ID> --log` | 查看完整本地日志 |
 
 全部参数见 `cxb --help`、`cxb <命令> --help`；生成的 `SKILL.md` 详细写了退出码和出错后的处理办法。
 
@@ -112,12 +138,12 @@ cxb show <线程ID> --log                            # 完整本地日志
 
 ## 配置
 
-```powershell
-cxb config                       # 查看全部配置及每个值的来源
-cxb config approval auto         # 设置默认值（命令行参数仍然优先）
-cxb config timeout --unset       # 恢复内置默认
-cxb config templates             # 列出内置与用户模板
-```
+| 命令 | 作用 |
+|---|---|
+| `cxb config` | 查看全部配置及每个值的来源 |
+| `cxb config approval auto` | 设置默认值（命令行参数仍然优先） |
+| `cxb config timeout --unset` | 恢复内置默认 |
+| `cxb config templates` | 列出内置与用户模板 |
 
 | 配置项 | 默认值 | 含义 |
 |---|---|---|
@@ -132,23 +158,23 @@ cxb config templates             # 列出内置与用户模板
 | `server` | `auto` | `auto` 在桌面应用的共享服务器可达时接入，`shared` 只用共享服务器，`private` 总是自起私有服务器 |
 | `broker-idle-timeout` | 300 | broker 空闲多少秒后退出 |
 
-数据目录是 `%USERPROFILE%\.codex-bridge`（可用 `CXB_HOME` 改到别处），包含 `config.json`、用户模板 `templates\`，以及各工作区的线程、运行记录和日志。
+数据目录是 `~/.codex-bridge`（Windows 为 `%USERPROFILE%\.codex-bridge`，可用 `CXB_HOME` 改到别处），包含 `config.json`、用户模板 `templates/`，以及各工作区的线程、运行记录和日志。
 
 ## 已知限制
 
-- 目前只支持 Windows。
+- 目前支持 Windows 和 macOS，还不支持 Linux。
 - 子代理之间直接派的活会标为「归属未确认」（见[子代理](#子代理)）。
 - `server` 为 `auto` 时，桌面应用的其他客户端可能同时使用同一线程；批量或无人值守的任务请用 `private`。
 
 ## 卸载
 
 1. 等 broker 空闲退出（默认 5 分钟），或先对运行中的任务执行 `cxb stop`。
-2. 删除安装目录（默认 `%USERPROFILE%\.cxb`）；注册过技能的删除 `<SkillDir>\cxb`；加过 PATH 的从 PATH 中去掉 `<Prefix>\bin`。
-3. `%USERPROFILE%\.codex-bridge` 保存着配置和本地记录，删不删由你决定；Codex 那边的线程不受影响。
+2. 删除安装目录（默认 `~/.cxb`，Windows 为 `%USERPROFILE%\.cxb`）；注册过技能的删除 `<SkillDir>/cxb`；加过 PATH 的从 PATH 中去掉 `<Prefix>/bin`（macOS 上删掉 shell 配置文件里那行 `export PATH`）。
+3. `~/.codex-bridge`（Windows 为 `%USERPROFILE%\.codex-bridge`）保存着配置和本地记录，删不删由你决定；Codex 那边的线程不受影响。
 
 ## 开发
 
-见 [CONTRIBUTING.md](CONTRIBUTING.md)；每个 PR 都由 CI 跑全量测试。更新日志见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)。
+见 [CONTRIBUTING.md](CONTRIBUTING.md)；每个 PR 都由 CI 在 Windows 和 macOS 上跑自动化测试。更新日志见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)。
 
 ## 许可
 

@@ -52,7 +52,7 @@ cxb 是 Claude 与 Codex 之间的桥：每个工作区（git 顶层目录或当
   - 派任务前判断任务要不要用某个 MCP（如代码检索用 serena、查文档用 context7），需要就加 `--mcp <名>`，否则保持关闭省内存。
 - review 的 `-s`、`--approval` 只告警、被忽略；`--goal` 不可用。
 - 普通 `cxb review` 在新建的独立线程上审查；`--resume <线程ID>` 在该线程上追加一轮审查。
-- 模板：`cxb config templates` 列出内置和用户模板（用户模板放数据根目录下的 `templates\<名称>.md`，同名时优先于内置；数据根目录是 `CXB_HOME`，未设时为 `~\.codex-bridge`）；模板建议的沙箱只在没显式给 `-s` 时生效。
+- 模板：`cxb config templates` 列出内置和用户模板（用户模板放数据根目录下的 `templates/<名称>.md`，同名时优先于内置；数据根目录是 `CXB_HOME`，未设时为 `~/.codex-bridge`）；模板建议的沙箱只在没显式给 `-s` 时生效。
 
 <!-- TEMPLATES -->
 
@@ -82,7 +82,7 @@ cxb 是 Claude 与 Codex 之间的桥：每个工作区（git 顶层目录或当
 
 ## 4. 在 Claude Code 里怎么跑
 
-- 所有 cxb 命令加 `dangerouslyDisableSandbox=true`：数据在数据根目录（`CXB_HOME`，未设时为 `~\.codex-bridge`），不在沙箱允许范围内。
+- 所有 cxb 命令加 `dangerouslyDisableSandbox=true`：数据在数据根目录（`CXB_HOME`，未设时为 `~/.codex-bridge`），不在沙箱允许范围内。
 - `run`、`review`、`wait` 要几分钟：用 Bash 工具的 `run_in_background=true` 启动，告诉用户已在运行后结束本轮；完成会自动通知。期间**不轮询、不阻塞、不派代理盯着**；用户问进度时读后台输出或 `cxb show <线程ID> --tail`。
 - **禁止 shell 的 `&` 后台**（`cxb run "…" &`）：命令立即返回，通知提前触发，结果丢失。
 - **`cxb run` 一断开，Codex 就被叫停**（后台任务被停、意外断开都一样），进度保存，之后用 `--continue` 接着干。要不受断开影响地长时间运行，用 `--detach` 交给 broker 托管，再 `cxb wait <线程ID>`。`run_in_background` 是 Claude Code 的后台，`--detach` 是 broker 托管，两回事。

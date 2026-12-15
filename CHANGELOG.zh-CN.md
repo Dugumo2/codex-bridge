@@ -4,6 +4,29 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。英文版见 [CHANGELOG.md](CHANGELOG.md)。
 
+## [0.6.0] - 2026-12-15
+
+本版新增 macOS 支持。
+
+### 新增
+
+- 支持 macOS。用 `./install.sh` 安装，兼容 macOS 自带的 bash 3.2。默认装到 `~/.cxb`（`--prefix` 可改），只有给了 `--skill-dir` 才注册技能，不改 shell 配置文件，装完打印需要加的 `export PATH=...` 一行。
+- macOS 上 CLI 通过数据目录（`~/.codex-bridge`，或 `CXB_HOME`）里的 Unix 套接字连接 broker。路径太长放不下套接字时，两端都改用 `/tmp/cxb-<uid>`，并在监听和连接前核验它是当前用户所有、权限为 `0700` 的真实目录（不是符号链接）。
+- macOS 上，私有 app-server、proxy 以及 `cxb doctor` 运行的诊断命令各自独立成进程组，cxb 关闭这个进程时会结束整个进程组。broker 本身被 `kill -9` 强行结束时不会做这一清理。
+- macOS 上，broker 被强行结束（例如 `kill -9`）后，下次启动会发现遗留的套接字，确认已无人监听后替换它。
+
+### 变更
+
+- 安装脚本会在安装目录写入 `.cxb-install` 标记，只装进不存在或为空的目录、带这个标记的目录，或目录里全是 cxb 自有文件的旧版安装目录。其他非空目录原样保留，安装停下并说明原因；把 `--prefix`（或 `-Prefix`）指到共用目录时，不会再删掉其他文件。重装时安装目录里的 `scripts`、`prompts`、`skill`、`bin` 仍会整体替换，不要在其中存放自己的文件。
+
+### 已知限制
+
+- 暂不支持 Linux。`install.sh` 在 Linux 上会给出警告后继续安装，但该平台未经测试。
+
+### 开发
+
+- CI 在每个 PR 上除 Windows 外也在 macOS 上跑自动化测试。
+
 ## [0.5.2] - 2026-12-15
 
 本版补上 `cxb stop` 的一个缺口：停止确认之后，被停任务树里的子代理仍可能自己开一轮新的、继续运行。
@@ -133,6 +156,7 @@
 - `bun run test:shards`：把 CLI 测试按文件分成 3 份并行运行。
 - 测试临时目录跟随 `TEMP`、`TMP`；安装脚本默认编译到仓库内。
 
+[0.6.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.4.0...v0.5.0

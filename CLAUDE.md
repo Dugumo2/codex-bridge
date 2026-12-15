@@ -1,20 +1,20 @@
 # codex-bridge（cxb）
 
-Claude 与 Codex 协作的命令行工具：`cxb` CLI（TypeScript，bun 运行）经工作区 broker（Rust，`cxb-broker`）连接 `codex app-server` 的 JSON-RPC 协议。只支持 Windows。
+Claude 与 Codex 协作的命令行工具：`cxb` CLI（TypeScript，bun 运行）经工作区 broker（Rust，`cxb-broker`）连接 `codex app-server` 的 JSON-RPC 协议。支持 Windows 和 macOS，Linux 未正式支持。
 
 ## 开发
 
-```powershell
+```
 bun install
 bun run src/cxb/main.ts --help          # 源码直接运行 CLI
-cargo build --manifest-path broker-rs\Cargo.toml   # 调试版 broker（CLI 源码运行时按 broker-rs\target\debug 查找，或设 CXB_BROKER_BIN）
+cargo build --manifest-path broker-rs/Cargo.toml   # 调试版 broker（CLI 源码运行时按 broker-rs/target/debug 查找，或设 CXB_BROKER_BIN）
 bun run typecheck
 bun test                                # TS 全量（含 Rust broker 的黑盒与扩展用例，需先编好调试版 broker）
-cargo test --manifest-path broker-rs\Cargo.toml
-pwsh -File install.ps1 -Prefix <目录>    # 打包安装到并行目录试用
+cargo test --manifest-path broker-rs/Cargo.toml
+pwsh -File install.ps1 -Prefix <目录>    # 打包安装到并行目录试用（macOS：./install.sh --prefix <目录>）
 ```
 
-提交前跑相关检查；编译目录、测试临时目录可用 `CARGO_TARGET_DIR`、`TEMP`、`TMP` 放到空间充足的磁盘。
+提交前跑相关检查；编译目录、测试临时目录可用 `CARGO_TARGET_DIR`、`TEMP`、`TMP`（macOS 为 `TMPDIR`）放到空间充足的磁盘。
 
 ## 关键位置
 
@@ -38,8 +38,8 @@ pwsh -File install.ps1 -Prefix <目录>    # 打包安装到并行目录试用
 
 ## 架构要点
 
-- 数据根 `CXB_HOME`，默认 `%USERPROFILE%\.codex-bridge`：`config.json`（CLI 写、broker 只读 `server`）、`templates\`、`workspaces\<键>\`（broker 写的线程索引、运行记录、日志，CLI 只读）。
-- 工作区根取 git 顶层目录；工作区键是规范路径的 sha256 前 16 位，管道名 `\\.\pipe\cxb-<键>`。
+- 数据根 `CXB_HOME`，默认 `~/.codex-bridge`（Windows 为 `%USERPROFILE%\.codex-bridge`）：`config.json`（CLI 写、broker 只读 `server`）、`templates/`、`workspaces/<键>/`（broker 写的线程索引、运行记录、日志，CLI 只读）。
+- 工作区根取 git 顶层目录；工作区键是规范路径的 sha256 前 16 位；Windows 管道名 `\\.\pipe\cxb-<键>`，macOS 为数据根下的 Unix 套接字，路径超出套接字路径长度上限时改用 `/tmp/cxb-<uid>`。
 - broker 每个工作区一个，空闲 5 分钟退出；CLI 版本与 broker 不符时，在 broker 空闲时替换它。
 - 退出码见 `src/cxb/contracts.ts` 的 `EXIT`。
 - 只用 bun 运行 TypeScript，不用 npm、yarn、pnpm。

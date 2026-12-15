@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 A Chinese version is available in [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## [0.6.0] - 2026-12-15
+
+This release adds macOS support.
+
+### Added
+
+- macOS support. Install with `./install.sh`, which works with the bash 3.2 that ships with macOS. It installs to `~/.cxb` by default (`--prefix` to change it), registers the skill only when given `--skill-dir`, and does not change your shell profile; it prints the `export PATH=...` line to add.
+- On macOS the CLI reaches the broker over a Unix socket in the data directory (`~/.codex-bridge`, or `CXB_HOME`). If that path is too long for a socket, both sides use `/tmp/cxb-<uid>` instead, and before listening or connecting they check that it is a real directory (not a symbolic link) owned by the current user with mode `0700`.
+- On macOS, the private app-server, the proxy, and the diagnostic commands run by `cxb doctor` each run in their own process group, and cxb ends the whole group when it shuts that process down. This cleanup does not run if the broker itself is killed with `kill -9`.
+- On macOS, if the broker is killed (for example with `kill -9`), the next broker start finds the socket left behind, confirms that nothing is listening on it, and replaces it.
+
+### Changed
+
+- The installers write a `.cxb-install` marker into the install directory. They install only into a new or empty directory, a directory with that marker, or an existing cxb install from an earlier version whose directories contain nothing but cxb's own files. Any other non-empty directory is left untouched and the install stops with an explanation, so pointing `--prefix` (or `-Prefix`) at a shared directory no longer deletes other files. On reinstall, `scripts`, `prompts`, `skill` and `bin` in the install directory are still replaced as a whole, so do not keep your own files there.
+
+### Known limitations
+
+- Linux is not supported yet. `install.sh` continues on Linux with a warning, but Linux is untested.
+
+### Development
+
+- CI runs the automated tests on macOS as well as Windows for every pull request.
+
 ## [0.5.2] - 2026-12-15
 
 This release closes a gap in `cxb stop`: after a stop was confirmed, a sub-agent in the stopped tree could still start a new turn on its own and keep running.
@@ -135,6 +158,7 @@ First public release.
 - `bun run test:shards` runs the CLI test suite in 3 parallel shards.
 - Test temporary directories follow `TEMP` and `TMP`. The install script builds inside the repository by default.
 
+[0.6.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.4.0...v0.5.0
