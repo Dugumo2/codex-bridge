@@ -13,9 +13,16 @@ use tokio::sync::oneshot;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 async fn bounded<T>(future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(4), future)
+    bounded_for(Duration::from_secs(4), future).await
+}
+
+/// 收发 10 MB～64 MB 消息的步骤在调试版和 CI 运行器上明显更慢，单独放宽期限。
+const LARGE_MESSAGE_LIMIT: Duration = Duration::from_secs(20);
+
+async fn bounded_for<T>(limit: Duration, future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(limit, future)
         .await
-        .expect("测试操作应在 4 秒内结束")
+        .unwrap_or_else(|_| panic!("测试操作应在 {} 秒内结束", limit.as_secs()))
 }
 
 struct Temp(PathBuf);
@@ -217,14 +224,14 @@ async fn 超限消息出标记_硬上限才关闭连接() {
             if size <= ws::MAX_MESSAGE_BYTES {
                 assert!(
                     matches!(
-                        bounded(events.recv()).await,
+                        bounded_for(LARGE_MESSAGE_LIMIT, events.recv()).await,
                         Some(AppEvent::Notification { method, .. }) if method == "turn/started"
                     ),
                     "恰好等于业务上限的合法通知照常交付"
                 );
                 assert!(
                     matches!(
-                        bounded(events.recv()).await,
+                        bounded_for(LARGE_MESSAGE_LIMIT, events.recv()).await,
                         Some(AppEvent::Notification { method, .. }) if method == "turn/completed"
                     ),
                     "后续消息照常交付"
@@ -232,26 +239,29 @@ async fn 超限消息出标记_硬上限才关闭连接() {
             } else if size <= ws::MAX_MESSAGE_BYTES_HARD {
                 assert!(
                     matches!(
-                        bounded(events.recv()).await,
+                        bounded_for(LARGE_MESSAGE_LIMIT, events.recv()).await,
                         Some(AppEvent::ObservationGap { .. })
                     ),
                     "业务上限到硬上限之间（含恰好等于硬上限）应出信封标记"
                 );
                 assert!(
                     matches!(
-                        bounded(events.recv()).await,
+                        bounded_for(LARGE_MESSAGE_LIMIT, events.recv()).await,
                         Some(AppEvent::Notification { method, .. }) if method == "turn/completed"
                     ),
                     "超大消息之后的正常消息照常交付、连接不断开"
                 );
             } else {
                 assert!(
-                    matches!(bounded(events.recv()).await, Some(AppEvent::Closed { .. })),
+                    matches!(
+                        bounded_for(LARGE_MESSAGE_LIMIT, events.recv()).await,
+                        Some(AppEvent::Closed { .. })
+                    ),
                     "超硬上限仍关闭连接"
                 );
             }
-            bounded(client.close()).await;
-            bounded(server).await.unwrap();
+            bounded_for(LARGE_MESSAGE_LIMIT, client.close()).await;
+            bounded_for(LARGE_MESSAGE_LIMIT, server).await.unwrap();
         }
     }
 }
