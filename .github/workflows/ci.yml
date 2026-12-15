@@ -200,9 +200,9 @@ jobs:
         working-directory: broker-rs
         run: cargo build
 
-      - name: 运行 Rust 单元测试
+      - name: 运行 Rust 测试（单元与集成）
         working-directory: broker-rs
-        run: cargo test --lib
+        run: cargo test
 
       - name: 安装 TypeScript 依赖
         run: bun install --frozen-lockfile
