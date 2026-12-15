@@ -4,7 +4,7 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。英文版见 [CHANGELOG.md](CHANGELOG.md)。
 
-## [0.6.0] - 2026-12-15
+## [0.6.0] - 2026-12-16
 
 本版新增 macOS 支持。
 
