@@ -109,7 +109,20 @@ jobs:
       - name: 运行 src/cxb 分片测试
         env:
           CXB_BROKER_BIN: ${{ github.workspace }}\broker-rs\target\debug\cxb-broker.exe
-        run: bun run test:shards
+        run: bun run test:shards --log-dir "${{ runner.temp }}\shard-logs"
+
+      # 分片日志留在运行器上、跑完即丢；失败时把失败用例前的输出打到 CI 日志里，便于定位断言与报错。
+      - name: 分片测试失败时打印失败用例日志
+        if: failure()
+        run: |
+          $logs = @(Get-ChildItem -Path "${{ runner.temp }}\shard-logs" -Recurse -File -Filter 'shard-*.log' -ErrorAction SilentlyContinue)
+          if ($logs.Count -eq 0) { Write-Output '没有找到分片日志'; exit 0 }
+          foreach ($log in $logs) {
+            $hits = @(Select-String -Path $log.FullName -Pattern '\(fail\)|Unhandled error' -Context 80,5)
+            if ($hits.Count -eq 0) { continue }
+            Write-Output "===== $($log.Name)：$($hits.Count) 处失败 ====="
+            $hits | Select-Object -First 5 | ForEach-Object { $_.Context.PreContext; "> $($_.Line)"; $_.Context.PostContext; '-----' }
+          }
 
       - name: 运行 src/cxb 之外的 Bun 测试
         run: |
