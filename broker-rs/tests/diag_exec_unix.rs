@@ -423,8 +423,10 @@ async fn tree(timeout: u64) -> (Harness, Child, Vec<usize>) {
 #[tokio::test]
 async fn 期限到终止整棵树并发布_timeout() {
     let (harness, mut child, indexes) = tree(1000).await;
-    assert_eq!(capture(&mut child).await.0.code(), Some(124));
+    let code = capture(&mut child).await.0.code();
+    // 先比对状态文件：失败时断言信息会带出写入的失败原因。
     assert_eq!(harness.status_value(), json!({"outcome":"timeout"}));
+    assert_eq!(code, Some(124));
     assert!(
         indexes.iter().all(|&i| harness.processes[i].ended()),
         "发布状态前整棵树必须退出"
