@@ -369,6 +369,88 @@ fn released() -> (Machine, SubagentMock) {
     (m, mock)
 }
 
+#[test]
+fn 已释放子线程在客户端恢复期间及成功接管后不补退() {
+    for shared in [false, true] {
+        let (mut m, _) = released();
+        m.shared = shared;
+        let a = apply(
+            &mut m,
+            client(request(1, 20, "thread/resume", json!({"threadId":C}))),
+        );
+        let resume = rpc(&a, "thread/resume", C);
+        assert_eq!(resume.operation, Operation::Forward);
+        assert_eq!(unsubscribed(&a), Vec::<String>::new());
+        assert!(a.iter().any(|a| matches!(a, Action::Unschedule {
+            key: TimerKey::ChildSubscription(thread)
+        } if thread == C)));
+        assert!(!a.iter().any(|a| matches!(
+            a,
+            Action::Schedule {
+                kind: TimerKind::ChildSubscription { .. },
+                ..
+            }
+        )));
+        let op = m.relations.aux.released[C].op;
+        m.clock.mono_ms += 15_000;
+        let elapsed = apply(
+            &mut m,
+            Event::Timer {
+                token: Machine::relation_token(),
+                kind: TimerKind::ChildSubscription {
+                    thread: C.into(),
+                    op,
+                },
+            },
+        );
+        assert_eq!(unsubscribed(&elapsed), Vec::<String>::new());
+        let a = resume_ok(&mut m, &resume);
+        assert!(m.records[C].subscribed);
+        assert!(unsubscribed(&a).is_empty());
+    }
+}
+
+#[test]
+fn 已释放子线程客户端恢复失败或超时后才补退() {
+    for shared in [false, true] {
+        for outcome in ["失败", "超时", "传输失败", "迟到丢弃", "迟到淘汰"] {
+            let (mut m, _) = released();
+            m.shared = shared;
+            let a = apply(
+                &mut m,
+                client(request(1, 20, "thread/resume", json!({"threadId":C}))),
+            );
+            let resume = rpc(&a, "thread/resume", C);
+            assert!(unsubscribed(&a).is_empty());
+            let error = json!({"message":outcome});
+            let deadline = std::time::Instant::now();
+            let event = match outcome {
+                "失败" => Event::Reply {
+                    context: resume,
+                    result: Err(error),
+                },
+                "超时" => Event::TimedOut {
+                    context: resume,
+                    tag: 20,
+                    deadline,
+                    error,
+                },
+                "传输失败" => Event::TransportFailed {
+                    context: resume,
+                    error,
+                },
+                "迟到丢弃" => Event::LateDiscarded { context: resume },
+                _ => Event::LateEvicted {
+                    context: resume,
+                    deadline,
+                },
+            };
+            let a = apply(&mut m, event);
+            assert_eq!(unsubscribed(&a), [C]);
+        }
+    }
+}
+
 fn loaded(m: &mut Machine, actions: &[Action]) -> Vec<Action> {
     let read = rpc(actions, "thread/read", C);
     reply(
@@ -401,6 +483,25 @@ fn read_ticket(machine: &mut Machine, id: u64, thread: &str) {
 
 fn read_ticket_state(machine: &Machine, id: u64) -> ReadTicketState {
     machine.relations.aux.rollout.rollout_reads[&id].state
+}
+
+#[test]
+fn 内部挂回仍安排子线程订阅期限() {
+    for shared in [false, true] {
+        let (mut m, _) = released();
+        m.shared = shared;
+        let a = start_again(&mut m, "第二运行", 2);
+        let a = loaded(&mut m, &a);
+        let child = rpc(&a, "thread/resume", C);
+        assert!(matches!(
+            child.operation,
+            Operation::ChildSubscription { .. }
+        ));
+        assert!(a.iter().any(|a| matches!(a, Action::Schedule {
+            kind: TimerKind::ChildSubscription { thread, op },
+            delay_ms: 15_000, ..
+        } if thread == C && *op == m.relations.aux.released[C].op)));
+    }
 }
 
 #[test]
@@ -1416,6 +1517,26 @@ fn independent_child_before_unsubscribe() -> (Machine, SubagentMock, ClaimToken)
     assert!(!m.claims.contains_key(C));
     assert!(m.records[C].subscribed);
     (m, mock, token)
+}
+
+#[test]
+fn 删除血缘后普通退订仍登记且同一步只发送一次() {
+    let (mut m, _, token) = independent_child_before_unsubscribe();
+    let a = apply(&mut m, notify("thread/deleted", json!({"threadId":C})));
+    assert!(has_rpc(&a, "thread/read", C));
+    assert!(m.thread_relation(C).is_none());
+    assert!(m.relations.aux.released[C].resume);
+    let a = apply(
+        &mut m,
+        Event::Timer {
+            token,
+            kind: TimerKind::Unsubscribe,
+        },
+    );
+    assert_eq!(unsubscribed(&a), [C]);
+    let release = &m.relations.aux.released[C];
+    assert!(!release.resume);
+    assert_eq!(release.context.operation, Operation::Unsubscribe);
 }
 
 #[test]

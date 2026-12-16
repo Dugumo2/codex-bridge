@@ -43,7 +43,18 @@ pub struct Released {
     pub compensation_at: u64,
 }
 
+impl Released {
+    fn client_resume(&self) -> bool {
+        self.resume && self.context.operation == Operation::Forward
+    }
+}
+
 impl Machine {
+    /// 血缘删除后，尚未核实卸载的最后一次订阅操作仍须由关系层接续登记。
+    pub(crate) fn child_tracks_subscription(&self, thread: &str) -> bool {
+        self.relations.aux.released.contains_key(thread) || self.thread_relation(thread).is_some()
+    }
+
     pub(crate) fn child_release_capacity(
         &mut self,
         thread: &str,
@@ -144,6 +155,13 @@ impl Machine {
         actions.push(Action::Unschedule {
             key: TimerKey::ChildRetry(thread.into()),
         });
+        // 客户端恢复由 RPC 层报告结局，不能用较短的内部期限提前判定失败。
+        if resume && context.operation == Operation::Forward {
+            actions.push(Action::Unschedule {
+                key: TimerKey::ChildSubscription(thread.into()),
+            });
+            return;
+        }
         actions.push(Action::Schedule {
             token: Self::relation_token(),
             kind: TimerKind::ChildSubscription {
@@ -468,6 +486,7 @@ impl Machine {
                 return;
             }
             if unloaded {
+                self.revoke_subscription(thread);
                 self.child_confirm_unloaded(thread, actions);
             } else if matches!(result, Some(Ok(_))) && self.child_waited(thread) {
                 self.child_send_subscription(thread, true, actions);
@@ -499,9 +518,7 @@ impl Machine {
                 SubscriptionResult::NotSubscribed
             }
             Some(Err(_))
-                if released.resume
-                    && context.oversize == Some(crate::proto::UpstreamReply::Result)
-                    && self.oversize_result_target_known(context) =>
+                if released.resume && self.oversize_resume_thread(context) == Some(thread) =>
             {
                 // 挂回判定不读正文；超限的结果回包已经足够证明挂回，只记该线程观察缺口。
                 self.invalidate_rollout_reads(Some(thread));
@@ -584,7 +601,7 @@ impl Machine {
             .aux
             .released
             .get(thread)
-            .filter(|r| r.op == op && r.result == SubscriptionResult::Pending)
+            .filter(|r| r.op == op && r.result == SubscriptionResult::Pending && !r.client_resume())
             .cloned()
         else {
             return;
@@ -628,6 +645,10 @@ impl Machine {
         }
         let needed = self.child_observer_needs(thread) || !self.child_subscription_idle(thread);
         if needed {
+            return;
+        }
+        // 客户端恢复成功后会接管普通订阅。内部挂回在等待者取消时仍需立即补退。
+        if r.client_resume() && r.result == SubscriptionResult::Pending {
             return;
         }
         let compensate = r.resume || r.result == SubscriptionResult::Unknown;
@@ -675,7 +696,7 @@ impl Machine {
             };
             // 即使尚未识别血缘，发送订阅切换也已中断连续观察。
             self.invalidate_rollout_reads(Some(thread));
-            if self.thread_relation(thread).is_some()
+            if self.child_tracks_subscription(thread)
                 && (context.method == "thread/unsubscribe"
                     || self.relations.aux.released.contains_key(thread)
                     || self.convergences.closed_threads.contains(thread))

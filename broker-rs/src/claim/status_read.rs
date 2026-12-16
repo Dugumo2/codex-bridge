@@ -400,8 +400,11 @@ impl Machine {
         }
     }
 
-    /// 活动版本号推进：只在 `arrive_notification` 进入 held 之前调用一次，回放不调用。
+    /// 内部读取和转发读取共用活动边界。通知在进入缓冲前推进，回放不再推进。
     pub(crate) fn status_activity_changed(&mut self, thread: &str) {
+        if let Some(record) = self.records.get_mut(thread) {
+            record.read_activity = None;
+        }
         if let Some(version) = self.status_reads.versions.get_mut(thread) {
             *version = version.wrapping_add(1);
         }
@@ -605,6 +608,7 @@ impl Machine {
             if value["thread"]["status"]["type"] == "notLoaded" {
                 if value["thread"]["id"].as_str() == Some(thread.as_str()) {
                     self.invalidate_rollout_reads(Some(&thread));
+                    self.revoke_subscription(&thread);
                     self.record_closed_runtime(&thread, "thread/read:notLoaded");
                     match self.status_reads.reads[&read_id].caller.clone() {
                         StatusCaller::StopVerify { tag } => {

@@ -2078,7 +2078,7 @@ impl Machine {
         if let Some(work) = work {
             let thread = work.root_thread;
             if !self.claims.contains_key(&thread) && !self.stop_guard_holds(&thread) {
-                if let Some(claim_id) = self.records.get(&thread).map(|r| r.last_claim_id) {
+                if let Some(claim_id) = self.records.get(&thread).map(|r| r.unsubscribe_id()) {
                     self.schedule_unsubscribe(
                         ClaimToken {
                             thread_id: thread,

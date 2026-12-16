@@ -65,6 +65,8 @@ pub enum GoalRestoreStep {
 
 /// 每轮最多重读两次；所有请求仍由 RPC 层的期限保证后继事件。
 const MAX_REREADS: u8 = 2;
+/// 首次恢复后若复核期间再次失去订阅，最多再恢复一次。
+const MAX_RESUMES: u8 = 2;
 const MAX_GOAL_RESTORES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +84,7 @@ struct CheckProgress {
     version: u64,
     thread_done: bool,
     goal_done: bool,
-    resumed: bool,
+    resume_attempts: u8,
 }
 
 /// 每个预检一项，随预检完成或取消删除，受开工名额的 64 项上限约束。
@@ -241,7 +243,6 @@ impl Machine {
         let stream_id = self.reserve_stream_slot();
         let claim_id = self.allocate_claim_id();
         self.record(&thread).last_claim_id = claim_id;
-        let subscribed = self.records[&thread].subscribed;
         self.claims.insert(
             thread.clone(),
             Claim {
@@ -284,7 +285,7 @@ impl Machine {
                 version: 0,
                 thread_done: false,
                 goal_done: false,
-                resumed: subscribed,
+                resume_attempts: 0,
             },
         );
         // continue_read 先检查纯内存前提，通过后才发核实读；resume 只能由核实成功触发。
@@ -333,11 +334,13 @@ impl Machine {
             self.continue_cancel(thread, CancelCause::Shutdown, actions);
             return;
         }
-        self.continues
-            .pending
-            .get_mut(thread)
-            .expect("预检已登记")
-            .phase = CheckPhase::Resume;
+        let progress = self.continues.pending.get_mut(thread).expect("预检已登记");
+        if progress.resume_attempts >= MAX_RESUMES {
+            self.continue_fail(thread, Some(RESUME_CHECK_FAILED), actions);
+            return;
+        }
+        progress.resume_attempts += 1;
+        progress.phase = CheckPhase::Resume;
         actions.push(Action::Request(RequestContext {
             resume_retried: false,
             stream_id: None,
@@ -443,14 +446,14 @@ impl Machine {
             .cloned()
         else {
             if matches!(context.operation, Operation::ContinueResume)
-                && result.is_ok()
+                && (result.is_ok() || self.oversize_resume_thread(context) == Some(thread))
                 && !self.claims.contains_key(thread)
             {
                 if let Some(record) = self.records.get(thread) {
                     self.schedule_unsubscribe(
                         ClaimToken {
                             thread_id: thread.into(),
-                            claim_id: record.last_claim_id,
+                            claim_id: record.unsubscribe_id(),
                         },
                         actions,
                     );
@@ -468,7 +471,6 @@ impl Machine {
                     self.continue_fail(thread, Some(RESUME_CHECK_FAILED), actions);
                     return;
                 }
-                self.continues.pending.get_mut(thread).unwrap().resumed = true;
                 self.continue_read(thread, false, actions);
             }
             Operation::ContinueRead(ContinueRead::Goal { round })
@@ -516,11 +518,7 @@ impl Machine {
             progress.thread_done = true;
         }
         if progress.thread_done && progress.goal_done {
-            if !progress.resumed {
-                self.continue_resume(thread, actions);
-            } else {
-                self.continue_commit(thread, actions);
-            }
+            self.continue_commit(thread, actions);
         }
     }
 
@@ -553,6 +551,15 @@ impl Machine {
         };
         if let Some(reason) = reason {
             self.continue_fail(thread, Some(reason), actions);
+            return;
+        }
+        // 预检期间可能发生退订或确认卸载，提交前以当前普通订阅为准。恢复后须重新核实线程与目标。
+        if !self
+            .records
+            .get(thread)
+            .is_some_and(|record| record.subscribed)
+        {
+            self.continue_resume(thread, actions);
             return;
         }
         self.continues.pending.remove(thread);

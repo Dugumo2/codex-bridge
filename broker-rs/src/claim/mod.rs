@@ -228,6 +228,21 @@ impl Claim {
     }
 }
 
+/// 仅跟踪开工屏障之后发出的客户端恢复。只有卸载后才成功的过期屏障能产生清理责任。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BarrierCleanup {
+    claim_id: u64,
+    pending_clients: usize,
+    state: BarrierState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BarrierState {
+    Waiting,
+    Confirmed,
+    Scheduled(u64),
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThreadRecord {
     /// 客户端主动请求的 raw 可见性；broker 自动开启不等于客户端选择接收。
@@ -245,6 +260,11 @@ pub struct ThreadRecord {
     pub result_pending: bool,
     /// 释放后保留代号，旧退订检查不能作用于已再次释放的认领。
     pub last_claim_id: u64,
+    /// 与认领共用递增序列。空闲卸载只作废已排的退订，不改变在途屏障的归属。
+    pub last_unload_id: u64,
+    pub(crate) barrier_cleanup: Option<BarrierCleanup>,
+    /// 转发读取共享当前活动代号，出现新活动即作废。
+    pub read_activity: Option<u64>,
     /// 空转刹车判断「goal 真正变化」用的最近目标与状态（`loop_guard::guard_goal`）；
     /// `goal_seen` 为假时第一次观察只记下、不算变化。
     pub goal_seen: bool,
@@ -256,6 +276,45 @@ pub struct ThreadRecord {
     pub goal_controlled: bool,
     /// 控制资格代号：goal 变为非 active、自动轮出现用户输入时推进；发出时记下旧代号的写入回包不再授予。
     pub goal_control_epoch: u64,
+}
+
+impl ThreadRecord {
+    pub(crate) fn unsubscribe_id(&self) -> u64 {
+        self.last_claim_id.max(self.last_unload_id)
+    }
+
+    fn can_unsubscribe(&self, id: u64) -> bool {
+        self.subscribed
+            && (self.unsubscribe_id() == id
+                || self.barrier_cleanup.as_ref().is_some_and(|b| {
+                    b.claim_id == self.last_claim_id && b.state == BarrierState::Scheduled(id)
+                }))
+    }
+
+    fn begin_client_resume(&mut self) -> Option<u64> {
+        let barrier = self
+            .barrier_cleanup
+            .as_mut()
+            .filter(|b| b.claim_id == self.last_claim_id)?;
+        barrier.pending_clients += 1;
+        // 同线程按发出顺序执行。后继恢复一发出，排队中的屏障退订就不能再发送。
+        if matches!(barrier.state, BarrierState::Scheduled(_)) {
+            barrier.state = BarrierState::Confirmed;
+        }
+        Some(barrier.claim_id)
+    }
+
+    fn clear_subscription(&mut self) {
+        self.subscribed = false;
+        // 关闭可能来自旧运行时，仍在途的屏障之后还可能建立订阅。
+        if self
+            .barrier_cleanup
+            .as_ref()
+            .is_some_and(|b| b.state != BarrierState::Waiting)
+        {
+            self.barrier_cleanup = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -383,6 +442,18 @@ pub enum Operation {
     LoopGuardPause(loop_guard::PauseTarget),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForwardEpoch {
+    Resume {
+        connection: u64,
+        barrier: Option<u64>,
+    },
+    Read {
+        connection: u64,
+        activity: u64,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestContext {
     /// 每次内部恢复最多一次未知配置键降级；随请求贯穿超时与迟到回包。
@@ -394,9 +465,8 @@ pub struct RequestContext {
     /// 传输层在回包入口带来的超限类型身份；发出请求时一律为 `None`。
     /// 业务判断只信这个字段，不从客户端可见的 JSON 错误对象反推。
     pub oversize: Option<proto::UpstreamReply>,
-    /// 转发的 `thread/resume` 发出时的 app-server 连接代次；按请求随上下文携带，
-    /// 只有这个回包来自同一条连接时才凭超限结果记订阅事实。
-    pub sent_conn_epoch: Option<u64>,
+    /// 转发时的连接代次。恢复携带先行屏障的认领代号，读取携带线程活动代号。
+    pub sent_conn_epoch: Option<ForwardEpoch>,
     pub client: Option<ClientRequest>,
     pub token: Option<ClaimToken>,
     pub operation: Operation,
@@ -1259,6 +1329,25 @@ impl Machine {
         self.next_claim_id = self.next_claim_id.checked_add(1).expect("认领代号已耗尽");
         self.next_claim_id
     }
+
+    /// 卸载只撤销普通订阅。空闲时换掉退订代号，防止已入队的计时器误退随后客户端恢复的订阅。
+    pub(crate) fn revoke_subscription(&mut self, thread: &str) {
+        if !self.records.contains_key(thread) {
+            return;
+        }
+        let next = (!self.claims.contains_key(thread)).then(|| self.allocate_claim_id());
+        let record = self.records.get_mut(thread).unwrap();
+        record.clear_subscription();
+        record.read_activity = None;
+        if let Some(next) = next {
+            record.last_unload_id = next;
+        }
+        self.relations
+            .aux
+            .deferred_child_unsubscribes
+            .remove(thread);
+    }
+
     pub(crate) fn token(&self, thread_id: &str) -> Option<ClaimToken> {
         self.claims.get(thread_id).map(|c| ClaimToken {
             thread_id: thread_id.into(),
@@ -1550,6 +1639,11 @@ impl Machine {
             if subscribed {
                 self.submit_stream(&thread_id, actions);
             } else {
+                self.record(&thread_id).barrier_cleanup = Some(BarrierCleanup {
+                    claim_id,
+                    pending_clients: 0,
+                    state: BarrierState::Waiting,
+                });
                 actions.push(Action::Request(RequestContext {
                     resume_retried: false,
                     stream_id: None,
@@ -1569,7 +1663,7 @@ impl Machine {
         if request.method == "thread/unsubscribe" {
             if let Some(thread) = thread_id
                 .as_deref()
-                .filter(|t| self.thread_relation(t).is_some())
+                .filter(|t| self.child_tracks_subscription(t))
             {
                 if !self.child_release_capacity(thread, actions) {
                     send_error(
@@ -1583,8 +1677,27 @@ impl Machine {
             }
         }
         let stream_id = ReqKind::from_method(&request.method).map(|_| self.reserve_stream_slot());
-        let sent_conn_epoch =
-            (request.method == "thread/resume").then_some(self.relations.conn_epoch);
+        let connection = self.relations.conn_epoch;
+        let sent_conn_epoch = match request.method.as_str() {
+            "thread/resume" => Some(ForwardEpoch::Resume {
+                connection,
+                barrier: thread_id
+                    .as_deref()
+                    .and_then(|id| self.records.get_mut(id))
+                    .and_then(ThreadRecord::begin_client_resume),
+            }),
+            "thread/read" => thread_id
+                .as_deref()
+                .and_then(|id| self.records.get_mut(id))
+                .filter(|r| r.subscribed)
+                .map(|r| ForwardEpoch::Read {
+                    connection,
+                    activity: *r
+                        .read_activity
+                        .get_or_insert_with(|| self.relations.aux.next()),
+                }),
+            _ => None,
+        };
         actions.push(Action::Request(RequestContext {
             resume_retried: false,
             stream_id,
@@ -1962,8 +2075,7 @@ impl Machine {
                 | Operation::LateGoal { .. }
                 | Operation::LoopGuardPause(_)
                 | Operation::RolloutPath { .. }
-        ) && !matches!(&context.operation, Operation::Inbox(rpc) if !self.guardian_resume_can_learn(rpc))
-        {
+        ) {
             self.learn_traffic(&context, &result, actions);
         }
         match &context.operation {
@@ -1996,7 +2108,10 @@ impl Machine {
             Operation::ContinueRead(_) | Operation::GoalRestore(_) => {
                 unreachable!("续跑与目标恢复的读回包已在学习事实之前分派")
             }
-            Operation::Inbox(rpc) => self.inbox_rpc_reply(rpc.clone(), result, actions),
+            Operation::Inbox(rpc) => {
+                let resumed = self.oversize_resume_thread(&context);
+                self.inbox_rpc_reply(rpc.clone(), resumed, result, actions);
+            }
             Operation::ShutdownStop(phase) => {
                 self.shutdown_stop_reply(&context, *phase, result, actions)
             }
@@ -2020,6 +2135,12 @@ impl Machine {
             }
             Operation::ResumeBarrier => {
                 if let Some(token) = &context.token {
+                    let restored = (result.is_ok()
+                        && !self.relations.aux.ignored_subscription_reply)
+                        || self.oversize_resume_thread(&context) == Some(token.thread_id.as_str());
+                    if restored {
+                        self.finish_barrier_resume(token, actions);
+                    }
                     if current {
                         if result.is_err() {
                             actions.push(Action::Warn(format!(
@@ -2030,7 +2151,13 @@ impl Machine {
                         self.submit_stream(&token.thread_id, actions);
                     } else {
                         actions.push(Action::Warn("丢弃过期认领的订阅屏障回包".into()));
-                        self.schedule_unsubscribe(token.clone(), actions);
+                        if self
+                            .records
+                            .get(&token.thread_id)
+                            .is_none_or(|r| r.last_unload_id <= token.claim_id)
+                        {
+                            self.schedule_unsubscribe(token.clone(), actions);
+                        }
                     }
                 }
             }
@@ -3316,6 +3443,9 @@ impl Machine {
         result: &Result<Value, Value>,
         actions: &mut Vec<Action>,
     ) {
+        if context.operation == Operation::Forward && context.method == "thread/resume" {
+            self.finish_client_resume(context, result, actions);
+        }
         if self.relations.aux.ignored_subscription_reply
             && matches!(
                 context.method.as_str(),
@@ -3336,15 +3466,37 @@ impl Machine {
                 return;
             }
         };
-        if matches!(
+        // 已退役审批的回包不能重建索引，可信超限结果的订阅副作用仍须独立记录。
+        if matches!(&context.operation, Operation::Inbox(rpc) if !self.guardian_resume_can_learn(rpc))
+        {
+            return;
+        }
+        if context.method == "thread/read" && context.operation == Operation::Forward {
+            if let (
+                Some(thread),
+                Some(ForwardEpoch::Read {
+                    connection,
+                    activity,
+                }),
+            ) = (thread_id(&context.params), context.sent_conn_epoch)
+            {
+                if connection == self.relations.conn_epoch
+                    && self
+                        .records
+                        .get(thread)
+                        .is_some_and(|r| r.read_activity == Some(activity))
+                    && value["thread"]["id"].as_str() == Some(thread)
+                    && value["thread"]["status"]["type"] == "notLoaded"
+                {
+                    self.revoke_subscription(thread);
+                }
+            }
+        } else if matches!(
             context.method.as_str(),
             "thread/start" | "thread/resume" | "thread/fork"
         ) {
-            if let Some(id) = value
-                .get("thread")
-                .and_then(|t| t.get("id"))
-                .and_then(Value::as_str)
-            {
+            let reply_id = value["thread"]["id"].as_str();
+            if let Some(id) = reply_id {
                 self.forget_closed_runtime(id);
                 self.status_activity_changed(id);
                 if context.method == "thread/start" {
@@ -3365,15 +3517,16 @@ impl Machine {
                 Operation::ResumeBarrier | Operation::ContinueResume
             ) {
                 if let Some(thread_id) = thread_id(&context.params) {
+                    if reply_id.is_none() {
+                        self.forget_closed_runtime(thread_id);
+                        self.status_activity_changed(thread_id);
+                    }
                     self.record(thread_id).subscribed = true;
                 }
             }
             // 子线程重新附着只恢复附着证据（relation_reply），不记订阅事实、不学线程索引：
             // 否则子线程会被当作 broker 自己订阅的线程，运行结束后再也不随根退订。
-            if let Some(thread_id) = value
-                .get("thread")
-                .and_then(|t| t.get("id"))
-                .and_then(Value::as_str)
+            if let Some(thread_id) = reply_id
                 .filter(|_| !matches!(context.operation, Operation::ChildSubscription { .. }))
             {
                 if context.method != "thread/fork" {
@@ -3394,7 +3547,7 @@ impl Machine {
             // 自动退订在发出时已改事实，迟到回包不能覆盖新认领的恢复订阅。
             if matches!(context.operation, Operation::Forward) {
                 if let Some(thread_id) = thread_id(&context.params) {
-                    self.record(thread_id).subscribed = false;
+                    self.record(thread_id).clear_subscription();
                     self.detach_evidence(thread_id);
                 }
             }
@@ -3433,8 +3586,20 @@ impl Machine {
         }
     }
 
-    /// 超限结果回包是否确知作用于这个裸线程；转发请求还要求仍处在发出时的连接代次。
-    pub(crate) fn oversize_result_target_known(&self, context: &RequestContext) -> bool {
+    /// 只信传输层标记的超限成功结果，转发恢复还须来自原连接。
+    pub(crate) fn oversize_resume_thread<'a>(
+        &self,
+        context: &'a RequestContext,
+    ) -> Option<&'a str> {
+        if context.method != "thread/resume"
+            || context.oversize != Some(proto::UpstreamReply::Result)
+            || self.relations.aux.ignored_subscription_reply
+            || (context.operation == Operation::Forward
+                && !matches!(context.sent_conn_epoch, Some(ForwardEpoch::Resume { connection, .. })
+                    if connection == self.relations.conn_epoch))
+        {
+            return None;
+        }
         // 裸线程号：无 history，path 缺省或空串。
         let bare = context.params.as_ref().is_some_and(|params| {
             params.get("history").is_none()
@@ -3444,40 +3609,47 @@ impl Machine {
                     Some(_) => false,
                 }
         });
-        bare && (!matches!(context.operation, Operation::Forward)
-            || context.sent_conn_epoch == Some(self.relations.conn_epoch))
+        thread_id(&context.params).filter(|_| bare)
     }
 
     /// 上游回包超过消息上限被丢弃时，broker 记什么、不记什么。
-    /// 只处理转发请求；broker 自己发的请求由 `apply_reply` 各自的失败分支处理。
+    /// 可信的裸恢复结果能证明订阅已建立，照记订阅事实；各业务对超限结果的处理不变：
+    /// 开工屏障照常开工，续跑预检与 Guardian 覆盖仍按失败结算。子线程挂回只由关系层记账。
     fn oversize_reply_state(
         &mut self,
         context: &RequestContext,
         kind: proto::UpstreamReply,
         actions: &mut Vec<Action>,
     ) {
-        if context.operation != Operation::Forward {
-            return;
-        }
         let thread_id = thread_id(&context.params);
         match context.method.as_str() {
             "thread/resume" if kind == proto::UpstreamReply::Result => {
-                let Some(thread_id) = thread_id else {
-                    self.invalidate_rollout_reads(None);
+                if !matches!(
+                    context.operation,
+                    Operation::Forward
+                        | Operation::ResumeBarrier
+                        | Operation::ContinueResume
+                        | Operation::Inbox(_)
+                ) {
                     return;
-                };
-                if self.oversize_result_target_known(context) {
+                }
+                if let Some(thread_id) = self.oversize_resume_thread(context) {
                     // 订阅事实照记，索引字段不学，记该线程一次观察缺口。
+                    self.forget_closed_runtime(thread_id);
+                    self.status_activity_changed(thread_id);
                     self.record(thread_id).subscribed = true;
                     self.invalidate_rollout_reads(Some(thread_id));
-                } else {
+                } else if context.operation == Operation::Forward {
                     // 不记订阅、不学索引：记全局观察缺口并写一条带请求线程号的告警。
                     self.invalidate_rollout_reads(None);
-                    actions.push(Action::Warn(format!(
-                        "thread/resume（线程 {thread_id}）的上游回包超过上限已丢弃，记一次全局观察缺口"
-                    )));
+                    if let Some(thread_id) = thread_id {
+                        actions.push(Action::Warn(format!(
+                            "thread/resume（线程 {thread_id}）的上游回包超过上限已丢弃，记一次全局观察缺口"
+                        )));
+                    }
                 }
             }
+            _ if context.operation != Operation::Forward => {}
             "thread/fork" => {
                 // 什么都不学；记全局观察缺口；结果回包附一条带源线程号的告警。
                 self.invalidate_rollout_reads(None);
@@ -3667,6 +3839,96 @@ impl Machine {
         }
         self.schedule_unsubscribe(token, actions);
     }
+
+    fn finish_barrier_resume(&mut self, token: &ClaimToken, actions: &mut Vec<Action>) {
+        let Some(record) = self.records.get_mut(&token.thread_id) else {
+            return;
+        };
+        let Some(barrier) = record
+            .barrier_cleanup
+            .as_mut()
+            .filter(|b| b.claim_id == token.claim_id)
+        else {
+            return;
+        };
+        if record.last_claim_id != token.claim_id || record.last_unload_id <= token.claim_id {
+            record.barrier_cleanup = None;
+            return;
+        }
+        barrier.state = BarrierState::Confirmed;
+        self.schedule_barrier_cleanup(&token.thread_id, actions);
+    }
+
+    fn finish_client_resume(
+        &mut self,
+        context: &RequestContext,
+        result: &Result<Value, Value>,
+        actions: &mut Vec<Action>,
+    ) {
+        let Some(ForwardEpoch::Resume {
+            connection,
+            barrier: Some(claim_id),
+        }) = context.sent_conn_epoch
+        else {
+            return;
+        };
+        let Some(thread) =
+            thread_id(&context.params).filter(|_| connection == self.relations.conn_epoch)
+        else {
+            return;
+        };
+        let success = result
+            .as_ref()
+            .is_ok_and(|value| value["thread"]["id"].as_str().is_none_or(|id| id == thread))
+            || self.oversize_resume_thread(context) == Some(thread);
+        let Some(record) = self.records.get_mut(thread) else {
+            return;
+        };
+        let Some(barrier) = record
+            .barrier_cleanup
+            .as_mut()
+            .filter(|b| b.claim_id == claim_id)
+        else {
+            return;
+        };
+        if success || record.last_claim_id != claim_id {
+            record.barrier_cleanup = None;
+            return;
+        }
+        // 迟到回包的客户端已被移除。迟到成功仍可接管，失败不能重复扣减在途数。
+        if context.client.is_some() {
+            barrier.pending_clients -= 1;
+            self.schedule_barrier_cleanup(thread, actions);
+        }
+    }
+
+    fn schedule_barrier_cleanup(&mut self, thread: &str, actions: &mut Vec<Action>) {
+        let record = &self.records[thread];
+        if !record.subscribed
+            || self.claims.contains_key(thread)
+            || !record
+                .barrier_cleanup
+                .as_ref()
+                .is_some_and(|b| b.pending_clients == 0 && b.state == BarrierState::Confirmed)
+        {
+            return;
+        }
+        // 清理使用独立代号，客户端接管只撤销这次补排，不影响同线程的其他释放来源。
+        let id = self.allocate_claim_id();
+        self.records
+            .get_mut(thread)
+            .and_then(|record| record.barrier_cleanup.as_mut())
+            .expect("屏障清理已确认")
+            .state = BarrierState::Scheduled(id);
+        self.schedule_unsubscribe(
+            ClaimToken {
+                thread_id: thread.into(),
+                claim_id: id,
+            },
+            actions,
+        );
+    }
+
     pub(crate) fn schedule_unsubscribe(&self, token: ClaimToken, actions: &mut Vec<Action>) {
         if !self.closing && !self.stop_guard_holds(&token.thread_id) {
             actions.push(Action::Schedule {
@@ -3695,7 +3957,7 @@ impl Machine {
             let current = self
                 .records
                 .get(&token.thread_id)
-                .is_some_and(|record| record.subscribed && record.last_claim_id == token.claim_id);
+                .is_some_and(|record| record.can_unsubscribe(token.claim_id));
             if !current {
                 self.relations
                     .aux
@@ -3773,12 +4035,14 @@ impl Machine {
                 self.detach_deadline(token, generation, actions)
             }
             TimerKind::Unsubscribe => {
-                if self.records.get(&token.thread_id).is_none_or(|record| {
-                    !record.subscribed || record.last_claim_id != token.claim_id
-                }) {
+                if self
+                    .records
+                    .get(&token.thread_id)
+                    .is_none_or(|record| !record.can_unsubscribe(token.claim_id))
+                {
                     return;
                 }
-                let child = self.thread_relation(&token.thread_id).is_some();
+                let child = self.child_tracks_subscription(&token.thread_id);
                 if child
                     && (self.child_activity_protected(&token.thread_id)
                         || !self.child_release_capacity(&token.thread_id, actions))
@@ -3798,13 +4062,10 @@ impl Machine {
                     return;
                 }
                 if let Some(record) = self.records.get_mut(&token.thread_id) {
-                    if record.goal_active
-                        || record.last_claim_id != token.claim_id
-                        || !record.subscribed
-                    {
+                    if record.goal_active || !record.can_unsubscribe(token.claim_id) {
                         return;
                     }
-                    record.subscribed = false;
+                    record.clear_subscription();
                     self.detach_evidence(&token.thread_id);
                     let context = RequestContext {
                         resume_retried: false,

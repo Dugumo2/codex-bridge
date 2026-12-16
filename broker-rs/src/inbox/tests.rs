@@ -506,6 +506,209 @@ fn guardian_状态缺字段隔离去重与释放后过期() {
     assert_eq!(m.inbox.entries.len(), 1);
 }
 
+fn pending_guardian(shared: bool) -> (Machine, String) {
+    let mut m = machine();
+    m.shared = shared;
+    own(&mut m, "t");
+    let id = guardian(&mut m, "r", json!("denied"), &mut Vec::new());
+    m.claims.clear();
+    (m, id)
+}
+
+fn begin_guardian_resume(m: &mut Machine, id: &str) -> RequestContext {
+    let actions = resolve(m, 1, id, json!({"override":true,"event":{"review_id":"r"}}));
+    actions
+        .into_iter()
+        .find_map(|a| match a {
+            Action::Request(c) if c.method == "thread/resume" => Some(c),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn pending_guardian_resume(shared: bool) -> (Machine, String, RequestContext) {
+    let (mut m, id) = pending_guardian(shared);
+    let context = begin_guardian_resume(&mut m, &id);
+    (m, id, context)
+}
+
+#[test]
+fn 屏障清理排队后再次卸载不能退订随后审批恢复的订阅() {
+    use crate::claim::{step, Event};
+    let closed = || Event::Notification {
+        method: "thread/closed".into(),
+        params: Some(json!({"threadId":"t"})),
+    };
+    let success = |context| Event::Reply {
+        context,
+        result: Ok(json!({"thread":{"id":"t"}})),
+    };
+    let timer = |actions: &[Action]| {
+        let timers: Vec<_> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Schedule {
+                    token,
+                    kind: TimerKind::Unsubscribe,
+                    ..
+                } => Some(token.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(timers.len(), 1);
+        Event::Timer {
+            token: timers[0].clone(),
+            kind: TimerKind::Unsubscribe,
+        }
+    };
+    let no_unsubscribe = |actions: &[Action]| {
+        assert!(!actions
+            .iter()
+            .any(|a| matches!(a, Action::Request(c) if c.method == "thread/unsubscribe")));
+    };
+    for shared in [false, true] {
+        let (m, id) = pending_guardian(shared);
+        let (m, sent) = step(
+            m,
+            Event::ClientRequest {
+                request: ClientRequest {
+                    conn: 2,
+                    id: json!(42),
+                    method: "turn/steer".into(),
+                    params: Some(json!({"threadId":"t"})),
+                },
+                run_id: None,
+            },
+        );
+        let barrier = sent
+            .into_iter()
+            .find_map(|a| match a {
+                Action::Request(c) if c.operation == Operation::ResumeBarrier => Some(c),
+                _ => None,
+            })
+            .unwrap();
+        let claim_id = barrier.token.as_ref().unwrap().claim_id;
+        let (m, released) = step(m, Event::Disconnected { conn: 2 });
+        assert!(!m.claims.contains_key("t"));
+        let (m, idle) = step(m, timer(&released));
+        no_unsubscribe(&idle);
+        let (m, first_close) = step(m, closed());
+        no_unsubscribe(&first_close);
+        let (m, recovered) = step(m, success(barrier));
+        no_unsubscribe(&recovered);
+        let queued = timer(&recovered);
+        assert!(m.records["t"].subscribed);
+        assert!(m.records["t"].barrier_cleanup.is_some());
+        assert!(
+            matches!(&queued, Event::Timer { token, .. } if token.thread_id == "t" && token.claim_id != m.records["t"].unsubscribe_id())
+        );
+
+        let (mut m, second_close) = step(m, closed());
+        no_unsubscribe(&second_close);
+        assert!(!m.records["t"].subscribed);
+        assert!(m.records["t"].barrier_cleanup.is_none());
+        // 审批恢复不经过客户端接管，也不会创建新认领。审批尚未结束时触发旧计时器。
+        let resume = begin_guardian_resume(&mut m, &id);
+        assert!(matches!(
+            resume.operation,
+            Operation::Inbox(InboxRpc::GuardianResumeFor { .. })
+        ));
+        let (m, approving) = step(m, success(resume));
+        assert!(approving.iter().any(
+            |a| matches!(a, Action::Request(c) if c.method == "thread/approveGuardianDeniedAction")
+        ));
+        no_unsubscribe(&approving);
+        assert!(m.records["t"].subscribed);
+        assert_eq!(m.records["t"].last_claim_id, claim_id);
+        assert!(!m.claims.contains_key("t"));
+        let (m, fired) = step(m, queued);
+        no_unsubscribe(&fired);
+        assert!(m.records["t"].subscribed);
+        assert!(m.records["t"].barrier_cleanup.is_none());
+    }
+}
+
+#[test]
+fn 审批退役后可信超限恢复只记订阅不重建索引() {
+    for shared in [false, true] {
+        let (mut m, id, mut context) = pending_guardian_resume(shared);
+        m.finish_inbox(&id, InboxStatus::Cancelled, None, &mut Vec::new());
+        m.run_forget_thread("t", &mut Vec::new());
+        context.oversize = Some(crate::proto::UpstreamReply::Result);
+        let (mut m, mut actions) = crate::claim::step(
+            m,
+            crate::claim::Event::Reply {
+                context,
+                result: Err(json!({"message":"超限"})),
+            },
+        );
+        assert!(m.records.get("t").is_some_and(|r| r.subscribed));
+        let timers: Vec<_> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Schedule {
+                    token,
+                    kind: TimerKind::Unsubscribe,
+                    ..
+                } => Some(token.clone()),
+                _ => None,
+            })
+            .collect();
+        for token in timers {
+            let (next, effects) = crate::claim::step(
+                m,
+                crate::claim::Event::Timer {
+                    token,
+                    kind: TimerKind::Unsubscribe,
+                },
+            );
+            m = next;
+            actions.extend(effects);
+        }
+        assert!(m.runs.index.removed.contains_key("t"));
+        assert!(!m.runs.index.threads.contains_key("t"));
+        assert!(!actions.iter().any(
+            |a| matches!(a, Action::Request(c) if c.method=="thread/approveGuardianDeniedAction")
+        ));
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|a| matches!(a,Action::Request(c) if c.method=="thread/unsubscribe"))
+                .count(),
+            1
+        );
+        assert!(!m.records["t"].subscribed);
+    }
+}
+
+#[test]
+fn 审批恢复成功超限仍记订阅且不提交审批() {
+    let (m, _, mut context) = pending_guardian_resume(false);
+    context.oversize = Some(crate::proto::UpstreamReply::Result);
+    let (m, actions) = crate::claim::step(
+        m,
+        crate::claim::Event::Reply {
+            context,
+            result: Err(json!({"message":"超限"})),
+        },
+    );
+    assert_eq!(
+        response(&actions, 1)["error"]["data"]["reason"],
+        "rpcFailed"
+    );
+    assert!(!actions
+        .iter()
+        .any(|a| matches!(a,Action::Request(c) if c.method=="thread/approveGuardianDeniedAction")));
+    assert!(m.records.get("t").is_some_and(|r| r.subscribed));
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        Action::Schedule {
+            kind: TimerKind::Unsubscribe,
+            ..
+        }
+    )));
+}
+
 #[test]
 fn guardian_override_阶段代号失败重试关闭与退订() {
     let mut m = machine();
@@ -538,6 +741,7 @@ fn guardian_override_阶段代号失败重试关闭与退订() {
     let mut failed = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: first },
+        None,
         Err(json!({"code":-32000,"message":"上游错误"})),
         &mut failed,
     );
@@ -550,6 +754,7 @@ fn guardian_override_阶段代号失败重试关闭与退订() {
     let mut late = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: first },
+        None,
         Ok(json!({})),
         &mut late,
     );
@@ -557,6 +762,7 @@ fn guardian_override_阶段代号失败重试关闭与退订() {
     let mut wrong = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianOverride { op: second },
+        None,
         Ok(json!({})),
         &mut wrong,
     );
@@ -564,6 +770,7 @@ fn guardian_override_阶段代号失败重试关闭与退订() {
     let mut next = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: second },
+        None,
         Ok(json!({})),
         &mut next,
     );
@@ -571,6 +778,7 @@ fn guardian_override_阶段代号失败重试关闭与退订() {
     let mut duplicated = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: second },
+        None,
         Ok(json!({})),
         &mut duplicated,
     );
@@ -578,6 +786,7 @@ fn guardian_override_阶段代号失败重试关闭与退订() {
     let mut done = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianOverride { op: second },
+        None,
         Ok(json!({})),
         &mut done,
     );
@@ -909,6 +1118,7 @@ fn 关闭一次落盘_等待者全部结算_重启不恢复回答() {
     assert!(!late.iter().any(|a| matches!(a, Action::ServerError { .. })));
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: guardian_op },
+        None,
         Ok(json!({})),
         &mut late,
     );
@@ -1042,12 +1252,14 @@ fn guardian_覆盖失败可重试_过期忽略迟到成功() {
     let operation = op(&resolve(&mut m, 1, &id, answer.clone()));
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: operation },
+        None,
         Ok(json!({})),
         &mut Vec::new(),
     );
     let mut failed = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianOverride { op: operation },
+        None,
         Err(json!({"code":-32000,"message":"上游拒绝"})),
         &mut failed,
     );
@@ -1060,6 +1272,7 @@ fn guardian_覆盖失败可重试_过期忽略迟到成功() {
     let mut late = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: newer },
+        None,
         Ok(json!({})),
         &mut late,
     );
@@ -1207,6 +1420,7 @@ fn 字节缓存覆盖答案合并重试断开终态淘汰及恢复() {
     assert_byte_accounting(&m);
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: operation },
+        None,
         Ok(json!({})),
         &mut Vec::new(),
     );

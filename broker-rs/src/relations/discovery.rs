@@ -1209,6 +1209,7 @@ impl Machine {
             && info["id"].as_str() == Some(thread)
             && info["status"]["type"] == "notLoaded"
         {
+            self.revoke_subscription(thread);
             self.invalidate_rollout_reads(Some(thread));
         }
     }

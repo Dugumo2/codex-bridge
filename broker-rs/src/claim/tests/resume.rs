@@ -576,6 +576,177 @@ fn 取消出口迟到回包与通知隔离() {
 }
 
 #[test]
+fn 续跑预检中退订后必须恢复并复核才开工() {
+    for shared in [false, true] {
+        let mut m = fixture(true);
+        m.shared = shared;
+        let unsub = first_request(&step_raw(
+            &mut m,
+            client(request(
+                2,
+                9,
+                "thread/unsubscribe",
+                json!({"threadId":"线程"}),
+            )),
+        ));
+        let reads = read_batch(&mut m);
+        assert!(m.records["线程"].subscribed);
+        response(&mut m, &unsub, Ok(json!({"status":"unsubscribed"})));
+        assert!(!m.records["线程"].subscribed);
+        response(&mut m, &reads[0], Ok(normal_result(&reads[0])));
+        let actions = response(&mut m, &reads[1], Ok(normal_result(&reads[1])));
+        assert_eq!(first_request(&actions).method, "thread/resume");
+        let (all, _, _, sequence) = pump(&mut m, actions);
+        assert_eq!(
+            sequence,
+            ["thread/resume", "thread/read", "thread/goal/get"]
+        );
+        assert_eq!(
+            requests(&all)
+                .iter()
+                .filter(|c| c.method == "turn/start")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn 续跑反复确认卸载时有界恢复并拒绝开工() {
+    let mut m = fixture(true);
+    let mut reads = read_batch(&mut m);
+    for attempt in 0..=2 {
+        let mut actions = response(
+            &mut m,
+            &reads[0],
+            Ok(json!({"thread":{"id":"线程","status":{"type":"notLoaded"}}})),
+        );
+        assert!(!m.records["线程"].subscribed);
+        actions.extend(response(&mut m, &reads[1], Ok(normal_result(&reads[1]))));
+        if attempt == 2 {
+            assert_eq!(reason(&actions).as_deref(), Some("resumeCheckFailed"));
+            assert!(requests(&actions).is_empty());
+            no_run(&m);
+            return;
+        }
+        assert_eq!(requests(&actions).len(), 1);
+        let resume = first_request(&actions);
+        assert_eq!(resume.operation, Operation::ContinueResume);
+        reads = requests(&response(&mut m, &resume, Ok(normal_result(&resume))));
+        assert_eq!(reads.len(), 2);
+    }
+}
+
+#[test]
+fn 已取消续跑收到可信超限恢复成功只退订不开工() {
+    for shared in [false, true] {
+        let mut m = fixture(false);
+        m.shared = shared;
+        let resume = resume_barrier(&mut m);
+        let mut cancelled = step_raw(&mut m, Event::Disconnected { conn: 1 });
+        drive_unsubscriptions(&mut m, &mut cancelled);
+        no_run(&m);
+        let mut actions = reply_typed(
+            &mut m,
+            &resume,
+            Err(super::oversize::oversize_result("thread/resume", false)),
+            Some(proto::UpstreamReply::Result),
+        );
+        assert!(m.records["线程"].subscribed);
+        drive_unsubscriptions(&mut m, &mut actions);
+        actions.extend(cancelled);
+        no_run(&m);
+        assert!(!requests(&actions).iter().any(|c| c.method == "turn/start"));
+        assert_eq!(
+            requests(&actions)
+                .iter()
+                .filter(|c| c.method == "thread/unsubscribe")
+                .count(),
+            1
+        );
+        assert!(!m.records["线程"].subscribed);
+    }
+}
+
+#[test]
+fn 已取消续跑卸载后迟到恢复成功按卸载代号退订且不开工() {
+    for shared in [false, true] {
+        for oversize in [false, true] {
+            let mut m = fixture(false);
+            m.shared = shared;
+            let resume = resume_barrier(&mut m);
+            assert_eq!(resume.operation, Operation::ContinueResume);
+            let token = resume.token.as_ref().unwrap();
+            let mut actions = step_raw(&mut m, Event::Disconnected { conn: 1 });
+            no_run(&m);
+            assert_eq!(unsubscribe_tokens(&actions), std::slice::from_ref(token));
+            drive_unsubscriptions(&mut m, &mut actions);
+            assert!(!m.records["线程"].subscribed);
+            actions.extend(step_raw(
+                &mut m,
+                notify("thread/closed", json!({"threadId":"线程"})),
+            ));
+            let unload = m.records["线程"].last_unload_id;
+            assert_eq!(m.records["线程"].last_claim_id, token.claim_id);
+            assert!(unload > token.claim_id);
+            assert_eq!(unsubscribe_count(&actions), 0);
+
+            let mut late = if oversize {
+                reply_typed(
+                    &mut m,
+                    &resume,
+                    Err(super::oversize::oversize_result("thread/resume", false)),
+                    Some(proto::UpstreamReply::Result),
+                )
+            } else {
+                response(&mut m, &resume, Ok(normal_result(&resume)))
+            };
+            assert!(m.records["线程"].subscribed);
+            assert_eq!(
+                unsubscribe_tokens(&late),
+                [ClaimToken {
+                    thread_id: "线程".into(),
+                    claim_id: unload
+                }]
+            );
+            assert_eq!(unsubscribe_count(&late), 0);
+            drive_unsubscriptions(&mut m, &mut late);
+            actions.extend(late);
+            no_run(&m);
+            assert!(!requests(&actions).iter().any(|c| c.method == "turn/start"));
+            assert_eq!(unsubscribe_count(&actions), 1);
+            assert!(!m.records["线程"].subscribed);
+        }
+    }
+}
+
+#[test]
+fn 续跑恢复成功超限仍拒绝开工并实际退订() {
+    for shared in [false, true] {
+        let mut m = fixture(false);
+        m.shared = shared;
+        let resume = resume_barrier(&mut m);
+        let actions = reply_typed(
+            &mut m,
+            &resume,
+            Err(super::oversize::oversize_result("thread/resume", false)),
+            Some(proto::UpstreamReply::Result),
+        );
+        assert_eq!(reason(&actions).as_deref(), Some("resumeCheckFailed"));
+        no_run(&m);
+        assert!(m.records["线程"].subscribed);
+        let a = step_raw(&mut m, unsubscribe_timer(&actions).unwrap());
+        assert_eq!(
+            requests(&a)
+                .iter()
+                .filter(|c| c.method == "thread/unsubscribe")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn 恢复订阅失败不能用成功读取放行() {
     let mut machine = fixture(false);
     let context = &resume_barrier(&mut machine);
@@ -1813,6 +1984,16 @@ fn 续跑预检线程核实只读元数据并按状态定案() {
             .unwrap();
         actions.extend(response(&mut machine, goal, Ok(normal_result(goal))));
         assert_eq!(reason(&actions).as_deref(), expected, "{value}");
+        if value["thread"]["status"]["type"] == "notLoaded" {
+            assert_eq!(requests(&actions).len(), 1);
+            assert_eq!(first_request(&actions).operation, Operation::ContinueResume);
+            let (all, _, _, sequence) = pump(&mut machine, actions);
+            assert_eq!(
+                sequence,
+                ["thread/resume", "thread/read", "thread/goal/get"]
+            );
+            actions = all;
+        }
         assert_eq!(
             requests(&actions).iter().any(|c| c.method == "turn/start"),
             expected.is_none(),

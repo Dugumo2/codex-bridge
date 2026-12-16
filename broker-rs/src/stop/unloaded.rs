@@ -69,6 +69,7 @@ impl Machine {
             return;
         };
         if event.method == "thread/closed" {
+            self.revoke_subscription(thread);
             self.record_closed_runtime(thread, "thread/closed");
             self.status_activity_changed(thread);
         } else if matches!(event.method.as_str(), "thread/started" | "turn/started")

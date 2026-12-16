@@ -5,7 +5,7 @@ use crate::relations::rollout_pairing::{ReadTicket, ReadTicketState};
 const BYTES: u64 = 11 * 1024 * 1024;
 const LIMIT: u64 = 10 * 1024 * 1024;
 
-fn oversize_result(method: &str, attach_to_source: bool) -> Value {
+pub(super) fn oversize_result(method: &str, attach_to_source: bool) -> Value {
     proto::oversize_reply_error(
         proto::UpstreamReply::Result,
         None,
@@ -49,6 +49,96 @@ fn oversized_send(actions: &[Action]) -> bool {
     sends(actions)
         .iter()
         .any(|(_, message)| message["error"]["data"]["reason"] == "upstreamMessageTooLarge")
+}
+
+#[test]
+fn 裸恢复成功超限清除关闭证据并作废在途状态读() {
+    use super::super::status_read::{StatusCaller, StatusQuery};
+    let mut m = Machine::new(false);
+    apply(&mut m, notify("thread/closed", json!({"threadId":"线程"})));
+    assert!(m.closed_runtime("线程").is_some());
+    let mut reads = Vec::new();
+    m.begin_status_read(
+        "线程",
+        None,
+        StatusQuery::Busy,
+        StatusCaller::ContinueCheck { round: 1 },
+        &mut reads,
+    );
+    let resume = first_request(&apply(
+        &mut m,
+        client(request(1, 7, "thread/resume", json!({"threadId":"线程"}))),
+    ));
+    reply_typed(
+        &mut m,
+        &resume,
+        Err(oversize_result("thread/resume", false)),
+        Some(proto::UpstreamReply::Result),
+    );
+    assert!(m.closed_runtime("线程").is_none());
+    let retry = reply(
+        &mut m,
+        &first_request(&reads),
+        Ok(json!({"thread":{"id":"线程","status":{"type":"notLoaded"}}})),
+    );
+    assert_eq!(first_request(&retry).method, "thread/read");
+    assert!(m.records["线程"].subscribed);
+}
+
+#[test]
+fn 内部恢复成功缺少线程号仍清除关闭证据并作废旧读取() {
+    use super::super::status_read::{StatusCaller, StatusQuery};
+    for shared in [false, true] {
+        let mut m = Machine::new(shared);
+        apply(&mut m, notify("thread/closed", json!({"threadId":"线程"})));
+        let mut reads = Vec::new();
+        m.begin_status_read(
+            "线程",
+            None,
+            StatusQuery::Busy,
+            StatusCaller::ContinueCheck { round: 1 },
+            &mut reads,
+        );
+        let resume = first_request(&apply(
+            &mut m,
+            client(request(1, 7, "turn/start", json!({"threadId":"线程"}))),
+        ));
+        assert_eq!(resume.operation, Operation::ResumeBarrier);
+        reply(&mut m, &resume, Ok(json!({})));
+        assert!(m.closed_runtime("线程").is_none());
+        let retry = reply(
+            &mut m,
+            &first_request(&reads),
+            Ok(json!({"thread":{"id":"线程","status":{"type":"notLoaded"}}})),
+        );
+        assert_eq!(first_request(&retry).method, "thread/read");
+        assert!(m.records["线程"].subscribed);
+    }
+}
+
+#[test]
+fn 开工屏障恢复成功超限仍记订阅并继续开工() {
+    for shared in [false, true] {
+        let mut m = Machine::new(shared);
+        let resume = first_request(&apply(
+            &mut m,
+            client(request(
+                1,
+                7,
+                "turn/start",
+                json!({"threadId":"线程","input":[]}),
+            )),
+        ));
+        assert_eq!(resume.operation, Operation::ResumeBarrier);
+        let actions = reply_typed(
+            &mut m,
+            &resume,
+            Err(oversize_result("thread/resume", false)),
+            Some(proto::UpstreamReply::Result),
+        );
+        assert_eq!(first_request(&actions).method, "turn/start");
+        assert!(m.records["线程"].subscribed);
+    }
 }
 
 /// 裸线程号的转发恢复、结果回包超限——订阅事实照记，索引字段不学，记该线程缺口。

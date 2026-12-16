@@ -662,7 +662,7 @@ impl Machine {
                 .records
                 .get(&thread)
                 .filter(|record| record.subscribed)
-                .map(|record| record.last_claim_id);
+                .map(|record| record.unsubscribe_id());
             if let Some(claim_id) = claim_id {
                 self.schedule_unsubscribe(
                     ClaimToken {

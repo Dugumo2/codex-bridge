@@ -1278,6 +1278,20 @@ fn 重复停止有关闭通知应确认且立即释放() {
         json!({"threadId":P,"input":[]}),
         Some("新运行"),
     );
+    assert!(!a
+        .iter()
+        .any(|a| matches!(a, Action::Request(c) if c.method == "turn/start")));
+    let resume = a
+        .into_iter()
+        .find_map(|a| match a {
+            Action::Request(c) if c.operation == Operation::ResumeBarrier => Some(c),
+            _ => None,
+        })
+        .expect("已关闭的线程应先恢复订阅");
+    let a = s.apply(Event::Reply {
+        context: resume,
+        result: Ok(json!({"thread":{"id":P}})),
+    });
     assert!(a
         .iter()
         .any(|a| matches!(a, Action::Request(c) if c.method == "turn/start")));
@@ -1549,6 +1563,18 @@ fn 只读历史预检不挡新派单并取消旧核验() {
     assert_eq!(s.m.claims[P], current);
     assert!(s.m.stops.operations.is_empty());
     assert!(s.m.closed_runtime(P).is_none());
+}
+
+#[test]
+fn 停止核实确认卸载后撤销普通订阅() {
+    let mut s = Sim::new();
+    stop(&mut s, false);
+    s.m.record(P).subscribed = true;
+    s.hold.push(("thread/read".into(), P.into()));
+    stop(&mut s, false);
+    s.reply_status_read("thread/read", P, Ok(meta(P, "notLoaded")));
+    assert!(s.m.closed_runtime(P).is_some());
+    assert!(!s.m.records[P].subscribed);
 }
 
 #[test]

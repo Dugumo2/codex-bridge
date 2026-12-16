@@ -197,7 +197,7 @@ impl Machine {
     }
     fn guardian_unsubscribe(&self, thread: &str, actions: &mut Vec<Action>) {
         if !self.claims.contains_key(thread) && !self.relation_needs_subscription(thread) {
-            let claim_id = self.records.get(thread).map_or(0, |r| r.last_claim_id);
+            let claim_id = self.records.get(thread).map_or(0, |r| r.unsubscribe_id());
             self.schedule_unsubscribe(
                 ClaimToken {
                     thread_id: thread.into(),
@@ -314,6 +314,7 @@ impl Machine {
     pub(crate) fn inbox_rpc_reply(
         &mut self,
         rpc: InboxRpc,
+        oversize_resume: Option<&str>,
         result: Result<Value, Value>,
         actions: &mut Vec<Action>,
     ) {
@@ -327,7 +328,9 @@ impl Machine {
         if result.is_ok() && !self.closing {
             if let Some(thread) = resumed_thread.as_deref() {
                 // 已知请求线程的 resume 成功本身即证明订阅恢复，兼容不重复返回 thread.id 的服务器。
-                self.record(thread).subscribed = true;
+                let record = self.record(thread);
+                record.read_activity = None;
+                record.subscribed = true;
             }
         }
         let Some(id) = self
@@ -338,13 +341,13 @@ impl Machine {
             .filter(|id| self.inbox.entries[id].phase.as_ref() == Some(&phase))
         else {
             if phase == Phase::Resume
-                && result.is_ok()
+                && (result.is_ok() || oversize_resume.is_some())
                 && !self.closing
                 && !self.inbox.operations.contains_key(&op)
             {
                 // 公共 apply_reply 已学习服务器事实；操作退役不抹去恢复订阅的副作用。
-                let thread = resumed_thread
-                    .as_deref()
+                let thread = oversize_resume
+                    .or(resumed_thread.as_deref())
                     .or_else(|| result.as_ref().ok()?.pointer("/thread/id")?.as_str());
                 if let Some(thread) = thread {
                     self.guardian_unsubscribe(thread, actions);
