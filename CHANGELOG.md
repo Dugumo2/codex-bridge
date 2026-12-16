@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 A Chinese version is available in [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## [0.6.1] - 2026-12-17
+
+This release fixes cases where the broker lost track of whether it was still subscribed to a thread, so it either kept a thread loaded that nobody was using or released a thread a client had just picked up.
+
+### Fixed
+
+- After Codex unloads a thread (the broker sees `thread/closed`, or a `thread/read` reports it as not loaded), the broker no longer treats its earlier subscription as still valid. The next turn started on that thread, including a direct `turn/start` and `cxb run --resume --continue`, subscribes again first instead of starting on a thread the broker no longer receives events for.
+- If the broker cancels its own resume of a thread (the one sent before a turn, or by `--continue`) and that resume succeeds only after the thread was unloaded, the broker now unsubscribes instead of leaving the thread subscribed. For the resume sent before a turn, if a client resumes the same thread itself in the meantime, the broker leaves that client's subscription alone and unsubscribes only if the client's resume fails or times out.
+- `cxb run --resume --continue` checks again, right before it starts the turn, that the thread is still subscribed. If the subscription was lost during the checks, it subscribes again; it resumes the thread at most twice in total and otherwise fails instead of starting the turn without a subscription.
+- When a resume the broker sends itself (before a turn, for `--continue`, or when overriding a Guardian rejection) returns a result too large to read in full but clearly for the right thread, the request is still handled as before (for example `--continue` still reports the check as failed), but the broker now records the subscription it created and releases it later. Previously such a thread could stay loaded, together with its MCP servers, until the broker restarted. Such results, including a client's own resume, also clear earlier evidence that the thread had been closed, so `cxb stop` does not rely on stale evidence.
+- A sub-agent thread that cxb had already released and that a client then resumes through the broker (for example with `cxb run --resume`) is no longer unsubscribed while that resume is in flight or after it succeeds. The broker unsubscribes it only if the client's resume fails or times out.
+- After a released sub-agent thread loses its link to the parent thread (for example because the thread was deleted), unsubscribing it no longer sends `thread/unsubscribe` twice.
+
+### Known limitations
+
+- An automatic unsubscribe that fails, or that is held back (for example while a goal is active, or when a thread is removed from a stop watch early), is not retried, so the thread can stay loaded until the broker restarts.
+- If a client resumes a thread directly and disconnects without starting a turn, nothing releases that subscription.
+- When a client's own `thread/resume` or `thread/unsubscribe` overlaps with the broker's unsubscribe or turn start on the same thread, some orderings can still remove the client's subscription, unsubscribe twice, or reuse a subscription that is being released.
+- On a long-running broker with a large history, removing old entries can also drop a pending unsubscribe for that thread.
+
 ## [0.6.0] - 2026-12-16
 
 This release adds macOS support.
@@ -158,6 +178,7 @@ First public release.
 - `bun run test:shards` runs the CLI test suite in 3 parallel shards.
 - Test temporary directories follow `TEMP` and `TMP`. The install script builds inside the repository by default.
 
+[0.6.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.0...v0.5.1

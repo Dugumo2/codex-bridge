@@ -4,6 +4,26 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。英文版见 [CHANGELOG.md](CHANGELOG.md)。
 
+## [0.6.1] - 2026-12-17
+
+本版修复 broker 对「自己是否仍订阅着某个线程」判断失准的几种情况：有的会让没人在用的线程一直保持加载，有的会把客户端刚接手的线程退订掉。
+
+### 修复
+
+- Codex 卸载线程后（broker 收到 `thread/closed`，或 `thread/read` 报告线程未加载），broker 不再把之前的订阅当作仍然有效。之后在该线程上开工，包括直接的 `turn/start` 和 `cxb run --resume --continue`，都会先重新订阅，不会在已经收不到事件的线程上开工。
+- broker 已取消的自身恢复（开工前发出的，或 `--continue` 发出的）如果在线程卸载后才成功，broker 现在会退订，不再遗留订阅。对于开工前发出的恢复，如果期间客户端自己恢复了同一线程，broker 不动客户端的订阅，只有客户端恢复失败或超时才退订。
+- `cxb run --resume --continue` 在真正开工前再核对一次线程仍处于订阅状态。如果核对期间订阅已失效，就重新订阅；整次续跑最多恢复两次，仍不行就报错，不会在没有订阅的情况下开工。
+- broker 自己发出的恢复（开工前、`--continue`、放行 Guardian 拒绝时）返回的结果过大、无法完整读取，但能确定是目标线程时，请求本身的处理不变（例如 `--continue` 仍报告核对失败），但 broker 现在会记下这次建立的订阅并在之后退订。此前这类线程及其 MCP 服务可能一直保持加载，直到 broker 重启。这类结果（包括客户端自己的恢复）也会清除线程之前的关闭依据，`cxb stop` 不再依赖过时的依据。
+- cxb 已经释放的子代理线程，被客户端经 broker 恢复（例如 `cxb run --resume`）后，不再在恢复进行中或成功后被退订；只有客户端恢复失败或超时，broker 才会退订。
+- 已释放的子代理线程失去与父线程的关联（例如线程被删除）后，退订时不再重复发送两次 `thread/unsubscribe`。
+
+### 已知限制
+
+- 自动退订执行失败，或被暂时挡住（例如 goal 仍在进行，或线程被提前移出停止后的看守）时不会重试，线程可能一直保持加载，直到 broker 重启。
+- 客户端直接恢复线程后没有开工就断开，这份订阅无人退订。
+- 客户端自己发出的 `thread/resume` 或 `thread/unsubscribe` 与 broker 对同一线程的退订或开工交错时，某些顺序下仍可能误退客户端的订阅、重复退订，或在退订完成前沿用正在释放的订阅。
+- 长时间运行、历史记录很多的 broker 清理旧记录时，可能连同该线程待执行的退订一起删掉。
+
 ## [0.6.0] - 2026-12-16
 
 本版新增 macOS 支持。
@@ -156,6 +176,7 @@
 - `bun run test:shards`：把 CLI 测试按文件分成 3 份并行运行。
 - 测试临时目录跟随 `TEMP`、`TMP`；安装脚本默认编译到仓库内。
 
+[0.6.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.0...v0.5.1
