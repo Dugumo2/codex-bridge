@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 A Chinese version is available in [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## [0.6.2] - 2026-12-22
+
+This release improves how the broker releases threads: it unsubscribes from a thread only once nobody is using it, and retries if that fails.
+
+### Changed
+
+- The broker now unsubscribes from a thread after it has been idle for about 2 seconds, instead of as soon as a run ends. A turn started on the same thread right afterwards no longer triggers an unsubscribe and a resume.
+- When a client resumes a thread through the broker, it counts as using the thread from the moment the request is sent until it starts a turn on the thread, unsubscribes, or disconnects, even if the resume fails or times out. A client that stays connected after a failed resume therefore keeps the broker from unsubscribing until it disconnects. `cxb` commands disconnect when they finish, so they are not affected.
+
+### Fixed
+
+- An unsubscribe that fails or times out is retried after 5, 10, and 20 seconds, for at most 4 attempts in total. Previously it was not retried, and the thread could stay loaded. Sub-agent threads that are released together with their parent already had their own retries, which are unchanged.
+- A thread that cannot be unsubscribed yet, for example because a goal is active or the thread is still being watched after a stop, is now unsubscribed once that no longer applies.
+- If a client creates or resumes a thread and disconnects without starting a turn, the broker now unsubscribes from that thread.
+- When a client's own `thread/resume` or `thread/unsubscribe` overlaps with the broker's unsubscribe or turn start on the same thread, the broker now uses the order in which the requests were sent to decide whether the subscription is still valid. Previously some orderings could remove a subscription a client was using, unsubscribe twice, or start a turn on a subscription that was being released.
+- If another client unsubscribes a thread that the broker has just resumed for a turn, the broker resumes it once more before starting the turn. If that happens again, the request fails instead of starting a turn on a thread the broker receives no events for.
+- When old history is removed, threads waiting to be unsubscribed and threads a client is using are no longer pushed out by ordinary history.
+
+### Known limitations
+
+- If all 4 attempts to release a thread fail or time out, the broker stops trying. The thread may then stay loaded until it is used and released again, or until the broker exits.
+- The broker does not unsubscribe from a thread created with `thread/fork` if no turn is started on it.
+- When a client resumes a thread by file path without a thread ID, the broker learns which thread it is only from the result, and may still unsubscribe from it before then.
+- The broker keeps at most 200 threads waiting to be unsubscribed and 200 threads in use by clients, and drops the oldest beyond that. A dropped thread may never be unsubscribed; a dropped sub-agent thread may also be unsubscribed while a client is still using it.
+- In a few cases, a failed resume of a sub-agent thread causes a turn to be rejected that could have started: the thread already has a valid subscription but another client's resume of it fails; one resume first times out and then returns an error, and is counted as two failures, so the broker starts rejecting turns for a few seconds earlier than it should; or the resume fails because of a configuration key Codex does not recognize, and the broker does not get to retry without it. For the first two, trying again later is usually enough; for the third, remove the configuration key first.
+- If the thread ID and the file path in a resume request refer to different threads, the broker may treat the requested sub-agent thread as resumed when it is not.
+
 ## [0.6.1] - 2026-12-17
 
 This release fixes cases where the broker lost track of whether it was still subscribed to a thread, so it either kept a thread loaded that nobody was using or released a thread a client had just picked up.
