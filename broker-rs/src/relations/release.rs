@@ -16,7 +16,8 @@ pub enum ChildWaiter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildBarrier {
     pub pending: BTreeSet<String>,
-    pub parent_ready: bool,
+    /// 父线程就绪时是否已订阅；还没就绪为 `None`。
+    pub parent_ready: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,12 +99,13 @@ impl Machine {
 
     fn child_context(&mut self, thread: &str, method: &str) -> RequestContext {
         let op = self.relations.aux.next();
+        let sent = (method != "thread/read").then(|| self.next_subscription());
         RequestContext {
             resume_retried: false,
             stream_id: None,
             review_id: None,
             oversize: None,
-            sent_conn_epoch: None,
+            sent_conn_epoch: sent,
             client: None,
             token: None,
             operation: Operation::ChildSubscription {
@@ -136,6 +138,10 @@ impl Machine {
             return;
         }
         let op = self.relations.aux.next();
+        // 从这里起由关系层负责补退，普通退订不再重复。
+        if let Some(record) = self.records.get_mut(thread) {
+            record.release = None;
+        }
         self.relations.aux.released.insert(
             thread.into(),
             Released {
@@ -181,6 +187,10 @@ impl Machine {
                 "thread/unsubscribe"
             },
         );
+        // 更早发出的恢复即使之后才成功，也已被这次退订撤销。
+        if let Some(record) = self.records.get_mut(thread).filter(|_| !resume) {
+            record.last_unsubscribe = context.subscription_order();
+        }
         self.child_register_subscription(&context, actions);
         actions.push(Action::Request(context));
     }
@@ -248,7 +258,7 @@ impl Machine {
             waiter.clone(),
             ChildBarrier {
                 pending: pending.clone(),
-                parent_ready: false,
+                parent_ready: None,
             },
         );
         actions.push(Action::Schedule {
@@ -277,8 +287,9 @@ impl Machine {
             thread: root.into(),
             claim_id: token.claim_id,
         };
+        let subscribed = self.records.get(root).is_some_and(|r| r.subscribed);
         if let Some(barrier) = self.relations.aux.child_barriers.get_mut(&waiter) {
-            barrier.parent_ready = true;
+            barrier.parent_ready = Some(subscribed);
             return true;
         }
         false
@@ -373,15 +384,19 @@ impl Machine {
             if done {
                 self.child_drop_waiter(&waiter, actions);
                 match waiter {
-                    ChildWaiter::Run { thread: root, .. } if ready => {
-                        self.submit_stream(&root, actions)
-                    }
+                    ChildWaiter::Run { thread: root, .. } => match ready {
+                        // 等待期间客户端退订了父线程，或父线程已卸载。
+                        Some(true) if !self.records.get(&root).is_some_and(|r| r.subscribed) => {
+                            self.restore_subscription(&root, actions)
+                        }
+                        Some(_) => self.submit_stream(&root, actions),
+                        None => {}
+                    },
                     ChildWaiter::Discovery(id) => {
                         // 屏障放行算一次进展：期限续到「现在加空闲期」，不超过硬上限。
                         self.discovery_extend_deadline(id);
                         self.discovery_start_sources(id, actions);
                     }
-                    _ => {}
                 }
             }
         }
@@ -679,6 +694,7 @@ impl Machine {
 
     /// 所有入口发出的已知子线程订阅操作统一登记；结束后的扫描覆盖 goal、最后待答事项、运行和发现。
     pub(crate) fn child_subscriptions_after_step(&mut self, actions: &mut Vec<Action>) {
+        self.note_subscription_requests(actions);
         let requests: Vec<_> = actions
             .iter()
             .filter_map(|a| match a {
@@ -704,8 +720,6 @@ impl Machine {
                 self.child_register_subscription(&context, actions);
             }
         }
-        // 先计入本步已有请求，再补退；普通退订在发出前登记，逐项占用容量。
-        self.retry_deferred_child_unsubscribes(actions);
         let backoff: Vec<_> = self
             .relations
             .aux
@@ -781,7 +795,7 @@ impl Machine {
             && !self
                 .records
                 .get(thread)
-                .is_some_and(|r| r.goal_active || r.subscribed)
+                .is_some_and(|r| r.goal_active || r.subscribed || !r.clients.is_empty())
     }
 
     /// 沿血缘向上：必须是子线程（有父边），祖先里有 broker 跑过运行的线程，且没有任何祖先仍被认领或订阅。

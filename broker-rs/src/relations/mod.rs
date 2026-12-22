@@ -249,12 +249,10 @@ pub struct RelationsAux {
     /// 本连接主动退订、尚未见到卸载的子线程（`release.rs`）：根线程再开运行时要重新订阅回来。
     pub released: BTreeMap<String, Released>,
     pub child_barriers: BTreeMap<ChildWaiter, ChildBarrier>,
-    /// 普通退订因活动保护或容量不足延后，保留原认领代号，每步复查并随记录淘汰。
-    pub deferred_child_unsubscribes: BTreeMap<String, ClaimToken>,
     pub release_capacity_warned: bool,
     /// 附着表全受管而无法收录新线程的告警所在连接代际；同代际只告警一次。
     pub attachment_capacity_warned: Option<u64>,
-    /// 仅在当前事件内使用：旧订阅回包不得绕过责任表更新普通认领事实。
+    /// 仅在当前事件内使用：回包已被同线程更新的操作接替，不再据它学线程索引和附着。
     pub ignored_subscription_reply: bool,
 }
 

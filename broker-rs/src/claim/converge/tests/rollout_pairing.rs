@@ -3057,6 +3057,7 @@ fn 缓存留言给独立认领的接收方不产生归属冲突() {
             overflowed: false,
             settlement_reply: None,
             pending_detach: None,
+            resume_restored: false,
         },
     );
     cached_message(&mut m, "留言", 独);

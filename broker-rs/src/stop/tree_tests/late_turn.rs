@@ -870,6 +870,49 @@ fn 看守期间子线程独立运行结束后解除看守时退订() {
 }
 
 #[test]
+fn 成员移出看守后_独立运行留下的订阅仍会退掉() {
+    let mut s = confirmed_stop(false);
+    s.m.relations
+        .edges
+        .get_mut(C)
+        .expect("成员边存在")
+        .can_accept_direct_input = Some(true);
+    independent_turn(&mut s, C, "独立运行", "独立轮");
+    let before = unsubscribe_count(&s, C);
+    s.m.stop_guard_forget_thread(C, &mut Vec::new());
+    s.apply(Event::Connected { conn: 7 });
+    s.advance(3_000);
+    assert!(!s.m.trees.aux.guards.is_empty(), "看守还没到期");
+    assert_eq!(unsubscribe_count(&s, C), before + 1);
+}
+
+#[test]
+fn 看守期内客户端恢复的线程_到期后不误退_断开后才退() {
+    let mut s = confirmed_stop(false);
+    s.client(2, "thread/resume", json!({"threadId": P}), None);
+    let context = s
+        .held
+        .iter()
+        .rev()
+        .find(|c| c.method == "thread/resume" && c.client.is_some())
+        .cloned()
+        .expect("客户端恢复已转发，等待回包");
+    s.apply(Event::Reply {
+        context,
+        result: Ok(json!({"thread": {"id": P}})),
+    });
+    assert!(s.m.records[P].subscribed);
+    let hold = STOP_GUARD_HOLD_MS.expect("看守有时限");
+    s.advance(hold + TREE_VERIFY_MS);
+    assert!(s.m.trees.aux.guards.is_empty(), "看守已到期");
+    s.advance(60_000);
+    assert_eq!(unsubscribe_count(&s, P), 0, "客户端仍在用");
+    s.apply(Event::Disconnected { conn: 2 });
+    s.advance(60_000);
+    assert_eq!(unsubscribe_count(&s, P), 1);
+}
+
+#[test]
 fn 漏收完成通知时空闲核实补记观察完成且到期后可释放() {
     let mut s = confirmed_stop(false);
     s.never.insert(C.into());
@@ -1237,13 +1280,8 @@ fn 看守期间历史淘汰保留看守线程记录且到期后退订根线程()
     assert!(
         unsubscribe_count(&s, P) > before,
         "看守到期后应能按保留记录退订根线程；记录 {:?}，动作 {expiry:?}",
-        s.m.records.get(P).map(|record| {
-            (
-                record.subscribed,
-                record.last_claim_id,
-                record.goal_active,
-                record.watchers.len(),
-            )
-        })
+        s.m.records
+            .get(P)
+            .map(|record| { (record.subscribed, record.goal_active, record.watchers.len(),) })
     );
 }

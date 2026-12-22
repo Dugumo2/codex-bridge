@@ -195,18 +195,6 @@ impl Machine {
             params: Some(params),
         }));
     }
-    fn guardian_unsubscribe(&self, thread: &str, actions: &mut Vec<Action>) {
-        if !self.claims.contains_key(thread) && !self.relation_needs_subscription(thread) {
-            let claim_id = self.records.get(thread).map_or(0, |r| r.unsubscribe_id());
-            self.schedule_unsubscribe(
-                ClaimToken {
-                    thread_id: thread.into(),
-                    claim_id,
-                },
-                actions,
-            );
-        }
-    }
     fn retry_inbox(&mut self, id: &str, failure: Value, actions: &mut Vec<Action>) {
         let Some(entry) = self.inbox.entries.get_mut(id).filter(|e| e.active()) else {
             return;
@@ -314,7 +302,6 @@ impl Machine {
     pub(crate) fn inbox_rpc_reply(
         &mut self,
         rpc: InboxRpc,
-        oversize_resume: Option<&str>,
         result: Result<Value, Value>,
         actions: &mut Vec<Action>,
     ) {
@@ -328,9 +315,7 @@ impl Machine {
         if result.is_ok() && !self.closing {
             if let Some(thread) = resumed_thread.as_deref() {
                 // 已知请求线程的 resume 成功本身即证明订阅恢复，兼容不重复返回 thread.id 的服务器。
-                let record = self.record(thread);
-                record.read_activity = None;
-                record.subscribed = true;
+                self.record(thread).read_activity = None;
             }
         }
         let Some(id) = self
@@ -340,19 +325,6 @@ impl Machine {
             .cloned()
             .filter(|id| self.inbox.entries[id].phase.as_ref() == Some(&phase))
         else {
-            if phase == Phase::Resume
-                && (result.is_ok() || oversize_resume.is_some())
-                && !self.closing
-                && !self.inbox.operations.contains_key(&op)
-            {
-                // 公共 apply_reply 已学习服务器事实；操作退役不抹去恢复订阅的副作用。
-                let thread = oversize_resume
-                    .or(resumed_thread.as_deref())
-                    .or_else(|| result.as_ref().ok()?.pointer("/thread/id")?.as_str());
-                if let Some(thread) = thread {
-                    self.guardian_unsubscribe(thread, actions);
-                }
-            }
             actions.push(Action::Debug(
                 "忽略阶段或操作代号不匹配的 Guardian 回包".into(),
             ));
@@ -362,13 +334,11 @@ impl Machine {
         if phase == Phase::Resume {
             if let Some(error) = self.lifecycle_error(&thread) {
                 self.retry_inbox(&id, error, actions);
-                self.guardian_unsubscribe(&thread, actions);
                 return;
             }
         }
         if phase == Phase::Resume && !can_learn {
             self.finish_inbox(&id, InboxStatus::Cancelled, None, actions);
-            self.guardian_unsubscribe(&thread, actions);
             return;
         }
         match result {
@@ -383,7 +353,6 @@ impl Machine {
                     ),
                     actions,
                 );
-                self.guardian_unsubscribe(&thread, actions);
             }
             Ok(_) if phase == Phase::Resume => {
                 let entry = self.inbox.entries.get_mut(&id).unwrap();
@@ -394,7 +363,6 @@ impl Machine {
             }
             Ok(_) => {
                 self.finish_inbox(&id, InboxStatus::Resolved, None, actions);
-                self.guardian_unsubscribe(&thread, actions);
             }
         }
     }

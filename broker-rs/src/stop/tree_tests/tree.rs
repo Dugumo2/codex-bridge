@@ -481,6 +481,20 @@ fn 树停止未确认时算忙_不退订_不淘汰_拒绝新工作() {
     assert!(s.m.tree_busy(None));
     assert!(s.m.tree_busy(Some(P)));
     assert!(s.m.tree_busy(Some("子甲")));
+    // 关系层清理范围缺失时，树停止本身仍单独挡住退订。
+    let mut alone = s.m.clone();
+    alone.relations.contexts.clear();
+    assert!(alone.records[P].subscribed && !alone.relation_needs_subscription(P));
+    let mut actions = Vec::new();
+    alone.schedule_unsubscribes(&mut actions);
+    assert!(actions.is_empty());
+    alone.trees.operations.clear();
+    alone.trees.aux.lifecycle.clear();
+    alone.schedule_unsubscribes(&mut actions);
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        Action::Schedule { token, kind: TimerKind::Unsubscribe, .. } if token.thread_id == P
+    )));
     assert!(s.m.inbox_busy(), "收件箱空闲判定算忙");
     assert!(s.m.runs.tree_retention_required(R), "未确认运行不淘汰");
     s.m.runs.evict();

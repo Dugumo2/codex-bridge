@@ -4,6 +4,7 @@ use super::*;
 
 mod child_unsub;
 mod ext;
+mod idle_release;
 mod loop_guard;
 mod model_inherit;
 mod oversize;
@@ -792,17 +793,8 @@ fn 断开并关闭后在途恢复成功只退订一次且不开工() {
         assert_eq!(resume.operation, Operation::ResumeBarrier);
         let mut actions = apply(&mut m, Event::Disconnected { conn: 1 });
         assert!(m.claims.is_empty());
-        assert!(actions.iter().any(|a| matches!(
-            a,
-            Action::Schedule {
-                kind: TimerKind::Unsubscribe,
-                ..
-            }
-        )));
-        drive_unsubscriptions(&mut m, &mut actions);
-        assert!(!actions
-            .iter()
-            .any(|a| matches!(a, Action::Request(c) if c.method == "thread/unsubscribe")));
+        // 恢复还没有结果，不排退订。
+        assert_no_unsubscribe(&actions);
         actions.extend(apply(&mut m, notify("thread/closed", params)));
         let mut recovered = reply(&mut m, &resume, Ok(json!({"thread":{"id":"线程"}})));
         assert!(m.records["线程"].subscribed);
@@ -831,11 +823,9 @@ fn 当前开工屏障成功后不保留清理责任() {
             client(request(1, 42, "turn/start", json!({"threadId":"线程"}))),
         ));
         assert_eq!(barrier.operation, Operation::ResumeBarrier);
-        assert!(m.records["线程"].barrier_cleanup.is_some());
         let actions = reply(&mut m, &barrier, Ok(json!({"thread":{"id":"线程"}})));
         assert_eq!(first_request(&actions).method, "turn/start");
         assert!(m.records["线程"].subscribed);
-        assert!(m.records["线程"].barrier_cleanup.is_none());
         assert_no_unsubscribe(&actions);
     }
 }
@@ -847,26 +837,20 @@ fn released_barrier(shared: bool) -> (Machine, RequestContext) {
         client(request(1, 42, "turn/steer", json!({"threadId":"线程"}))),
     ));
     assert_eq!(barrier.operation, Operation::ResumeBarrier);
-    let mut actions = apply(&mut m, Event::Disconnected { conn: 1 });
+    let actions = apply(&mut m, Event::Disconnected { conn: 1 });
     assert!(m.claims.is_empty());
-    assert_eq!(
-        unsubscribe_tokens(&actions),
-        [barrier.token.clone().unwrap()]
-    );
-    drive_unsubscriptions(&mut m, &mut actions);
-    assert_eq!(unsubscribe_count(&actions), 0);
+    assert_no_unsubscribe(&actions);
     assert!(!m.records["线程"].subscribed);
     (m, barrier)
 }
 
 #[test]
-fn 未卸载的过期屏障成功只按原认领安排一次普通退订() {
+fn 未卸载的过期屏障成功只安排一次普通退订() {
     for shared in [false, true] {
         let (mut m, barrier) = released_barrier(shared);
         let mut actions = reply(&mut m, &barrier, Ok(json!({"thread":{"id":"线程"}})));
         assert!(m.records["线程"].subscribed);
-        assert!(m.records["线程"].barrier_cleanup.is_none());
-        assert_eq!(unsubscribe_tokens(&actions), [barrier.token.unwrap()]);
+        assert_eq!(unsubscribe_tokens(&actions).len(), 1);
         assert_eq!(unsubscribe_count(&actions), 0);
         drive_unsubscriptions(&mut m, &mut actions);
         assert_eq!(unsubscribe_count(&actions), 1);
@@ -878,11 +862,6 @@ fn closed_barrier(shared: bool) -> (Machine, RequestContext) {
     let (mut m, barrier) = released_barrier(shared);
     let actions = apply(&mut m, notify("thread/closed", json!({"threadId":"线程"})));
     assert_no_unsubscribe(&actions);
-    assert!(m.records["线程"].last_unload_id > barrier.token.as_ref().unwrap().claim_id);
-    assert_eq!(
-        m.records["线程"].barrier_cleanup.as_ref().unwrap().state,
-        BarrierState::Waiting
-    );
     (m, barrier)
 }
 
@@ -916,22 +895,32 @@ fn resume_timeout(m: &mut Machine, context: &RequestContext) -> Vec<Action> {
 
 fn assert_confirmed(m: &Machine, pending: usize) {
     assert!(m.records["线程"].subscribed);
-    let cleanup = m.records["线程"].barrier_cleanup.as_ref().unwrap();
-    assert_eq!(cleanup.state, BarrierState::Confirmed);
-    assert_eq!(cleanup.pending_clients, pending);
+    assert_eq!(m.records["线程"].clients.len(), pending);
 }
 
-fn assert_takeover(m: &mut Machine, mut actions: Vec<Action>, takeover: bool) {
-    assert_eq!(unsubscribe_count(&actions), 0);
-    assert_eq!(unsubscribe_tokens(&actions).len(), usize::from(!takeover));
+/// 恢复过的客户端还连着就不退；全部断开后恰好退一次。
+fn assert_released_after(
+    m: &mut Machine,
+    mut actions: Vec<Action>,
+    conns: &[u64],
+    subscribed: bool,
+) {
+    assert_eq!(m.records["线程"].subscribed, subscribed);
     drive_unsubscriptions(m, &mut actions);
-    assert_eq!(unsubscribe_count(&actions), usize::from(!takeover));
-    assert_eq!(m.records["线程"].subscribed, takeover);
-    assert!(m.records["线程"].barrier_cleanup.is_none());
+    assert_eq!(unsubscribe_count(&actions), 0);
+    let (last, others) = conns.split_last().unwrap();
+    for conn in others {
+        assert_no_unsubscribe(&apply(m, Event::Disconnected { conn: *conn }));
+    }
+    let mut left = apply(m, Event::Disconnected { conn: *last });
+    assert_eq!(unsubscribe_tokens(&left).len(), 1);
+    drive_unsubscriptions(m, &mut left);
+    assert_eq!(unsubscribe_count(&left), 1);
+    assert!(!m.records["线程"].subscribed);
 }
 
 #[test]
-fn 屏障已确认后再次卸载则客户端失败也不再清理() {
+fn 屏障已确认后再次卸载则失败的客户端断开后补退一次() {
     for shared in [false, true] {
         let (mut m, barrier) = closed_barrier(shared);
         let client = successor_resume(&mut m, 2);
@@ -940,17 +929,15 @@ fn 屏障已确认后再次卸载则客户端失败也不再清理() {
         assert_confirmed(&m, 1);
         let actions = apply(&mut m, notify("thread/closed", json!({"threadId":"线程"})));
         assert_no_unsubscribe(&actions);
-        assert!(m.records["线程"].barrier_cleanup.is_none());
         assert!(!m.records["线程"].subscribed);
+        // 报错的恢复也可能已在上游订阅，没人用时退一次。
         let actions = reply(&mut m, &client, Err(json!({"message":"恢复失败"})));
-        assert_no_unsubscribe(&actions);
-        assert!(m.records["线程"].barrier_cleanup.is_none());
-        assert!(!m.records["线程"].subscribed);
+        assert_released_after(&mut m, actions, &[2], false);
     }
 }
 
 #[test]
-fn 后继恢复超时再迟到失败只安排一次屏障清理() {
+fn 后继恢复超时再迟到失败_断开后只清理一次() {
     for shared in [false, true] {
         let (mut m, barrier) = closed_barrier(shared);
         let client = successor_resume(&mut m, 2);
@@ -958,8 +945,7 @@ fn 后继恢复超时再迟到失败只安排一次屏障清理() {
         assert_no_unsubscribe(&actions);
         assert_confirmed(&m, 1);
         let mut timed_out = resume_timeout(&mut m, &client);
-        let tokens = unsubscribe_tokens(&timed_out);
-        assert_eq!(tokens.len(), 1);
+        assert_no_unsubscribe(&timed_out);
         let late = apply(
             &mut m,
             Event::LateReply {
@@ -968,16 +954,14 @@ fn 后继恢复超时再迟到失败只安排一次屏障清理() {
             },
         );
         assert_no_unsubscribe(&late);
-        let cleanup = m.records["线程"].barrier_cleanup.as_ref().unwrap();
-        assert_eq!(cleanup.pending_clients, 0);
-        assert_eq!(cleanup.state, BarrierState::Scheduled(tokens[0].claim_id));
+        assert_confirmed(&m, 1);
         timed_out.extend(late);
-        assert_takeover(&mut m, timed_out, false);
+        assert_released_after(&mut m, timed_out, &[2], true);
     }
 }
 
 #[test]
-fn 两个后继恢复都失败才清理且迟到失败不重复扣减() {
+fn 两个后继恢复不论成败_都断开后才清理() {
     for shared in [false, true] {
         for timeout in [false, true] {
             for takeover in [false, true] {
@@ -991,7 +975,6 @@ fn 两个后继恢复都失败才清理且迟到失败不重复扣减() {
                 let actions = if timeout {
                     let timed_out = resume_timeout(&mut m, &first);
                     assert_no_unsubscribe(&timed_out);
-                    assert_confirmed(&m, 1);
                     apply(
                         &mut m,
                         Event::LateReply {
@@ -1003,14 +986,14 @@ fn 两个后继恢复都失败才清理且迟到失败不重复扣减() {
                     reply(&mut m, &first, failed)
                 };
                 assert_no_unsubscribe(&actions);
-                assert_confirmed(&m, 1);
+                assert_confirmed(&m, 2);
                 let result = if takeover {
                     Ok(json!({"thread":{"id":"线程"}}))
                 } else {
                     Err(json!({"message":"恢复失败"}))
                 };
                 let actions = reply(&mut m, &second, result);
-                assert_takeover(&mut m, actions, takeover);
+                assert_released_after(&mut m, actions, &[2, 3], true);
             }
         }
     }
@@ -1021,14 +1004,13 @@ fn 卸载后屏障超时再迟到成功仍等待后继恢复() {
     for shared in [false, true] {
         for takeover in [false, true] {
             let (mut m, barrier) = closed_barrier(shared);
-            let timed_out = resume_timeout(&mut m, &barrier);
-            assert_no_unsubscribe(&timed_out);
+            let mut timed_out = resume_timeout(&mut m, &barrier);
+            assert_eq!(unsubscribe_tokens(&timed_out).len(), 1);
             assert!(!m.records["线程"].subscribed);
-            assert_eq!(
-                m.records["线程"].barrier_cleanup.as_ref().unwrap().state,
-                BarrierState::Waiting
-            );
             let client = successor_resume(&mut m, 2);
+            // 后继已接手，超时时排下的唤醒作废。
+            drive_unsubscriptions(&mut m, &mut timed_out);
+            assert_eq!(unsubscribe_count(&timed_out), 0);
             let late = apply(
                 &mut m,
                 Event::LateReply {
@@ -1044,13 +1026,13 @@ fn 卸载后屏障超时再迟到成功仍等待后继恢复() {
                 Err(json!({"message":"恢复失败"}))
             };
             let actions = reply(&mut m, &client, result);
-            assert_takeover(&mut m, actions, takeover);
+            assert_released_after(&mut m, actions, &[2], true);
         }
     }
 }
 
 #[test]
-fn 关闭后过期屏障只在后继客户端未接管时退订() {
+fn 关闭后过期屏障_后继客户端还连着就不退订() {
     let mut failures = Vec::new();
     for shared in [false, true] {
         for (old, next) in [
@@ -1070,7 +1052,8 @@ fn 关闭后过期屏障只在后继客户端未接管时退订() {
                     }
                     let actual =
                         barrier_cleanup_outcome(shared, old, next, send_first, timer_first);
-                    let takeover = matches!(next, "成功" | "超限成功" | "超时后迟到成功");
+                    // 发过恢复就算在用，不看成败。
+                    let takeover = next != "无";
                     let expected = (0, usize::from(!takeover), takeover);
                     if actual != expected {
                         failures.push(format!("共享={shared} 屏障={old} 后继={next} 后继先发={send_first} 计时先到={timer_first}，回包前退订数、总退订数、最终订阅实际 {actual:?}，预期 {expected:?}"));
@@ -1090,6 +1073,7 @@ fn barrier_cleanup_outcome(
     timer_first: bool,
 ) -> (usize, usize, bool) {
     let mut m = Machine::new(shared);
+    apply(&mut m, Event::Connected { conn: 2 });
     let params = json!({"threadId":"线程"});
     let barrier = first_request(&apply(
         &mut m,
@@ -1186,6 +1170,13 @@ fn unsubscribe_tokens(actions: &[Action]) -> Vec<ClaimToken> {
             _ => None,
         })
         .collect()
+}
+
+/// 恰好排了一次退订时的唤醒编号。
+fn unsubscribe_token(actions: &[Action]) -> ClaimToken {
+    let tokens = unsubscribe_tokens(actions);
+    assert_eq!(tokens.len(), 1, "应恰好排一次退订");
+    tokens.into_iter().next().unwrap()
 }
 
 fn drive_unsubscriptions(m: &mut Machine, actions: &mut Vec<Action>) {
@@ -1295,8 +1286,7 @@ fn 关闭后直接开工必须先恢复订阅() {
 fn 关闭后旧计时器不能退订原线程或新恢复的订阅() {
     for resume_again in [false, true] {
         let (mut m, _) = running();
-        let token = m.token("线程").unwrap();
-        apply(&mut m, turn("turn/completed", "本轮"));
+        let token = unsubscribe_token(&apply(&mut m, turn("turn/completed", "本轮")));
         let params = json!({"threadId":"线程"});
         apply(&mut m, notify("thread/closed", params.clone()));
         if resume_again {
@@ -1324,8 +1314,7 @@ fn 关闭后旧计时器不能退订原线程或新恢复的订阅() {
 #[test]
 fn 退订检查遇到新认领及再次释放都取消() {
     let (mut machine, _) = running();
-    let old_token = machine.token("线程").unwrap();
-    apply(&mut machine, turn("turn/completed", "本轮"));
+    let old_token = unsubscribe_token(&apply(&mut machine, turn("turn/completed", "本轮")));
     apply(
         &mut machine,
         client(request(2, 2, "turn/start", json!({"threadId": "线程"}))),
@@ -1354,8 +1343,7 @@ fn 退订检查遇到新认领及再次释放都取消() {
 fn 退订只在无认领无活跃目标且代号匹配时发出() {
     for active in [true, false] {
         let (mut machine, _) = running();
-        let token = machine.token("线程").unwrap();
-        apply(&mut machine, turn("turn/completed", "本轮"));
+        let token = unsubscribe_token(&apply(&mut machine, turn("turn/completed", "本轮")));
         machine.record("线程").goal_active = active;
         let actions = apply(
             &mut machine,
@@ -1377,8 +1365,7 @@ fn 退订只在无认领无活跃目标且代号匹配时发出() {
 #[test]
 fn 迟到退订回包不覆盖新认领的订阅事实() {
     let (mut machine, _) = running();
-    let token = machine.token("线程").unwrap();
-    apply(&mut machine, turn("turn/completed", "本轮"));
+    let token = unsubscribe_token(&apply(&mut machine, turn("turn/completed", "本轮")));
     let actions = apply(
         &mut machine,
         Event::Timer {

@@ -2063,7 +2063,10 @@ async fn 核心最后审查对账过期旧消息排空后独立试探恢复接�
         .find(|(tag, ..)| *tag == original_tag)
         .unwrap()
         .2;
-    h.core.machine.records.get_mut("线程").unwrap().subscribed = false;
+    // 本例只看试探恢复，不让认领结束后的退订混进来。
+    let record = h.core.machine.records.get_mut("线程").unwrap();
+    record.subscribed = false;
+    record.release = None;
     tokio::time::sleep_until(deadline).await;
     let mut held = Vec::new();
     loop {

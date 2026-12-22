@@ -647,32 +647,13 @@ impl Machine {
                 actions,
             );
         }
-        let Some(guard_state) = self.trees.aux.guards.remove(&guard) else {
+        if self.trees.aux.guards.remove(&guard).is_none() {
             return;
-        };
+        }
         actions.push(Action::Unschedule {
             key: TimerKey::StopGuardExpire(guard),
         });
         self.release_idle_children(None, actions);
-        for thread in guard_state.threads {
-            if self.claims.contains_key(&thread) {
-                continue;
-            }
-            let claim_id = self
-                .records
-                .get(&thread)
-                .filter(|record| record.subscribed)
-                .map(|record| record.unsubscribe_id());
-            if let Some(claim_id) = claim_id {
-                self.schedule_unsubscribe(
-                    ClaimToken {
-                        thread_id: thread,
-                        claim_id,
-                    },
-                    actions,
-                );
-            }
-        }
     }
 
     pub(crate) fn stop_guard_run_opened(&mut self, thread: &str, actions: &mut Vec<Action>) {

@@ -199,17 +199,38 @@ fn 被接替者的迟到补读不能抢回登记() {
 #[test]
 fn 活动独占等待受原有回收条件保护且断开后可淘汰() {
     let mut m = setup();
-    watch(
+    let scheduled = watch(
         &mut m,
         2,
         json!({"threadId":"其他线程","exclusiveWaiter":true}),
     );
     for i in 0..MAX_HISTORY + 5 {
         m.record(&format!("历史{i}"));
+        // 与等待中的线程同属待退订一类。
+        m.record(&format!("待退订{i}")).subscribed = true;
     }
     m.evict_records();
+    assert!(!m.records.contains_key("待退订0"), "淘汰确实发生");
     assert_eq!(m.records["其他线程"].exclusive_waiter, Some(2));
+    m.records.retain(|id, _| !id.starts_with("待退订"));
     apply(&mut m, Event::Disconnected { conn: 2 });
+    // 订阅收尾之后才算普通历史。
+    let idle: Vec<_> = unsubscribe_tokens(&scheduled)
+        .into_iter()
+        .filter(|token| token.thread_id == "其他线程")
+        .collect();
+    assert_eq!(idle.len(), 1);
+    let fired = apply(
+        &mut m,
+        Event::Timer {
+            token: idle[0].clone(),
+            kind: TimerKind::Unsubscribe,
+        },
+    );
+    let unsubscribe = first_request(&fired);
+    assert_eq!(unsubscribe.method, "thread/unsubscribe");
+    let done = Ok(json!({"status":"unsubscribed"}));
+    reply(&mut m, &unsubscribe, done);
     for i in 0..MAX_HISTORY + 5 {
         m.record(&format!("新历史{i}"));
     }

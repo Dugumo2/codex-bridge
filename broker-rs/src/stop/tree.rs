@@ -2075,20 +2075,6 @@ impl Machine {
                 self.relations_end_cleanup(&scope_run, actions);
             }
         }
-        if let Some(work) = work {
-            let thread = work.root_thread;
-            if !self.claims.contains_key(&thread) && !self.stop_guard_holds(&thread) {
-                if let Some(claim_id) = self.records.get(&thread).map(|r| r.unsubscribe_id()) {
-                    self.schedule_unsubscribe(
-                        ClaimToken {
-                            thread_id: thread,
-                            claim_id,
-                        },
-                        actions,
-                    );
-                }
-            }
-        }
     }
 
     /// 唯一的结束提交：先写报告与聚合停止账本，再写 ended；之后撤销旧 owner 权、保留清理权，释放根认领。

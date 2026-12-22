@@ -1082,14 +1082,8 @@ fn guardian处理后保留受管订阅_真实退订使附着失效() {
             ..
         }
     )));
-    let timer = Event::Timer {
-        token: crate::claim::ClaimToken {
-            thread_id: C.into(),
-            claim_id: 0,
-        },
-        kind: TimerKind::Unsubscribe,
-    };
-    // 即使旧计时已排队，执行时也重查管理关系。
+    // 任意事件都会触发步末检查；仍受管时不能排退订，也不能发退订。
+    let timer = Event::Connected { conn: 98 };
     assert!(app_requests(&mock.inject(&mut m, timer.clone()), "thread/unsubscribe").is_empty());
     assert!(m.relations.attachments[C].valid);
     assert!(m.records[C].subscribed);
@@ -1110,11 +1104,70 @@ fn guardian处理后保留受管订阅_真实退订使附着失效() {
     assert!(!m.child_activity_protected(C));
     assert!(app_requests(&mock.inject(&mut m, timer.clone()), "thread/unsubscribe").is_empty());
     assert!(m.records[C].subscribed);
+    let protected = m.relations.contexts[R].clone();
     m.relations.contexts.get_mut(R).unwrap().cleanup = None;
     let actions = mock.inject(&mut m, timer);
+    let due = actions
+        .into_iter()
+        .find_map(|a| match a {
+            Action::Schedule {
+                token,
+                kind: kind @ TimerKind::Unsubscribe,
+                ..
+            } if token.thread_id == C => Some(Event::Timer { token, kind }),
+            _ => None,
+        })
+        .expect("清理范围解除后排退订");
+    // 已排好的唤醒到点时重查管理关系。
+    m.relations.contexts.insert(R.into(), protected);
+    assert!(m.relation_needs_subscription(C));
+    let actions = mock.inject(&mut m, due);
+    assert!(app_requests(&actions, "thread/unsubscribe").is_empty());
+    assert!(m.records[C].subscribed);
+    m.relations.contexts.get_mut(R).unwrap().cleanup = None;
+    let actions = mock.inject(&mut m, Event::Connected { conn: 97 });
+    let due = actions
+        .into_iter()
+        .find_map(|a| match a {
+            Action::Schedule {
+                token,
+                kind: kind @ TimerKind::Unsubscribe,
+                ..
+            } if token.thread_id == C => Some(Event::Timer { token, kind }),
+            _ => None,
+        })
+        .expect("再次解除后重新排退订");
+    let actions = mock.inject(&mut m, due);
     assert_eq!(app_requests(&actions, "thread/unsubscribe").len(), 1);
     assert!(!m.relations.attachments[C].valid);
     assert!(!m.records[C].subscribed);
+}
+
+#[test]
+fn guardian恢复在途时被客户端退订_迟回的成功不算订阅() {
+    let (mut m, mut mock) = setup(false);
+    open_run(&mut m);
+    spawn_v1(&mut m, &mut mock, C, "派生1", "子轮1");
+    mock.inject(&mut m, Event::Notification {
+        method: "item/autoApprovalReview/completed".into(),
+        params: Some(json!({"threadId": C, "turnId": "子轮1", "reviewId": "审查1", "review": {"status": "denied"}, "action": {"type": "command"}})),
+    });
+    let item = m.inbox_pending_run_items(R)[0].id.clone();
+    assert!(!m.records.contains_key(C), "子线程此前没有普通记录");
+    let answer = json!({"id":item,"answer":{"override":true,"event":{}}});
+    let actions = mock.inject(&mut m, client(1, 10, "broker/inbox/resolve", answer));
+    let resume = app_requests(&actions, "thread/resume")[0].clone();
+    let params = json!({"threadId":C});
+    let actions = mock.inject(&mut m, client(2, 11, "thread/unsubscribe", params));
+    let dropped = app_requests(&actions, "thread/unsubscribe")[0].clone();
+    for (context, result) in [
+        (resume, json!({"thread":{"id":C}})),
+        (dropped, json!({"status":"unsubscribed"})),
+    ] {
+        let result = Ok(result);
+        mock.inject(&mut m, Event::Reply { context, result });
+        assert!(!m.records[C].subscribed, "上游随后执行了退订");
+    }
 }
 
 #[test]

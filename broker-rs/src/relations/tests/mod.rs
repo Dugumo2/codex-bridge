@@ -44,6 +44,7 @@ pub(super) fn claim(owner: Owner, turn: &str, run: &str, claim_id: u64) -> Claim
         overflowed: false,
         settlement_reply: None,
         pending_detach: None,
+        resume_restored: false,
     }
 }
 

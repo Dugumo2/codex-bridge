@@ -3138,6 +3138,7 @@ mod tree_log_tests {
                         overflowed: false,
                         settlement_reply: None,
                         pending_detach: None,
+                        resume_restored: false,
                     },
                 );
             } else {

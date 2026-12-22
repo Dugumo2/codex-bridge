@@ -590,7 +590,7 @@ fn 续跑预检中退订后必须恢复并复核才开工() {
             )),
         ));
         let reads = read_batch(&mut m);
-        assert!(m.records["线程"].subscribed);
+        assert!(!m.records["线程"].subscribed, "退订发出即不能复用");
         response(&mut m, &unsub, Ok(json!({"status":"unsubscribed"})));
         assert!(!m.records["线程"].subscribed);
         response(&mut m, &reads[0], Ok(normal_result(&reads[0])));
@@ -609,6 +609,27 @@ fn 续跑预检中退订后必须恢复并复核才开工() {
             1
         );
     }
+}
+
+#[test]
+fn 续跑开工后由运行占用_不再算客户端在用() {
+    let mut m = fixture(true);
+    let resume = first_request(&step_raw(
+        &mut m,
+        client(request(1, 9, "thread/resume", json!({"threadId":"线程"}))),
+    ));
+    response(&mut m, &resume, Ok(json!({"thread":{"id":"线程"}})));
+    let mut actions = Vec::new();
+    for read in read_batch(&mut m) {
+        actions.extend(response(&mut m, &read, Ok(normal_result(&read))));
+    }
+    let start = first_request(&actions);
+    assert_eq!(start.method, "turn/start");
+    response(&mut m, &start, Ok(json!({"turn":{"id":"续跑轮"}})));
+    let mut ended = step_raw(&mut m, turn("turn/completed", "续跑轮"));
+    assert!(m.claims.is_empty());
+    drive_unsubscriptions(&mut m, &mut ended);
+    assert_eq!(unsubscribe_count(&ended), 1, "客户端仍连着，但已开过工");
 }
 
 #[test]
@@ -669,26 +690,21 @@ fn 已取消续跑收到可信超限恢复成功只退订不开工() {
 }
 
 #[test]
-fn 已取消续跑卸载后迟到恢复成功按卸载代号退订且不开工() {
+fn 已取消续跑卸载后迟到恢复成功只退订且不开工() {
     for shared in [false, true] {
         for oversize in [false, true] {
             let mut m = fixture(false);
             m.shared = shared;
             let resume = resume_barrier(&mut m);
             assert_eq!(resume.operation, Operation::ContinueResume);
-            let token = resume.token.as_ref().unwrap();
             let mut actions = step_raw(&mut m, Event::Disconnected { conn: 1 });
             no_run(&m);
-            assert_eq!(unsubscribe_tokens(&actions), std::slice::from_ref(token));
-            drive_unsubscriptions(&mut m, &mut actions);
+            assert_no_unsubscribe(&actions);
             assert!(!m.records["线程"].subscribed);
             actions.extend(step_raw(
                 &mut m,
                 notify("thread/closed", json!({"threadId":"线程"})),
             ));
-            let unload = m.records["线程"].last_unload_id;
-            assert_eq!(m.records["线程"].last_claim_id, token.claim_id);
-            assert!(unload > token.claim_id);
             assert_eq!(unsubscribe_count(&actions), 0);
 
             let mut late = if oversize {
@@ -702,13 +718,7 @@ fn 已取消续跑卸载后迟到恢复成功按卸载代号退订且不开工()
                 response(&mut m, &resume, Ok(normal_result(&resume)))
             };
             assert!(m.records["线程"].subscribed);
-            assert_eq!(
-                unsubscribe_tokens(&late),
-                [ClaimToken {
-                    thread_id: "线程".into(),
-                    claim_id: unload
-                }]
-            );
+            assert_eq!(unsubscribe_tokens(&late).len(), 1);
             assert_eq!(unsubscribe_count(&late), 0);
             drive_unsubscriptions(&mut m, &mut late);
             actions.extend(late);
@@ -1708,77 +1718,95 @@ fn unsubscribe_timer(actions: &[Action]) -> Option<Event> {
     })
 }
 
+/// 续跑的恢复超时、认领已取消；它的回包还可能迟到。
+fn timed_out_resume() -> (Machine, RequestContext, Vec<Action>) {
+    let mut machine = fixture(false);
+    let resume = resume_barrier(&mut machine);
+    let cancelled = step_raw(
+        &mut machine,
+        Event::TimedOut {
+            tag: 302,
+            deadline: std::time::Instant::now(),
+            context: resume.clone(),
+            error: json!({"message":"恢复订阅超时"}),
+        },
+    );
+    assert!(machine.claims.is_empty());
+    assert_eq!(unsubscribe_tokens(&cancelled).len(), 1, "结果未知也要收尾");
+    (machine, resume, cancelled)
+}
+
+fn late_success(machine: &mut Machine, resume: RequestContext) -> Vec<Action> {
+    let late = step_raw(
+        machine,
+        Event::LateReply {
+            context: resume,
+            result: Ok(json!({"thread":{"id":"线程"}})),
+        },
+    );
+    assert!(!requests(&late).iter().any(|c| c.method == "turn/start"));
+    late
+}
+
 #[test]
-fn 迟到恢复订阅在认领换代或记录重建后真正退订() {
-    for scenario in 0..4 {
-        let mut machine = fixture(false);
-        let resume = resume_barrier(&mut machine);
-        let old_token = resume.token.clone().unwrap();
-        let cancelled = step_raw(
-            &mut machine,
-            Event::TimedOut {
-                tag: 302,
-                deadline: std::time::Instant::now(),
-                context: resume.clone(),
-                error: json!({"message":"恢复订阅超时"}),
-            },
-        );
-        if let Some(timer) = unsubscribe_timer(&cancelled) {
-            step_raw(&mut machine, timer);
-        }
-        ordinary_run(&mut machine, "run-后继", "后继轮");
-        if scenario != 2 {
-            let ended = step_raw(&mut machine, turn("turn/completed", "后继轮"));
-            let timer = unsubscribe_timer(&ended).expect("后继认领释放后安排退订");
-            let actions = step_raw(&mut machine, timer);
-            let unsubscribe = requests(&actions)
-                .into_iter()
-                .find(|context| context.method == "thread/unsubscribe")
-                .unwrap();
-            response(&mut machine, &unsubscribe, Ok(json!({})));
-            assert!(!machine.records["线程"].subscribed);
-        }
-        if scenario == 1 {
+fn 续跑取消后迟到恢复成功_没有后继时只退订一次() {
+    for rebuilt in [false, true] {
+        let (mut machine, resume, cancelled) = timed_out_resume();
+        if rebuilt {
             machine.records.remove("线程");
         }
-        let actions = step_raw(
-            &mut machine,
-            Event::LateReply {
-                context: resume,
-                result: Ok(json!({"thread":{"id":"线程"}})),
-            },
-        );
+        let mut late = late_success(&mut machine, resume);
         assert!(machine.records["线程"].subscribed);
-        assert!(!requests(&actions)
-            .iter()
-            .any(|context| context.method == "turn/start"));
-        if scenario == 2 {
-            assert!(
-                unsubscribe_timer(&actions).is_none(),
-                "新认领存在时不安排退订"
-            );
-            assert!(machine.claims.contains_key("线程"));
-            continue;
-        }
-        let timer = unsubscribe_timer(&actions).expect("迟到成功仍应收尾服务器订阅");
-        let Event::Timer { token, .. } = &timer else {
-            unreachable!()
-        };
-        assert_eq!(token.claim_id, machine.records["线程"].last_claim_id);
-        assert_ne!(token.claim_id, old_token.claim_id);
-        if scenario == 3 {
-            ordinary_run(&mut machine, "run-再后继", "再后继轮");
-        }
-        let effects = step_raw(&mut machine, timer);
-        assert_eq!(
-            requests(&effects)
-                .iter()
-                .filter(|context| context.method == "thread/unsubscribe")
-                .count(),
-            usize::from(scenario != 3)
-        );
-        assert_eq!(machine.records["线程"].subscribed, scenario == 3);
+        late.extend(cancelled);
+        drive_unsubscriptions(&mut machine, &mut late);
+        assert_eq!(unsubscribe_count(&late), 1, "记录重建={rebuilt}");
+        assert!(!machine.records["线程"].subscribed);
     }
+}
+
+#[test]
+fn 续跑取消后已发出退订_迟到恢复成功不算订阅() {
+    let (mut machine, resume, mut cancelled) = timed_out_resume();
+    drive_unsubscriptions(&mut machine, &mut cancelled);
+    assert_eq!(unsubscribe_count(&cancelled), 1);
+    let late = late_success(&mut machine, resume);
+    assert!(!machine.records["线程"].subscribed);
+    assert_no_unsubscribe(&late);
+}
+
+#[test]
+fn 续跑取消后迟到恢复成功_后继运行不受影响且各自收尾() {
+    let (mut machine, resume, mut cancelled) = timed_out_resume();
+    let started = step_raw(
+        &mut machine,
+        Event::ClientRequest {
+            request: request(2, 103, "turn/start", json!({"threadId":"线程","input":[]})),
+            run_id: Some("run-后继".into()),
+        },
+    );
+    let barrier = first_request(&started);
+    assert_eq!(barrier.operation, Operation::ResumeBarrier);
+    // 同线程按发送顺序回包：旧恢复先到，后继认领仍在，不排退订。
+    let successor = machine.token("线程").unwrap();
+    let late = late_success(&mut machine, resume);
+    assert_no_unsubscribe(&late);
+    assert!(machine.current(&successor));
+    drive_unsubscriptions(&mut machine, &mut cancelled);
+    assert_eq!(unsubscribe_count(&cancelled), 0, "取消时的唤醒已作废");
+    let ready = response(&mut machine, &barrier, Ok(normal_result(&barrier)));
+    let start = first_request(&ready);
+    assert_eq!(start.method, "turn/start");
+    response(&mut machine, &start, Ok(json!({"turn":{"id":"后继轮"}})));
+    let mut ended = step_raw(&mut machine, turn("turn/completed", "后继轮"));
+    assert_eq!(unsubscribe_tokens(&ended).len(), 1);
+    // 再后继在唤醒到点前开工，旧唤醒不能退掉它的订阅。
+    ordinary_run(&mut machine, "run-再后继", "再后继轮");
+    drive_unsubscriptions(&mut machine, &mut ended);
+    assert_eq!(unsubscribe_count(&ended), 0);
+    assert!(machine.records["线程"].subscribed);
+    let mut last = step_raw(&mut machine, turn("turn/completed", "再后继轮"));
+    drive_unsubscriptions(&mut machine, &mut last);
+    assert_eq!(unsubscribe_count(&last), 1);
 }
 
 #[test]

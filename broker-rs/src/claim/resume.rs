@@ -242,7 +242,7 @@ impl Machine {
         }
         let stream_id = self.reserve_stream_slot();
         let claim_id = self.allocate_claim_id();
-        self.record(&thread).last_claim_id = claim_id;
+        self.record(&thread).clients.remove(&request.conn);
         self.claims.insert(
             thread.clone(),
             Claim {
@@ -273,6 +273,7 @@ impl Machine {
                 overflowed: false,
                 settlement_reply: None,
                 pending_detach: None,
+                resume_restored: false,
             },
         );
         self.continues.pending.insert(
@@ -445,20 +446,6 @@ impl Machine {
             .filter(|p| current && p.claim_id == token.claim_id)
             .cloned()
         else {
-            if matches!(context.operation, Operation::ContinueResume)
-                && (result.is_ok() || self.oversize_resume_thread(context) == Some(thread))
-                && !self.claims.contains_key(thread)
-            {
-                if let Some(record) = self.records.get(thread) {
-                    self.schedule_unsubscribe(
-                        ClaimToken {
-                            thread_id: thread.into(),
-                            claim_id: record.unsubscribe_id(),
-                        },
-                        actions,
-                    );
-                }
-            }
             return;
         };
         if self.closing || self.quiescing {

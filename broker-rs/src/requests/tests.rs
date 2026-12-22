@@ -54,6 +54,7 @@ fn add_claim(machine: &mut Machine, thread: &str, conn: ConnId, claim_id: u64) {
             overflowed: false,
             settlement_reply: None,
             pending_detach: None,
+            resume_restored: false,
         },
     );
 }

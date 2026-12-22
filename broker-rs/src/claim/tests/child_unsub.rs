@@ -80,23 +80,33 @@ fn parent_completed(m: &mut Machine) -> Vec<Action> {
 
 /// 父轮完成、释放认领，再触发根线程的退订计时；返回计时产生的动作。
 fn release_root(m: &mut Machine) -> Vec<Action> {
-    let token = m.token(P).expect("父线程认领");
     let released = parent_completed(m);
-    assert!(
-        released.iter().any(|a| matches!(
-            a,
-            Action::Schedule {
-                kind: TimerKind::Unsubscribe,
-                ..
-            }
-        )),
-        "释放认领应排根线程退订"
-    );
+    let token = scheduled(&released, P);
     assert!(!m.claims.contains_key(P), "父轮完成即释放认领");
     apply(
         m,
         Event::Timer {
             token,
+            kind: TimerKind::Unsubscribe,
+        },
+    )
+}
+
+/// 本步为该线程排下的退订唤醒，恰好一个。
+fn scheduled(actions: &[Action], thread: &str) -> ClaimToken {
+    let mut tokens: Vec<_> = unsubscribe_tokens(actions)
+        .into_iter()
+        .filter(|token| token.thread_id == thread)
+        .collect();
+    assert_eq!(tokens.len(), 1, "应为 {thread} 恰好排一次退订");
+    tokens.remove(0)
+}
+
+fn fire(m: &mut Machine, token: &ClaimToken) -> Vec<Action> {
+    apply(
+        m,
+        Event::Timer {
+            token: token.clone(),
             kind: TimerKind::Unsubscribe,
         },
     )
@@ -125,9 +135,15 @@ fn 根释放时已结束的子线程随根退订且附着证据失效() {
         BindingStatus::Bound
     );
     apply(&mut m, mock.turn_completed(C, CT, "completed"));
+    m.attach(
+        P,
+        crate::relations::AttachmentSource::ServerRequest,
+        &mut vec![],
+    );
     let a = release_root(&mut m);
     assert_eq!(unsubscribed(&a), vec![P.to_owned(), C.to_owned()]);
     assert!(!m.relations.attachments[C].valid);
+    assert!(!m.relations.attachments[P].valid);
     // 子线程的退订回包走现成的退订处理，不改任何事实、不报错。
     let request = a
         .iter()
@@ -160,8 +176,7 @@ fn 根有活跃目标不退订时子线程也保留() {
     let (mut m, mut mock) = setup();
     spawn(&mut m, &mut mock, P, T, C, "派生1", CT);
     apply(&mut m, mock.turn_completed(C, CT, "completed"));
-    let token = m.token(P).unwrap();
-    parent_completed(&mut m);
+    let token = scheduled(&parent_completed(&mut m), P);
     m.record(P).goal_active = true;
     let a = apply(
         &mut m,
@@ -353,13 +368,20 @@ fn has_rpc(actions: &[Action], method: &str, thread: &str) -> bool {
     actions.iter().any(|a| matches!(a, Action::Request(c) if c.method == method && c.params.as_ref().is_some_and(|p| p["threadId"] == thread)))
 }
 
-fn pending_release() -> (Machine, SubagentMock, RequestContext) {
+/// 根与子线程的退订都已发出：按父、子顺序返回两个请求。
+fn releasing() -> (Machine, SubagentMock, [RequestContext; 2]) {
     let (mut m, mut mock) = setup();
     spawn(&mut m, &mut mock, P, T, C, "派生1", CT);
     apply(&mut m, mock.turn_completed(C, CT, "completed"));
     let a = release_root(&mut m);
     assert_eq!(unsubscribed(&a), vec![P.to_owned(), C.to_owned()]);
-    (m, mock, rpc(&a, "thread/unsubscribe", C))
+    (m, mock, [P, C].map(|t| rpc(&a, "thread/unsubscribe", t)))
+}
+
+fn pending_release() -> (Machine, SubagentMock, RequestContext) {
+    let (mut m, mock, [parent, child]) = releasing();
+    reply(&mut m, &parent, Ok(json!({"status":"unsubscribed"})));
+    (m, mock, child)
 }
 
 fn released() -> (Machine, SubagentMock) {
@@ -411,7 +433,7 @@ fn 已释放子线程在客户端恢复期间及成功接管后不补退() {
 }
 
 #[test]
-fn 已释放子线程客户端恢复失败或超时后才补退() {
+fn 已释放子线程客户端恢复失败或超时_断开后才补退() {
     for shared in [false, true] {
         for outcome in ["失败", "超时", "传输失败", "迟到丢弃", "迟到淘汰"] {
             let (mut m, _) = released();
@@ -424,6 +446,19 @@ fn 已释放子线程客户端恢复失败或超时后才补退() {
             assert!(unsubscribed(&a).is_empty());
             let error = json!({"message":outcome});
             let deadline = std::time::Instant::now();
+            if outcome.starts_with("迟到") {
+                // 迟到登记只会在超时之后退役。
+                let a = apply(
+                    &mut m,
+                    Event::TimedOut {
+                        context: resume.clone(),
+                        tag: 20,
+                        deadline,
+                        error: error.clone(),
+                    },
+                );
+                assert!(unsubscribed(&a).is_empty(), "{outcome}");
+            }
             let event = match outcome {
                 "失败" => Event::Reply {
                     context: resume,
@@ -445,8 +480,12 @@ fn 已释放子线程客户端恢复失败或超时后才补退() {
                     deadline,
                 },
             };
-            let a = apply(&mut m, event);
-            assert_eq!(unsubscribed(&a), [C]);
+            let mut a = apply(&mut m, event);
+            drive_unsubscriptions(&mut m, &mut a);
+            assert!(unsubscribed(&a).is_empty(), "客户端还连着：{outcome}");
+            let mut a = apply(&mut m, Event::Disconnected { conn: 1 });
+            drive_unsubscriptions(&mut m, &mut a);
+            assert_eq!(unsubscribed(&a), [C], "{outcome}");
         }
     }
 }
@@ -1017,21 +1056,14 @@ fn 普通独立子线程退订同样登记_自身恢复成功与原父复用一�
     assert!(has_rpc(&a, "turn/start", C));
     let start = rpc(&a, "turn/start", C);
     reply(&mut m, &start, Ok(json!({"turn":{"id":"独立轮"}})));
-    let token = m.token(C).unwrap();
-    apply(
+    let a = apply(
         &mut m,
         notify(
             "turn/completed",
             json!({"threadId":C,"turn":{"id":"独立轮","status":"completed"}}),
         ),
     );
-    let a = apply(
-        &mut m,
-        Event::Timer {
-            token,
-            kind: TimerKind::Unsubscribe,
-        },
-    );
+    let a = fire(&mut m, &scheduled(&a, C));
     let unsub = rpc(&a, "thread/unsubscribe", C);
     reply(&mut m, &unsub, Ok(json!({"status":"unsubscribed"})));
     assert!(m.relations.aux.released.contains_key(C));
@@ -1505,7 +1537,6 @@ fn independent_child_before_unsubscribe() -> (Machine, SubagentMock, ClaimToken)
     let resumed = resume_ok(&mut m, &rpc(&a, "thread/resume", C));
     let start = rpc(&resumed, "turn/start", C);
     reply(&mut m, &start, Ok(json!({"turn":{"id":"独立轮"}})));
-    let token = m.token(C).unwrap();
     let a = apply(
         &mut m,
         notify(
@@ -1513,7 +1544,7 @@ fn independent_child_before_unsubscribe() -> (Machine, SubagentMock, ClaimToken)
             json!({"threadId":C,"turn":{"id":"独立轮","status":"completed"}}),
         ),
     );
-    assert!(a.iter().any(|a|matches!(a,Action::Schedule {token:scheduled,kind:TimerKind::Unsubscribe,..} if *scheduled == token)));
+    let token = scheduled(&a, C);
     assert!(!m.claims.contains_key(C));
     assert!(m.records[C].subscribed);
     (m, mock, token)
@@ -1585,12 +1616,10 @@ fn 父运行先登记后旧子退订计时器不得摘订_复用事件可达且�
     // v1 跟进不单凭线程血缘授予新轮归属；这里核对子事件确实到达 broker 的观察层。
     apply(&mut m, mock.turn_completed(C, "复用子轮", "completed"));
     let a = apply(&mut m, mock.turn_completed(P, "复用父轮", "completed"));
-    assert!(
-        has_rpc(&a, "thread/unsubscribe", C),
-        "祖先运行结束后自动补退，不依赖子线程再来事件"
-    );
+    // 祖先运行结束后自动补退，不依赖子线程再来事件。
+    let a = fire(&mut m, &scheduled(&a, C));
+    assert_eq!(unsubscribed(&a), [C]);
     assert!(!m.records[C].subscribed);
-    assert!(m.relations.aux.deferred_child_unsubscribes.is_empty());
     reply(
         &mut m,
         &rpc(&a, "thread/unsubscribe", C),
@@ -1628,8 +1657,8 @@ fn 未完成发现保护普通子退订_发现结束后补退() {
         },
     );
     assert!(!m.relations.discoveries.contains_key(&discovery));
-    assert!(has_rpc(&a, "thread/unsubscribe", C));
-    assert!(m.relations.aux.deferred_child_unsubscribes.is_empty());
+    let a = fire(&mut m, &scheduled(&a, C));
+    assert_eq!(unsubscribed(&a), [C]);
 }
 
 #[test]
@@ -1637,14 +1666,8 @@ fn 延后退订遇到新认领或关闭不遗留也不作用于新运行() {
     for shutdown in [false, true] {
         let (mut m, _, old) = independent_child_before_unsubscribe();
         start_again(&mut m, "父复用运行", 21);
-        apply(
-            &mut m,
-            Event::Timer {
-                token: old,
-                kind: TimerKind::Unsubscribe,
-            },
-        );
-        assert!(m.relations.aux.deferred_child_unsubscribes.contains_key(C));
+        let a = fire(&mut m, &old);
+        assert!(unsubscribed(&a).is_empty());
         let a = if shutdown {
             apply(&mut m, Event::Shutdown)
         } else {
@@ -1657,7 +1680,8 @@ fn 延后退订遇到新认领或关闭不遗留也不作用于新运行() {
             )
         };
         assert!(!has_rpc(&a, "thread/unsubscribe", C));
-        assert!(m.relations.aux.deferred_child_unsubscribes.is_empty());
+        assert!(unsubscribe_tokens(&a).iter().all(|t| t.thread_id != C));
+        assert!(unsubscribed(&fire(&mut m, &old)).is_empty());
         if !shutdown {
             assert!(m.claims.contains_key(C));
         }
@@ -1825,7 +1849,6 @@ fn 父先结束而无绑定子轮仍活动_初次退订与补退都等子轮完�
                 },
             );
             assert!(!has_rpc(&a, "thread/unsubscribe", C));
-            assert!(m.relations.aux.deferred_child_unsubscribes.contains_key(C));
         }
         // 不给新子轮授予运行绑定，关系层成员需求不能替代观察轮次保护。
         apply(&mut m, mock.turn_started(C, "无绑定复用子轮"));
@@ -1851,23 +1874,25 @@ fn 父先结束而无绑定子轮仍活动_初次退订与补退都等子轮完�
         }
         assert!(m.records[C].subscribed);
         assert!(m.relations.attachments[C].valid);
-        assert!(m.relations.aux.deferred_child_unsubscribes.contains_key(C));
         let a = apply(&mut m, Event::Connected { conn: 99 });
         assert!(
             !has_rpc(&a, "thread/unsubscribe", C),
             "无关事件复查不能重复或提前退订"
         );
+        assert!(unsubscribe_tokens(&a).iter().all(|t| t.thread_id != C));
         let a = apply(
             &mut m,
             mock.turn_completed(C, "无绑定复用子轮", "completed"),
         );
+        let a = fire(&mut m, &scheduled(&a, C));
         assert_eq!(
             unsubscribed(&a),
             vec![C.to_owned()],
             "子轮完成后恰好补退一次"
         );
         assert!(!m.records[C].subscribed);
-        assert!(m.relations.aux.deferred_child_unsubscribes.is_empty());
+        let a = apply(&mut m, Event::Connected { conn: 98 });
+        assert!(unsubscribe_tokens(&a).iter().all(|t| t.thread_id != C));
     }
 }
 
@@ -1887,19 +1912,13 @@ fn 两个延后项同一步解除保护_仅剩一个名额时逐个补退并保�
         &mut vec![],
     );
     for child in [C, other] {
-        let a = apply(
-            &mut m,
-            Event::Timer {
-                token: ClaimToken {
-                    thread_id: child.into(),
-                    claim_id: old.claim_id,
-                },
-                kind: TimerKind::Unsubscribe,
-            },
-        );
+        let token = ClaimToken {
+            thread_id: child.into(),
+            claim_id: old.claim_id,
+        };
+        let a = fire(&mut m, &token);
         assert!(!has_rpc(&a, "thread/unsubscribe", child));
     }
-    assert_eq!(m.relations.aux.deferred_child_unsubscribes.len(), 2);
     // 两个候选都还没有退订责任，构造已有责任占用 1023 个名额的边界。
     m.relations.aux.released.remove(C).unwrap();
     let (seed, _) = released();
@@ -1910,9 +1929,13 @@ fn 两个延后项同一步解除保护_仅剩一个名额时逐个补退并保�
             .released
             .insert(format!("保留{i}"), entry.clone());
     }
-    let a = apply(&mut m, mock.turn_completed(P, "复用父轮", "completed"));
+    let ended = apply(&mut m, mock.turn_completed(P, "复用父轮", "completed"));
+    let mut a = Vec::new();
+    for child in [C, other] {
+        a.extend(fire(&mut m, &scheduled(&ended, child)));
+    }
     let sent = unsubscribed(&a);
-    assert_eq!(sent.len(), 1, "仅剩一个名额，同一步只能发一个退订");
+    assert_eq!(sent.len(), 1, "仅剩一个名额，只能发一个退订");
     let first = &sent[0];
     let second = if first == C { other } else { C };
     assert!(m.relations.aux.released.contains_key(first));
@@ -1920,12 +1943,6 @@ fn 两个延后项同一步解除保护_仅剩一个名额时逐个补退并保�
         m.relations.aux.released.len(),
         crate::relations::MAX_ATTACHMENTS
     );
-    assert_eq!(m.relations.aux.deferred_child_unsubscribes.len(), 1);
-    assert!(m
-        .relations
-        .aux
-        .deferred_child_unsubscribes
-        .contains_key(second));
     assert!(m.records[second].subscribed);
     let first_request = rpc(&a, "thread/unsubscribe", first);
     let a = apply(&mut m, Event::Connected { conn: 99 });
@@ -1938,6 +1955,7 @@ fn 两个延后项同一步解除保护_仅剩一个名额时逐个补退并保�
         crate::relations::MAX_ATTACHMENTS
     );
     let a = reply(&mut m, &first_request, Ok(json!({"status":"notLoaded"})));
+    let a = fire(&mut m, &scheduled(&a, second));
     assert_eq!(
         unsubscribed(&a),
         vec![second.to_owned()],
@@ -1948,77 +1966,360 @@ fn 两个延后项同一步解除保护_仅剩一个名额时逐个补退并保�
         crate::relations::MAX_ATTACHMENTS
     );
     assert!(m.relations.aux.released.contains_key(second));
-    assert!(m.relations.aux.deferred_child_unsubscribes.is_empty());
     for i in 0..crate::relations::MAX_ATTACHMENTS - 1 {
         assert_eq!(m.relations.aux.released[&format!("保留{i}")], entry);
     }
 }
 
 #[test]
-fn 延后退订在失去订阅记录缺失或记录淘汰时立即清理() {
-    for cause in 0..3 {
-        let (mut m, _, old) = independent_child_before_unsubscribe();
-        start_again(&mut m, "父保护运行", 60);
-        apply(
-            &mut m,
-            Event::Timer {
-                token: old,
-                kind: TimerKind::Unsubscribe,
-            },
-        );
-        assert!(m.relations.aux.deferred_child_unsubscribes.contains_key(C));
+fn 受保护的待退订_卸载后不再退_记录缺失或历史再多也恰好退一次() {
+    for cause in ["卸载", "记录缺失", "历史过多"] {
+        let (mut m, mut mock, old) = independent_child_before_unsubscribe();
+        reuse_parent(&mut m, &mut mock);
+        assert!(unsubscribed(&fire(&mut m, &old)).is_empty());
         match cause {
-            0 => m.records.get_mut(C).unwrap().subscribed = false,
-            1 => {
+            "卸载" => {
+                apply(&mut m, notify("thread/closed", json!({"threadId":C})));
+            }
+            "记录缺失" => {
                 m.records.remove(C);
             }
             _ => {
-                for i in 0..MAX_HISTORY {
+                for i in 0..MAX_HISTORY + 1 {
                     m.record(&format!("待淘汰历史{i}"));
                 }
+                apply(&mut m, Event::Connected { conn: 99 });
+                assert!(!m.records.contains_key("待淘汰历史0"), "淘汰确实发生");
             }
         }
-        let a = apply(&mut m, Event::Connected { conn: 99 });
-        assert!(!has_rpc(&a, "thread/unsubscribe", C));
-        assert!(
-            m.relations.aux.deferred_child_unsubscribes.is_empty(),
-            "清理不等待下一步事件"
-        );
-        if cause == 2 {
-            assert!(!m.records.contains_key(C));
-        }
+        let mut ended = apply(&mut m, mock.turn_completed(P, "复用父轮", "completed"));
+        // 普通记录没了，关系层仍知道这次恢复没有交还，当步补退。
+        let immediate = usize::from(cause == "记录缺失");
+        assert_eq!(unsubscribed(&ended).len(), immediate, "{cause}");
+        drive_unsubscriptions(&mut m, &mut ended);
+        let mut sent = unsubscribed(&ended);
+        sent.retain(|thread| thread == C);
+        assert_eq!(sent.len(), usize::from(cause != "卸载"), "{cause}");
     }
 }
 
 #[test]
-fn 延后退订的旧代号不能退掉已结束的新认领订阅() {
-    let (mut m, _, old) = independent_child_before_unsubscribe();
-    start_again(&mut m, "父保护运行", 61);
-    apply(
+fn 旧唤醒不能退掉重新接手后的订阅() {
+    let (mut m, mut mock, old) = independent_child_before_unsubscribe();
+    reuse_parent(&mut m, &mut mock);
+    assert!(unsubscribed(&fire(&mut m, &old)).is_empty());
+    let ended = apply(&mut m, mock.turn_completed(P, "复用父轮", "completed"));
+    let current = scheduled(&ended, C);
+    assert_ne!(current, old);
+    assert!(unsubscribed(&fire(&mut m, &old)).is_empty(), "旧唤醒无效");
+    assert!(m.records[C].subscribed);
+    assert_eq!(unsubscribed(&fire(&mut m, &current)), [C]);
+}
+
+#[test]
+fn 等子线程挂回期间父线程被客户端退订_开工前重新恢复() {
+    for settled in [true, false] {
+        let (mut m, _) = released();
+        // 父线程由另一个客户端恢复着，开工时可以直接用，只需等子线程。
+        let a = apply(
+            &mut m,
+            client(request(2, 70, "thread/resume", json!({"threadId":P}))),
+        );
+        let parent = Ok(json!({"thread":{"id":P}}));
+        reply(&mut m, &rpc(&a, "thread/resume", P), parent.clone());
+        let a = start_again(&mut m, "等子线程", 71);
+        assert!(!has_rpc(&a, "thread/resume", P));
+        assert!(!has_rpc(&a, "turn/start", P), "还在等子线程");
+        let waiting = a;
+        let a = apply(
+            &mut m,
+            client(request(2, 72, "thread/unsubscribe", json!({"threadId":P}))),
+        );
+        if settled {
+            let dropped = rpc(&a, "thread/unsubscribe", P);
+            reply(&mut m, &dropped, Ok(json!({"status":"unsubscribed"})));
+        }
+        let a = loaded(&mut m, &waiting);
+        let a = resume_ok(&mut m, &rpc(&a, "thread/resume", C));
+        assert!(!has_rpc(&a, "turn/start", P), "父线程已被退订");
+        let a = reply(&mut m, &rpc(&a, "thread/resume", P), parent);
+        assert!(has_rpc(&a, "turn/start", P));
+    }
+}
+
+#[test]
+fn 子线程先挂回而父恢复已被别人退订_重新恢复后才开工() {
+    let (mut m, _) = released();
+    let first = start_again(&mut m, "父恢复在途", 71);
+    let parent = Ok(json!({"thread":{"id":P}}));
+    let dropped = apply(
         &mut m,
-        Event::Timer {
-            token: old.clone(),
-            kind: TimerKind::Unsubscribe,
-        },
+        client(request(2, 72, "thread/unsubscribe", json!({"threadId":P}))),
     );
-    // 模拟新认领已经结束：此时没有活动认领可兜底，必须核对记录中的代号。
-    m.records.get_mut(C).unwrap().last_claim_id = old.claim_id + 1;
-    let a = apply(&mut m, Event::Connected { conn: 99 });
-    assert!(!has_rpc(&a, "thread/unsubscribe", C));
-    assert!(m.relations.aux.deferred_child_unsubscribes.is_empty());
+    let a = loaded(&mut m, &first);
+    let a = resume_ok(&mut m, &rpc(&a, "thread/resume", C));
+    assert!(!has_rpc(&a, "turn/start", P), "父恢复还没回包");
+    let a = reply(&mut m, &rpc(&first, "thread/resume", P), parent.clone());
+    assert!(!has_rpc(&a, "turn/start", P), "这次恢复已被后面的退订撤销");
+    let done = Ok(json!({"status":"unsubscribed"}));
+    reply(&mut m, &rpc(&dropped, "thread/unsubscribe", P), done);
+    let a = reply(&mut m, &rpc(&a, "thread/resume", P), parent);
+    assert!(has_rpc(&a, "turn/start", P));
+}
+
+#[test]
+fn 等子线程期间父线程连续两次被退订_报错并释放() {
+    let (mut m, _) = released();
+    let first = start_again(&mut m, "父恢复在途", 71);
+    let parent = Ok(json!({"thread":{"id":P}}));
+    reply(&mut m, &rpc(&first, "thread/resume", P), parent.clone());
+    let drop_parent = |m: &mut Machine, id| {
+        let params = json!({"threadId":P});
+        let a = apply(m, client(request(2, id, "thread/unsubscribe", params)));
+        rpc(&a, "thread/unsubscribe", P)
+    };
+    let dropped = drop_parent(&mut m, 72);
+    reply(&mut m, &dropped, Ok(json!({"status":"unsubscribed"})));
+    let a = loaded(&mut m, &first);
+    let a = resume_ok(&mut m, &rpc(&a, "thread/resume", C));
+    let again = rpc(&a, "thread/resume", P);
+    drop_parent(&mut m, 73);
+    let a = reply(&mut m, &again, parent);
+    assert!(!has_rpc(&a, "thread/resume", P), "只补恢复一次");
+    assert!(!has_rpc(&a, "turn/start", P));
+    assert!(sends(&a)
+        .iter()
+        .any(|(conn, message)| *conn == 1 && message["id"] == 71 && message["error"].is_object()));
+    assert!(!m.claims.contains_key(P));
+}
+
+#[test]
+fn 父恢复被别人的恢复接替且随后退订_等到子线程后仍要重新恢复() {
+    const G: &str = "孙线程";
+    const GT: &str = "孙轮";
+    for oversize in [false, true] {
+        let (mut m, mut mock) = setup();
+        spawn(&mut m, &mut mock, P, T, C, "派生1", CT);
+        spawn(&mut m, &mut mock, C, CT, G, "派生2", GT);
+        apply(&mut m, mock.turn_completed(G, GT, "completed"));
+        apply(&mut m, mock.turn_completed(C, CT, "completed"));
+        let a = release_root(&mut m);
+        for thread in [P, C, G] {
+            let done = Ok(json!({"status":"unsubscribed"}));
+            reply(&mut m, &rpc(&a, "thread/unsubscribe", thread), done);
+        }
+        // 直接在中间那层开工，要等它自己和孙线程都挂回。
+        let start = json!({"threadId":C,"input":[]});
+        let waiting = apply(&mut m, client(request(1, 71, "turn/start", start)));
+        let own = json!({"threadId":C});
+        let b = apply(&mut m, client(request(2, 72, "thread/resume", own.clone())));
+        let result = if oversize {
+            Err(oversize::oversize_result("thread/resume", false))
+        } else {
+            Ok(json!({"thread":{"id":C}}))
+        };
+        let kind = oversize.then_some(proto::UpstreamReply::Result);
+        let a = reply_typed(&mut m, &rpc(&waiting, "thread/resume", C), result, kind);
+        assert!(!has_rpc(&a, "turn/start", C), "还在等孙线程");
+        assert!(m.records[C].subscribed, "被接替的恢复也确实订阅了");
+        resume_ok(&mut m, &rpc(&b, "thread/resume", C));
+        let a = apply(&mut m, client(request(2, 73, "thread/unsubscribe", own)));
+        let done = Ok(json!({"status":"unsubscribed"}));
+        reply(&mut m, &rpc(&a, "thread/unsubscribe", C), done);
+        let idle = Ok(json!({"thread":{"id":G,"status":{"type":"idle"}}}));
+        let a = reply(&mut m, &rpc(&waiting, "thread/read", G), idle.clone());
+        let a = reply(&mut m, &rpc(&a, "thread/resume", G), idle);
+        assert!(!has_rpc(&a, "turn/start", C), "订阅已被退掉");
+        let a = resume_ok(&mut m, &rpc(&a, "thread/resume", C));
+        assert!(has_rpc(&a, "turn/start", C));
+    }
+}
+
+#[test]
+fn 补恢复过一次后_最后挂回的正是本线程的新恢复_当步开工() {
+    for oversize in [false, true] {
+        let (mut m, _) = released();
+        let ask = |m: &mut Machine, conn, id, method: &str| {
+            let params = json!({"threadId":C,"input":[]});
+            let a = apply(m, client(request(conn, id, method, params)));
+            let method = method.replace("turn/start", "thread/resume");
+            rpc(&a, &method, C)
+        };
+        let dropped = || Ok(json!({"status":"unsubscribed"}));
+        let barrier = ask(&mut m, 1, 71, "turn/start");
+        let drop1 = ask(&mut m, 2, 72, "thread/unsubscribe");
+        // 回包过大也算恢复成功，同样要看出已被退订撤销。
+        let a = if oversize {
+            let result = Err(oversize::oversize_result("thread/resume", false));
+            reply_typed(&mut m, &barrier, result, Some(proto::UpstreamReply::Result))
+        } else {
+            resume_ok(&mut m, &barrier)
+        };
+        let restored = rpc(&a, "thread/resume", C);
+        reply(&mut m, &drop1, dropped());
+        let third = ask(&mut m, 2, 73, "thread/resume");
+        let a = resume_ok(&mut m, &restored);
+        assert!(!has_rpc(&a, "turn/start", C), "还在等后发的恢复");
+        let drop2 = ask(&mut m, 2, 74, "thread/unsubscribe");
+        let last = ask(&mut m, 2, 75, "thread/resume");
+        resume_ok(&mut m, &third);
+        reply(&mut m, &drop2, dropped());
+        let a = resume_ok(&mut m, &last);
+        assert!(has_rpc(&a, "turn/start", C), "订阅刚刚恢复，可以开工");
+        assert!(!has_rpc(&a, "thread/resume", C));
+        assert!(!sends(&a).iter().any(|(conn, _)| *conn == 1), "没有报错");
+    }
+}
+
+#[test]
+fn 恢复成功但被别人的恢复接替_客户端在线期间不退订() {
+    for oversize in [false, true] {
+        let (mut m, _) = released();
+        let resume = |id, conn| client(request(conn, id, "thread/resume", json!({"threadId":C})));
+        let first = apply(&mut m, resume(70, 2));
+        let second = apply(&mut m, resume(71, 3));
+        let result = if oversize {
+            Err(oversize::oversize_result("thread/resume", false))
+        } else {
+            Ok(json!({"thread":{"id":C}}))
+        };
+        let kind = oversize.then_some(proto::UpstreamReply::Result);
+        reply_typed(&mut m, &rpc(&first, "thread/resume", C), result, kind);
+        resume_ok(&mut m, &rpc(&second, "thread/resume", C));
+        let mut a = apply(&mut m, Event::Disconnected { conn: 3 });
+        drive_unsubscriptions(&mut m, &mut a);
+        assert!(unsubscribed(&a).is_empty(), "连接 2 仍在用");
+        let a = apply(&mut m, Event::Disconnected { conn: 2 });
+        assert_eq!(unsubscribed(&fire(&mut m, &scheduled(&a, C))), [C]);
+    }
+}
+
+#[test]
+fn 关系层补退之后_更早的恢复迟到成功不当作仍订阅() {
+    let (mut m, _) = released();
+    let own = json!({"threadId":C});
+    let a = apply(&mut m, client(request(2, 70, "thread/resume", own)));
+    let resume = rpc(&a, "thread/resume", C);
+    let timed_out = Event::TimedOut {
+        context: resume.clone(),
+        tag: 20,
+        deadline: std::time::Instant::now(),
+        error: json!({"message":"超时"}),
+    };
+    apply(&mut m, timed_out);
+    let a = apply(&mut m, Event::Disconnected { conn: 2 });
+    let unsubscribe = rpc(&a, "thread/unsubscribe", C);
+    assert!(matches!(
+        unsubscribe.operation,
+        Operation::ChildSubscription { .. }
+    ));
+    let late = Event::LateReply {
+        context: resume,
+        result: Ok(json!({"thread":{"id":C}})),
+    };
+    let mut a = apply(&mut m, late);
+    a.extend(reply(
+        &mut m,
+        &unsubscribe,
+        Ok(json!({"status":"unsubscribed"})),
+    ));
+    drive_unsubscriptions(&mut m, &mut a);
+    assert!(unsubscribed(&a).is_empty(), "已经退过");
+    let start = json!({"threadId":C,"input":[]});
+    let a = apply(&mut m, client(request(1, 71, "turn/start", start)));
+    assert!(has_rpc(&a, "thread/resume", C), "须先恢复");
+    assert!(!has_rpc(&a, "turn/start", C));
+}
+
+#[test]
+fn 等子线程期间父线程被退订后又恢复失败_仍要重新恢复() {
+    let (mut m, _) = released();
+    let resume = |id, conn| client(request(conn, id, "thread/resume", json!({"threadId":P})));
+    let parent = Ok(json!({"thread":{"id":P}}));
+    let a = apply(&mut m, resume(70, 2));
+    reply(&mut m, &rpc(&a, "thread/resume", P), parent);
+    let waiting = start_again(&mut m, "等子线程", 71);
     let a = apply(
         &mut m,
-        Event::Timer {
-            token: old,
-            kind: TimerKind::Unsubscribe,
-        },
+        client(request(2, 72, "thread/unsubscribe", json!({"threadId":P}))),
     );
-    assert!(!has_rpc(&a, "thread/unsubscribe", C));
+    let dropped = rpc(&a, "thread/unsubscribe", P);
+    reply(&mut m, &dropped, Ok(json!({"status":"unsubscribed"})));
+    let a = apply(&mut m, resume(73, 3));
+    let failed = Err(json!({"message":"恢复失败"}));
+    reply(&mut m, &rpc(&a, "thread/resume", P), failed);
+    let a = loaded(&mut m, &waiting);
+    let a = resume_ok(&mut m, &rpc(&a, "thread/resume", C));
+    assert!(!has_rpc(&a, "turn/start", P));
+    assert!(has_rpc(&a, "thread/resume", P));
+}
+
+#[test]
+fn 被接替的子线程恢复失败_失败的客户端断开后才退订() {
+    let (mut m, _) = released();
+    let resume = |id, conn| client(request(conn, id, "thread/resume", json!({"threadId":C})));
+    let a = apply(&mut m, resume(70, 2));
+    let first = rpc(&a, "thread/resume", C);
+    let a = apply(&mut m, resume(71, 3));
+    let second = rpc(&a, "thread/resume", C);
+    reply(&mut m, &first, Err(json!({"message":"恢复失败"})));
+    resume_ok(&mut m, &second);
     assert!(m.records[C].subscribed);
-    assert!(
-        m.relations.aux.deferred_child_unsubscribes.is_empty(),
-        "迟到旧计时器不能重新登记延后项"
+    let mut a = apply(&mut m, Event::Disconnected { conn: 3 });
+    drive_unsubscriptions(&mut m, &mut a);
+    assert!(unsubscribed(&a).is_empty(), "连接 2 还连着");
+    let a = apply(&mut m, Event::Disconnected { conn: 2 });
+    assert_eq!(unsubscribed(&fire(&mut m, &scheduled(&a, C))), [C]);
+}
+
+#[test]
+fn 父线程恢复失败后等到子线程_照旧开工不再重复恢复() {
+    let (mut m, _) = released();
+    let a = start_again(&mut m, "父恢复失败", 71);
+    let failed = Err(json!({"message":"恢复失败"}));
+    let after = reply(&mut m, &rpc(&a, "thread/resume", P), failed);
+    assert!(!has_rpc(&after, "turn/start", P), "还在等子线程");
+    let a = loaded(&mut m, &a);
+    let a = resume_ok(&mut m, &rpc(&a, "thread/resume", C));
+    assert!(!has_rpc(&a, "thread/resume", P));
+    assert!(has_rpc(&a, "turn/start", P));
+}
+
+#[test]
+fn 子线程退订失败只由关系层补退() {
+    let (mut m, _, token) = independent_child_before_unsubscribe();
+    let a = fire(&mut m, &token);
+    let unsubscribe = rpc(&a, "thread/unsubscribe", C);
+    let failed = Err(json!({"message":"过载"}));
+    let a = reply(&mut m, &unsubscribe, failed);
+    let own = unsubscribe_tokens(&a)
+        .iter()
+        .filter(|token| token.thread_id == C)
+        .count();
+    assert_eq!(own, 0, "普通退订不再重复排");
+    let compensated = a.iter().any(|a| {
+        matches!(
+            a,
+            Action::Schedule {
+                kind: TimerKind::ChildRetry { .. },
+                ..
+            }
+        )
+    });
+    assert!(compensated || unsubscribed(&a) == [C], "关系层接手补退");
+}
+
+#[test]
+fn 客户端正在恢复的子线程不随根退订() {
+    let (mut m, mut mock) = setup();
+    spawn(&mut m, &mut mock, P, T, C, "派生1", CT);
+    apply(&mut m, mock.turn_completed(C, CT, "completed"));
+    let a = apply(
+        &mut m,
+        client(request(2, 70, "thread/resume", json!({"threadId":C}))),
     );
+    assert!(has_rpc(&a, "thread/resume", C));
+    assert_eq!(unsubscribed(&release_root(&mut m)), [P]);
 }
 
 #[test]

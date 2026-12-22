@@ -158,6 +158,7 @@ impl Machine {
         config.remove(key);
         let mut retry = context.clone();
         retry.resume_retried = true;
+        retry.sent_conn_epoch = None;
         retry
             .params
             .as_mut()

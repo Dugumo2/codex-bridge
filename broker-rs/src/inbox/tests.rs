@@ -36,6 +36,7 @@ fn own(m: &mut Machine, thread: &str) {
             overflowed: false,
             settlement_reply: None,
             pending_detach: None,
+            resume_restored: false,
         },
     );
     m.live_conns.insert(1);
@@ -587,26 +588,19 @@ fn 屏障清理排队后再次卸载不能退订随后审批恢复的订阅() {
                 _ => None,
             })
             .unwrap();
-        let claim_id = barrier.token.as_ref().unwrap().claim_id;
         let (m, released) = step(m, Event::Disconnected { conn: 2 });
         assert!(!m.claims.contains_key("t"));
-        let (m, idle) = step(m, timer(&released));
-        no_unsubscribe(&idle);
+        no_unsubscribe(&released);
         let (m, first_close) = step(m, closed());
         no_unsubscribe(&first_close);
         let (m, recovered) = step(m, success(barrier));
         no_unsubscribe(&recovered);
         let queued = timer(&recovered);
         assert!(m.records["t"].subscribed);
-        assert!(m.records["t"].barrier_cleanup.is_some());
-        assert!(
-            matches!(&queued, Event::Timer { token, .. } if token.thread_id == "t" && token.claim_id != m.records["t"].unsubscribe_id())
-        );
 
         let (mut m, second_close) = step(m, closed());
         no_unsubscribe(&second_close);
         assert!(!m.records["t"].subscribed);
-        assert!(m.records["t"].barrier_cleanup.is_none());
         // 审批恢复不经过客户端接管，也不会创建新认领。审批尚未结束时触发旧计时器。
         let resume = begin_guardian_resume(&mut m, &id);
         assert!(matches!(
@@ -619,12 +613,86 @@ fn 屏障清理排队后再次卸载不能退订随后审批恢复的订阅() {
         ));
         no_unsubscribe(&approving);
         assert!(m.records["t"].subscribed);
-        assert_eq!(m.records["t"].last_claim_id, claim_id);
         assert!(!m.claims.contains_key("t"));
         let (m, fired) = step(m, queued);
         no_unsubscribe(&fired);
         assert!(m.records["t"].subscribed);
-        assert!(m.records["t"].barrier_cleanup.is_none());
+    }
+}
+
+#[test]
+fn 审批恢复失败不退掉客户端自己的订阅() {
+    use crate::claim::{step, Event};
+    for shared in [false, true] {
+        let (m, id) = pending_guardian(shared);
+        let request = ClientRequest {
+            conn: 2,
+            id: json!(42),
+            method: "thread/resume".into(),
+            params: Some(json!({"threadId":"t"})),
+        };
+        let (m, sent) = step(
+            m,
+            Event::ClientRequest {
+                request,
+                run_id: None,
+            },
+        );
+        let resume = sent
+            .into_iter()
+            .find_map(|a| match a {
+                Action::Request(c) if c.method == "thread/resume" => Some(c),
+                _ => None,
+            })
+            .unwrap();
+        let (mut m, _) = step(
+            m,
+            Event::Reply {
+                context: resume,
+                result: Ok(json!({"thread":{"id":"t"}})),
+            },
+        );
+        let approval = begin_guardian_resume(&mut m, &id);
+        let (m, failed) = step(
+            m,
+            Event::Reply {
+                context: approval,
+                result: Err(json!({"code":-32001,"message":"overloaded"})),
+            },
+        );
+        let wakes = |actions: &[Action]| {
+            let is_wake = |a: &&Action| {
+                matches!(
+                    a,
+                    Action::Schedule {
+                        kind: TimerKind::Unsubscribe,
+                        ..
+                    }
+                )
+            };
+            actions.iter().filter(is_wake).count()
+        };
+        assert_eq!(wakes(&failed), 0, "客户端仍在用");
+        assert!(m.records["t"].subscribed);
+        let (m, left) = step(m, Event::Disconnected { conn: 2 });
+        assert_eq!(wakes(&left), 1);
+        let wake = left.into_iter().find_map(|a| match a {
+            Action::Schedule {
+                token,
+                kind: kind @ TimerKind::Unsubscribe,
+                ..
+            } => Some(Event::Timer { token, kind }),
+            _ => None,
+        });
+        let (_, fired) = step(m, wake.unwrap());
+        let targets: Vec<_> = fired
+            .iter()
+            .filter_map(|a| match a {
+                Action::Request(c) if c.method == "thread/unsubscribe" => c.params.clone(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(targets, [json!({"threadId":"t"})]);
     }
 }
 
@@ -719,7 +787,6 @@ fn guardian_override_阶段代号失败重试关闭与退订() {
     m.records.insert(
         "t".into(),
         ThreadRecord {
-            last_claim_id: 77,
             subscribed: true,
             ..Default::default()
         },
@@ -741,7 +808,6 @@ fn guardian_override_阶段代号失败重试关闭与退订() {
     let mut failed = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: first },
-        None,
         Err(json!({"code":-32000,"message":"上游错误"})),
         &mut failed,
     );
@@ -754,7 +820,6 @@ fn guardian_override_阶段代号失败重试关闭与退订() {
     let mut late = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: first },
-        None,
         Ok(json!({})),
         &mut late,
     );
@@ -762,7 +827,6 @@ fn guardian_override_阶段代号失败重试关闭与退订() {
     let mut wrong = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianOverride { op: second },
-        None,
         Ok(json!({})),
         &mut wrong,
     );
@@ -770,7 +834,6 @@ fn guardian_override_阶段代号失败重试关闭与退订() {
     let mut next = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: second },
-        None,
         Ok(json!({})),
         &mut next,
     );
@@ -778,7 +841,6 @@ fn guardian_override_阶段代号失败重试关闭与退订() {
     let mut duplicated = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: second },
-        None,
         Ok(json!({})),
         &mut duplicated,
     );
@@ -786,12 +848,14 @@ fn guardian_override_阶段代号失败重试关闭与退订() {
     let mut done = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianOverride { op: second },
-        None,
         Ok(json!({})),
         &mut done,
     );
     assert_eq!(response(&done, 2)["result"]["duplicate"], false);
-    assert!(done.iter().any(|a| matches!(a,Action::Schedule {token,kind:TimerKind::Unsubscribe,..} if token.claim_id==77)));
+    // 直接调用回包入口不经过步末检查，补一个事件后才排退订。
+    let (next, swept) = crate::claim::step(m, crate::claim::Event::Connected { conn: 9 });
+    m = next;
+    assert!(swept.iter().any(|a| matches!(a,Action::Schedule {token,kind:TimerKind::Unsubscribe,..} if token.thread_id=="t")));
     own(&mut m, "t");
     let id2 = guardian(&mut m, "r2", json!("denied"), &mut Vec::new());
     let keep = resolve(&mut m, 3, &id2, json!({"override":false}));
@@ -1118,7 +1182,6 @@ fn 关闭一次落盘_等待者全部结算_重启不恢复回答() {
     assert!(!late.iter().any(|a| matches!(a, Action::ServerError { .. })));
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: guardian_op },
-        None,
         Ok(json!({})),
         &mut late,
     );
@@ -1252,14 +1315,12 @@ fn guardian_覆盖失败可重试_过期忽略迟到成功() {
     let operation = op(&resolve(&mut m, 1, &id, answer.clone()));
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: operation },
-        None,
         Ok(json!({})),
         &mut Vec::new(),
     );
     let mut failed = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianOverride { op: operation },
-        None,
         Err(json!({"code":-32000,"message":"上游拒绝"})),
         &mut failed,
     );
@@ -1272,7 +1333,6 @@ fn guardian_覆盖失败可重试_过期忽略迟到成功() {
     let mut late = Vec::new();
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: newer },
-        None,
         Ok(json!({})),
         &mut late,
     );
@@ -1420,7 +1480,6 @@ fn 字节缓存覆盖答案合并重试断开终态淘汰及恢复() {
     assert_byte_accounting(&m);
     m.inbox_rpc_reply(
         InboxRpc::GuardianResume { op: operation },
-        None,
         Ok(json!({})),
         &mut Vec::new(),
     );
@@ -1470,7 +1529,7 @@ fn 容量满时与无客户端的拒绝分类完全一致() {
 }
 
 #[test]
-fn guardian_退役_resume_经事实学习后使用当前代号真正退订() {
+fn guardian_退役_resume_经事实学习后真正退订() {
     use crate::claim::{step, Event};
     for retired in ["超时", "过期", "事项已淘汰"] {
         for takeover in ["换代后已释放", "记录已淘汰", "新认领仍在", "计时期间新认领"]
@@ -1503,20 +1562,13 @@ fn guardian_退役_resume_经事实学习后使用当前代号真正退订() {
                     expire(&mut m, &id);
                 }
             }
-            m.records.insert(
-                "t".into(),
-                ThreadRecord {
-                    last_claim_id: 99,
-                    ..Default::default()
-                },
-            );
+            m.records.insert("t".into(), ThreadRecord::default());
             if takeover == "记录已淘汰" {
                 m.records.clear();
             }
             if takeover == "新认领仍在" {
                 own(&mut m, "t");
             }
-            let expected_claim = m.records.get("t").map_or(0, |r| r.last_claim_id);
             // 完整 apply_reply 先学习事实，再分派旧 op。
             let (mut m, actions) = step(
                 m,
@@ -1542,7 +1594,6 @@ fn guardian_退役_resume_经事实学习后使用当前代号真正退订() {
                 continue;
             }
             let token = token.expect("迟到恢复订阅必须安排退订");
-            assert_eq!(token.claim_id, expected_claim);
             if takeover == "计时期间新认领" {
                 own(&mut m, "t");
             }

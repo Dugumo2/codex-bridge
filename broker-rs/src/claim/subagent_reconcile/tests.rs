@@ -134,6 +134,7 @@ pub(crate) fn fixture(count: usize) -> (Machine, ConvergeToken) {
             overflowed: false,
             settlement_reply: None,
             pending_detach: None,
+            resume_restored: false,
         },
     );
     assert!(m.ensure_context(R));
