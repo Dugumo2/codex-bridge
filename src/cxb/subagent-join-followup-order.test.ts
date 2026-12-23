@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { quickDiscoveryRetry, SubagentJoinHarness, SUBAGENT_JOIN_ROOT as P } from "../test-support/subagent-join-harness";
 
-const config = { timeoutMs: 20000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400), wakeVerifyTimeoutMs: 600 };
+const config = { timeoutMs: 20000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400) };
 
 test("未知接收方不入成员表，也不阻塞本运行结束", async () => {
   const h = new SubagentJoinHarness();

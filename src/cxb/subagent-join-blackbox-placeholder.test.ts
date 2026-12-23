@@ -8,7 +8,7 @@ const CHILD = "placeholder-child";
 const HISTORY = "historical-child";
 const CURRENT_OUTPUT = "本运行受管轮结果-占位回归";
 const HISTORY_OUTPUT = "历史运行结果-不得进入本次汇总";
-const convergence = { timeoutMs: 20_000, discoveryTimeoutMs: 1200, ...quickDiscoveryRetry(1200), wakeVerifyTimeoutMs: 1200 };
+const convergence = { timeoutMs: 20_000, discoveryTimeoutMs: 1200, ...quickDiscoveryRetry(1200) };
 
 /** 夹具负责杀超时进程；外层期限同时约束进程退出与输出管道 EOF。 */
 function cli(h: SubagentJoinHarness, args: string[], timeoutMs: number) {

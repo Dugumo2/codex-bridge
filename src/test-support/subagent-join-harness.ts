@@ -90,7 +90,7 @@ process.stdin.on("end", () => process.exit(0));`);
   }
   async observe(ms = 150) { await this.control("barrier"); await Bun.sleep(ms); }
   /** 等待汇总请求或提前结束；后者立即返回，让断言指出真实失败而不是通用超时。 */
-  async reconciliation(timeout = 2000): Promise<any | undefined> {
+  async reconciliation(timeout = 8000): Promise<any | undefined> {
     let request: any;
     await this.until(async () => { request = (await this.starts()).slice(1).find(x => x.params.clientUserMessageId); return !!request || this.ended().length > 0; }, timeout, "功能未实现或汇总未发出").catch(error => {
       if (!String(error).includes("汇总未发出")) throw error;

@@ -33,7 +33,7 @@ function scenario(name: string, body: (h: H) => Promise<void>, timeout = 30000, 
     const h = new SubagentJoinHarness();
     try {
       await h.open({ pageSize: 16 });
-      if (start) await h.start({ cxbConvergence: { timeoutMs: 20000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400), wakeVerifyTimeoutMs: 600 } });
+      if (start) await h.start({ cxbConvergence: { timeoutMs: 20000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400) } });
       await body(h);
     } finally { await h.close(); }
   }, timeout);
@@ -55,7 +55,7 @@ async function finishSummary(h: H, markers: string[], skip = 1) {
 /** 第二次运行：沿用同一父线程开新运行，等它的首轮开始。 */
 async function nextRun(h: H) {
   const response: any = await h.owner.request("turn/start", { threadId: P, input: [{ type: "text", text: "第二次运行" }], model: "original-model", effort: "high",
-    cxbConvergence: { timeoutMs: 20000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400), wakeVerifyTimeoutMs: 600 } });
+    cxbConvergence: { timeoutMs: 20000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400) } });
   h.runId = response.runId;
   await h.until(async () => {
     const turns = (await h.state()).threads.root.turns; h.firstTurn = turns.at(-1)?.id ?? "";

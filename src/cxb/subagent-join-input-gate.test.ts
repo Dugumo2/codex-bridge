@@ -7,7 +7,7 @@ for (const automatic of [false, true]) {
     const h = new SubagentJoinHarness();
     try {
       await h.open({ pageSize: 16 });
-      await h.start({ cxbConvergence: { timeoutMs: 20000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400), wakeVerifyTimeoutMs: 600 } });
+      await h.start({ cxbConvergence: { timeoutMs: 20000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400) } });
       const initial = await h.starts();
       expect(initial).toHaveLength(1);
       expect(typeof initial[0].params.clientUserMessageId).toBe("string");

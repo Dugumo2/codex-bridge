@@ -18,7 +18,9 @@ function scenario(id: string, name: string, body: (h: H) => Promise<void>, timeo
     const h = new SubagentJoinHarness(); let setup = false, error: unknown;
     try {
       await h.open({ pageSize: 16 });
-      await h.start({ cxbConvergence: { timeoutMs: ["E05", "E06", "E19"].includes(id) ? 1500 : id === "E09" ? 180000 : 20000, discoveryTimeoutMs: id === "E09" ? 20000 : 400, ...(id === "E09" ? {} : quickDiscoveryRetry(400)), wakeVerifyTimeoutMs: name.startsWith("超大批次") ? 20000 : 600 } });
+      await h.start({ cxbConvergence: { timeoutMs: ["E05", "E06", "E19"].includes(id) ? 1500 : id === "E09" ? 180000 : 20000, discoveryTimeoutMs: id === "E09" ? 20000 : 400, ...(id === "E09" ? {} : quickDiscoveryRetry(400)),
+        // 只有验证「开轮结果不明」的用例要它尽快到期；其余沿用默认值，机器卡顿时不会误判。
+        ...(id === "E10u" ? { wakeVerifyTimeoutMs: 600 } : {}) } });
       setup = true; await body(h);
     }
     catch (e) { error = e; throw e; }
@@ -37,7 +39,7 @@ async function held(h: H) {
   expect(h.ended(), "父结束不能提前 ended").toHaveLength(0);
   const run = await h.record(); expect(run.state).toBe("running"); expect(run.subagentJoin, "子代理收敛门禁应已接线").toBeDefined();
 }
-async function summary(h: H, markers: string[] = [], timeout = 2000) {
+async function summary(h: H, markers: string[] = [], timeout = 8000) {
   const request = await h.reconciliation(timeout);
   expect(request, "协调汇总请求应含唯一 clientUserMessageId；未启用协调时不发请求").toBeDefined();
   expect(request.params.clientUserMessageId).toBeString();

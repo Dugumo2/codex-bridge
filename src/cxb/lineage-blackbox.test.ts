@@ -9,7 +9,7 @@ import { bounded } from "./wait-run";
 
 const OLD = ["old-a", "old-b", "old-archived"];
 const NEW = ["new-a", "new-b"];
-const convergence = { timeoutMs: 20_000, discoveryTimeoutMs: 1200, ...quickDiscoveryRetry(1200), wakeVerifyTimeoutMs: 1200 };
+const convergence = { timeoutMs: 20_000, discoveryTimeoutMs: 1200, ...quickDiscoveryRetry(1200) };
 const ids = (children: any[] | undefined) => (children ?? []).map(child => child.threadId).sort();
 const inputText = (request: any): string => (request.params.input ?? []).map((item: any) => item.text ?? "").join("\n");
 

@@ -5,7 +5,7 @@ import { bounded } from "./wait-run";
 
 const CHILD = "subscription-history-child";
 const NEW_CHILD = "subscription-current-child";
-const convergence = { timeoutMs: 30_000, discoveryTimeoutMs: 8000, wakeVerifyTimeoutMs: 2000 };
+const convergence = { timeoutMs: 30_000, discoveryTimeoutMs: 8000 };
 
 async function ended(h: SubagentJoinHarness) {
   await h.until(async () => (await h.record())?.state === "ended", 10_000, "运行没有完成释放");

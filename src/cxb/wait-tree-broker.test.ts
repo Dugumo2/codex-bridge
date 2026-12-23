@@ -4,7 +4,7 @@ import { quickDiscoveryRetry, SubagentJoinHarness, SUBAGENT_JOIN_ROOT as ROOT } 
 import type { TreeView } from "./tree-contracts";
 import { bounded } from "./wait-run";
 
-const convergence = { timeoutMs: 20_000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400), wakeVerifyTimeoutMs: 600 };
+const convergence = { timeoutMs: 20_000, discoveryTimeoutMs: 400, ...quickDiscoveryRetry(400) };
 
 function scenario(name: string, body: (h: SubagentJoinHarness) => Promise<void>, timeout = 45_000) {
   test(`wait --tree 真实 broker：${name}`, async () => {
