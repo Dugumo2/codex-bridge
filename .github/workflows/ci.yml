@@ -214,8 +214,16 @@ jobs:
           bun test "${tests[@]}"
 
   linux:
-    name: Linux 验证
-    runs-on: ubuntu-latest
+    name: Linux ${{ matrix.arch }} 验证
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: ARM64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: never
