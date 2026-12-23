@@ -171,7 +171,8 @@ describe("日志与生命周期真实入口", () => {
     expectOk(await cxb("complete", "wait", "--json", first.threadId));
 
     const logPath = join(workspaceDir(), "runs", `${first.shortId}.log`);
-    await until(() => existsSync(logPath), 10_000, "线程日志未落盘");
+    // 日志由 broker 的写入任务排队落盘，会晚于命令返回；两次运行的结尾都写下后再读，也免得改写时与追加相撞。
+    await until(() => existsSync(logPath) && readFileSync(logPath, "utf8").split(" 运行结束 ").length > 2, 10_000, "两次运行的日志未落盘");
     const raw = readFileSync(logPath, "utf8");
     const lines = raw.trimEnd().split(/\r?\n/);
     const runIds = [...new Set(lines.map((line) => line.split(" ")[1]).filter((id) => /^run-/.test(id)))];
