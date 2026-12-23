@@ -132,7 +132,7 @@ macOS 和 Linux：
 | `cxb run --approval auto -f prompt.md` | 允许使用 MCP 工具和联网搜索 |
 | `cxb review --mode uncommitted` | 审查未提交改动（永远只读） |
 | `cxb run --resume <线程ID> "再检查一下错误处理"` | 同一线程续聊 |
-| `cxb run --detach "长任务……"`，之后 `cxb wait <线程ID>` | 交给 broker 托管，之后等结果 |
+| `cxb run --detach "长任务……"`，之后 `cxb wait <线程ID>` | 交给 broker 托管，之后等结果；打开[主动推送](#主动推送)后不用等，会叫醒 Claude |
 | `cxb inbox`，再 `cxb reply <事项ID> yes` | 回答审批、提问和表单 |
 | `cxb show <线程ID> --log` | 查看完整本地日志 |
 

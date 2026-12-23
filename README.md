@@ -132,7 +132,7 @@ Then ask Claude to delegate, for example "have Codex implement this and review t
 | `cxb run --approval auto -f prompt.md` | Allow MCP tools and web search |
 | `cxb review --mode uncommitted` | Review uncommitted changes (always read-only) |
 | `cxb run --resume <thread-id> "Also check the error handling"` | Continue the same thread |
-| `cxb run --detach "A long task..."`, then `cxb wait <thread-id>` | Host the task in the broker and wait for it later |
+| `cxb run --detach "A long task..."`, then `cxb wait <thread-id>` | Host the task in the broker and wait for it later. With [notifications](#notifications) on, Claude is woken up instead of waiting |
 | `cxb inbox`, then `cxb reply <item-id> yes` | Answer approvals, questions and forms |
 | `cxb show <thread-id> --log` | Show the full local log |
 
