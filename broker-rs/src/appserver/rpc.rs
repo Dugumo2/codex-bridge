@@ -1346,6 +1346,7 @@ mod tests {
         let instance = crate::store::lifecycle::Instance {
             pid: 701,
             created_at: 1,
+            boot_id: None,
         };
         let (_tx, exited) = watch::channel(false);
         m.client.set_private_instance(instance.clone(), exited);
@@ -1375,6 +1376,7 @@ mod tests {
         let instance = crate::store::lifecycle::Instance {
             pid: 702,
             created_at: 2,
+            boot_id: None,
         };
         let (_tx, exited) = watch::channel(false);
         m.client.set_private_instance(instance.clone(), exited);

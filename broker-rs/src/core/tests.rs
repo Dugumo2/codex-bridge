@@ -565,6 +565,96 @@ async fn 存储初始化失败不能把未知生命周期当成空记录开放�
     assert_eq!(request["method"], "thread/read");
 }
 
+/// 起一个等标准输入的进程，返回它和它的身份；关掉标准输入就会退出。
+fn old_private_instance() -> (std::process::Child, crate::store::lifecycle::Instance) {
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = std::process::Command::new("cmd.exe");
+        command
+            .args(["/D", "/C", "set /p x="])
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        command
+    };
+    #[cfg(unix)]
+    let mut command = std::process::Command::new("cat");
+    let child = command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    #[cfg(windows)]
+    let instance = {
+        use std::os::windows::io::AsRawHandle;
+        crate::store::lifecycle::instance_from_handle(child.id(), child.as_raw_handle() as _)
+    };
+    #[cfg(unix)]
+    let instance = crate::store::lifecycle::instance_from_pid(child.id());
+    (child, instance.unwrap())
+}
+
+#[tokio::test(start_paused = true)]
+async fn 旧私有实例在恢复之后才退出也会被发现() {
+    use crate::store::lifecycle::{Attempt, File, Kind, Phase as DiskPhase, Record};
+    let (mut child, instance) = old_private_instance();
+    let record = Record {
+        operation_id: "旧操作".into(),
+        kind: Kind::Archive,
+        thread_id: "P".into(),
+        short_id: "12345678".into(),
+        preview: None,
+        phase: DiskPhase::Forwarded,
+        attempts: vec![Attempt {
+            attempt: 1,
+            finished: false,
+            decided: Some(false),
+            server_kind: "private".into(),
+            instance: Some(instance.clone()),
+        }],
+        created_at: 1,
+        updated_at: 1,
+    };
+    let mut h = Harness::new(false);
+    h.core = h.core.with_store(
+        None,
+        Loaded {
+            lifecycle: Some(Ok(File {
+                records: [("P".to_owned(), record)].into(),
+            })),
+            ..Loaded::default()
+        },
+    );
+    h.core.restore();
+    // 仍在运行时反复查询也不能报退出。
+    tokio::time::sleep(OLD_INSTANCE_POLL * 5).await;
+    while let Ok(message) = h.inbox.try_recv() {
+        assert!(!matches!(
+            message,
+            CoreMsg::App(AppEvent::PrivateInstanceExited { .. })
+        ));
+        h.core.handle(message);
+    }
+
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    let reported = tokio::time::timeout(OLD_INSTANCE_POLL * 5, async {
+        loop {
+            let message = h.inbox.recv().await.unwrap();
+            let done = matches!(
+                &message,
+                CoreMsg::App(AppEvent::PrivateInstanceExited { instance: exited }) if *exited == instance
+            );
+            h.core.handle(message);
+            if done {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(reported.is_ok(), "旧实例退出后应报告");
+}
+
 impl Harness {
     fn new(shared: bool) -> Self {
         let (app_input, inbound) = mpsc::unbounded_channel();

@@ -177,10 +177,12 @@ fn 私有实例本地超时不按共享迟到期限收口() {
     let old = disk::Instance {
         pid: 501,
         created_at: 1,
+        boot_id: None,
     };
     let new = disk::Instance {
         pid: 502,
         created_at: 2,
+        boot_id: None,
     };
     let mut m = private_draining(&old, &new);
     m.clock.mono_ms += crate::stop::LATE_MS;
@@ -596,6 +598,7 @@ fn 重试意图写盘期间旧私有实例退出发送后补写事实() {
     let old = disk::Instance {
         pid: 42,
         created_at: 12,
+        boot_id: None,
     };
     let mut m = Machine::new(false);
     m.lifecycle.instance = Some(old.clone());
@@ -604,6 +607,7 @@ fn 重试意图写盘期间旧私有实例退出发送后补写事实() {
     m.lifecycle.instance = Some(disk::Instance {
         pid: 43,
         created_at: 13,
+        boot_id: None,
     });
     m.lifecycle_request(
         request("broker/threads/archive", 2),
@@ -822,6 +826,7 @@ fn 私有实例退出视为结果确定后普通拒绝可判上游拒绝() {
     let instance = disk::Instance {
         pid: 42,
         created_at: 12,
+        boot_id: None,
     };
     m.lifecycle.instance = Some(instance.clone());
     sent(&mut m);
@@ -848,6 +853,7 @@ fn 私有实例退出后重试按上游已完成文案判完成() {
         let instance = disk::Instance {
             pid: 42,
             created_at: 12,
+            boot_id: None,
         };
         m.lifecycle.instance = Some(instance.clone());
         sent(&mut m);
@@ -932,10 +938,12 @@ fn 传输失败先到后实例退出事件推进排空并解除门禁() {
     let old = disk::Instance {
         pid: 101,
         created_at: 1,
+        boot_id: None,
     };
     let new = disk::Instance {
         pid: 202,
         created_at: 2,
+        boot_id: None,
     };
     let mut m = private_draining(&old, &new);
     let id = m.lifecycle.operations["P"].record.operation_id.clone();
@@ -960,10 +968,12 @@ fn 旧实例退出事件不结算新实例上的尝试() {
     let old = disk::Instance {
         pid: 301,
         created_at: 1,
+        boot_id: None,
     };
     let new = disk::Instance {
         pid: 302,
         created_at: 2,
+        boot_id: None,
     };
     let mut m = Machine::new(false);
     m.lifecycle.instance = Some(old.clone());
@@ -983,10 +993,12 @@ fn 重复实例退出事件不重复回包() {
     let old = disk::Instance {
         pid: 401,
         created_at: 1,
+        boot_id: None,
     };
     let new = disk::Instance {
         pid: 402,
         created_at: 2,
+        boot_id: None,
     };
     let mut m = private_draining(&old, &new);
     let id = m.lifecycle.operations["P"].record.operation_id.clone();
@@ -1844,6 +1856,7 @@ fn 私有实例只有确切退出身份才能结算旧尝试() {
     let instance = disk::Instance {
         pid: 42,
         created_at: 12,
+        boot_id: None,
     };
     m.lifecycle.instance = Some(instance.clone());
     sent(&mut m);
@@ -1852,6 +1865,7 @@ fn 私有实例只有确切退出身份才能结算旧尝试() {
     m.lifecycle_instance_exited(&disk::Instance {
         pid: 42,
         created_at: 13,
+        boot_id: None,
     });
     assert!(!m.lifecycle.operations["P"].record.attempts[0].finished);
     m.lifecycle_instance_exited(&instance);
@@ -2938,6 +2952,7 @@ fn 上游已完成后迟到拒绝或结果未知回包不退回() {
             m.lifecycle.instance = Some(disk::Instance {
                 pid: 501,
                 created_at: 1,
+                boot_id: None,
             });
             sent(&mut m);
             timeout(&mut m, 1);
@@ -2973,6 +2988,7 @@ fn 重启恢复上游已完成后开轮重试和实例退出不退回() {
         m.lifecycle.instance = Some(disk::Instance {
             pid: 501,
             created_at: 1,
+            boot_id: None,
         });
         sent(&mut m);
         upstream(&mut m, 1, Ok(json!({})));
@@ -2981,6 +2997,7 @@ fn 重启恢复上游已完成后开轮重试和实例退出不退回() {
         m.lifecycle.instance = Some(disk::Instance {
             pid: 501,
             created_at: 1,
+            boot_id: None,
         });
         m.lifecycle_restore(Ok(file));
         let mut all = vec![];

@@ -39,6 +39,9 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTDOWN_SETTLE_WAIT: Duration = Duration::from_secs(5);
 const SHUTDOWN_STOP_WAIT: Duration = Duration::from_secs(5);
 
+/// 旧私有 app-server 是否已退出，每隔多久查一次。
+const OLD_INSTANCE_POLL: Duration = Duration::from_secs(2);
+
 /// 进入 core 邮箱的全部消息。
 #[derive(Debug)]
 pub enum CoreMsg {
@@ -167,6 +170,37 @@ pub struct Core {
     phase: Phase,
 }
 
+/// 上一个 broker 被强杀后，它的私有 app-server 要先清理再退出，新 broker 启动时可能还在。
+/// 新 broker 不是它的父进程，收不到退出通知，只能定期查；查到确切退出才报告，否则归档、删除会一直等下去。
+async fn report_old_instance_exits(
+    mut pending: Vec<crate::store::lifecycle::Instance>,
+    mailbox: mpsc::UnboundedSender<CoreMsg>,
+) {
+    while !pending.is_empty() {
+        tokio::time::sleep(OLD_INSTANCE_POLL).await;
+        let checked = tokio::task::spawn_blocking(move || {
+            pending
+                .into_iter()
+                .partition::<Vec<_>, _>(crate::store::lifecycle::instance_exited)
+        })
+        .await;
+        let (exited, running) = match checked {
+            Ok(checked) => checked,
+            Err(error) => {
+                tracing::warn!(%error, "查询旧 app-server 是否退出时出错，不再继续查");
+                return;
+            }
+        };
+        pending = running;
+        for instance in exited {
+            let event = AppEvent::PrivateInstanceExited { instance };
+            if mailbox.send(CoreMsg::App(event)).is_err() {
+                return;
+            }
+        }
+    }
+}
+
 impl Core {
     pub fn new(
         config: CoreConfig,
@@ -249,8 +283,18 @@ impl Core {
 
     fn restore(&mut self) {
         let loaded = std::mem::take(&mut self.loaded);
-        self.machine
-            .lifecycle_restore(loaded.lifecycle.unwrap_or_else(|| Ok(Default::default())));
+        let lifecycle = loaded.lifecycle.unwrap_or_else(|| Ok(Default::default()));
+        let old_instances = lifecycle
+            .as_ref()
+            .map(crate::store::lifecycle::unfinished_instances)
+            .unwrap_or_default();
+        if !old_instances.is_empty() {
+            tokio::spawn(report_old_instance_exits(
+                old_instances,
+                self.mailbox.clone(),
+            ));
+        }
+        self.machine.lifecycle_restore(lifecycle);
         self.dispatch(Event::Restore {
             index: loaded.index,
             runs: loaded.runs,

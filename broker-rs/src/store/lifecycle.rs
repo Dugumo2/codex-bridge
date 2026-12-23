@@ -24,6 +24,10 @@ pub enum Phase {
 pub struct Instance {
     pub pid: u32,
     pub created_at: u64,
+    /// Linux 的 `created_at` 从开机算起，重启后可能与别的进程重合，所以另记本次开机的编号；
+    /// 其他平台的创建时间是绝对时间，不写。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +129,7 @@ pub(crate) fn instance_from_handle(
     Some(Instance {
         pid,
         created_at: (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
+        boot_id: None,
     })
 }
 
@@ -194,14 +199,36 @@ pub(crate) fn process_start_time_usec(pid: u32) -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_instance_exited(instance: &Instance, stat: Option<LinuxProcessStat>) -> bool {
-    stat.is_some_and(|stat| matches!(stat.state, 'Z' | 'X'))
-        || stat.is_some_and(|stat| stat.start_time_usec != instance.created_at)
+fn linux_boot_id() -> Option<String> {
+    let text = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let id = text.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+/// 不是同一次开机、进程已终止、或进程号已被别的进程占用，都算退出；读不到就不下结论。
+#[cfg(target_os = "linux")]
+fn linux_instance_exited(
+    instance: &Instance,
+    boot_id: Option<&str>,
+    stat: Option<LinuxProcessStat>,
+) -> bool {
+    let rebooted = matches!((instance.boot_id.as_deref(), boot_id), (Some(a), Some(b)) if a != b);
+    rebooted
+        || stat.is_some_and(|stat| {
+            matches!(stat.state, 'Z' | 'X') || stat.start_time_usec != instance.created_at
+        })
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn instance_from_pid(pid: u32) -> Option<Instance> {
-    process_start_time_usec(pid).map(|created_at| Instance { pid, created_at })
+    process_start_time_usec(pid).map(|created_at| Instance {
+        pid,
+        created_at,
+        #[cfg(target_os = "linux")]
+        boot_id: linux_boot_id(),
+        #[cfg(target_os = "macos")]
+        boot_id: None,
+    })
 }
 
 pub(crate) fn instance_exited(instance: &Instance) -> bool {
@@ -230,17 +257,25 @@ pub(crate) fn instance_exited(instance: &Instance) -> bool {
         if instance.pid == 0 || instance.pid > libc::pid_t::MAX as u32 {
             return true;
         }
-        if unsafe { libc::kill(instance.pid as libc::pid_t, 0) } != 0 {
-            return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        let error = (unsafe { libc::kill(instance.pid as libc::pid_t, 0) } != 0)
+            .then(|| std::io::Error::last_os_error().raw_os_error());
+        if error == Some(Some(libc::ESRCH)) {
+            return true;
         }
+        // 进程号被其他用户的进程占用时 kill 返回 EPERM，但 /proc 里的状态仍可读，照样能认出不是原来的进程。
         #[cfg(target_os = "linux")]
         {
-            linux_instance_exited(instance, read_linux_process_stat(instance.pid))
+            linux_instance_exited(
+                instance,
+                linux_boot_id().as_deref(),
+                read_linux_process_stat(instance.pid),
+            )
         }
         #[cfg(target_os = "macos")]
         {
-            process_start_time_usec(instance.pid)
-                .is_some_and(|created_at| created_at != instance.created_at)
+            error.is_none()
+                && process_start_time_usec(instance.pid)
+                    .is_some_and(|created_at| created_at != instance.created_at)
         }
     }
     #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "linux")))]
@@ -261,6 +296,19 @@ pub(super) fn recover_instances(file: &mut File) {
             }
         }
     }
+}
+
+/// 恢复后仍未确认退出的旧私有实例，去重。
+pub(crate) fn unfinished_instances(file: &File) -> Vec<Instance> {
+    let mut instances = Vec::new();
+    for attempt in file.records.values().flat_map(|record| &record.attempts) {
+        if let Some(instance) = attempt.instance.as_ref().filter(|i| {
+            attempt.server_kind == "private" && !attempt.finished && !instances.contains(*i)
+        }) {
+            instances.push(instance.clone());
+        }
+    }
+    instances
 }
 
 impl Disk {
@@ -371,6 +419,7 @@ mod tests {
                     instance: private.then_some(Instance {
                         pid: u32::MAX,
                         created_at: 1,
+                        boot_id: None,
                     }),
                 }]
             },
@@ -489,11 +538,13 @@ mod tests {
         assert!(!instance_exited(&current));
         assert!(instance_exited(&Instance {
             pid: current.pid,
-            created_at: current.created_at + 1
+            created_at: current.created_at + 1,
+            boot_id: None,
         }));
         assert!(instance_exited(&Instance {
             pid: u32::MAX,
-            created_at: 1
+            created_at: 1,
+            boot_id: None,
         }));
         let mut file = File {
             records: BTreeMap::from([("P".into(), record(Phase::Forwarded, true))]),
@@ -511,16 +562,19 @@ mod tests {
         assert!(!instance_exited(&current));
         assert!(instance_exited(&Instance {
             pid: current.pid,
-            created_at: current.created_at + 1
+            created_at: current.created_at + 1,
+            boot_id: None,
         }));
         assert!(instance_exited(&Instance {
             pid: u32::MAX,
-            created_at: 1
+            created_at: 1,
+            boot_id: None,
         }));
         #[cfg(target_os = "linux")]
         assert!(instance_exited(&Instance {
             pid: libc::pid_t::MAX as u32,
-            created_at: 1
+            created_at: 1,
+            boot_id: None,
         }));
         let mut file = File {
             records: BTreeMap::from([("P".into(), record(Phase::Forwarded, true))]),
@@ -555,17 +609,90 @@ mod tests {
         let instance = Instance {
             pid: 123,
             created_at: 2_000_000,
+            boot_id: None,
         };
         let running = parse_linux_process_stat(&linux_stat_text("worker", 'R', 200), 100).unwrap();
-        assert!(!linux_instance_exited(&instance, Some(running)));
+        assert!(!linux_instance_exited(&instance, None, Some(running)));
         let reused = parse_linux_process_stat(&linux_stat_text("worker", 'R', 300), 100).unwrap();
-        assert!(linux_instance_exited(&instance, Some(reused)));
+        assert!(linux_instance_exited(&instance, None, Some(reused)));
         for state in ['Z', 'X'] {
             let ended =
                 parse_linux_process_stat(&linux_stat_text("worker", state, 200), 100).unwrap();
-            assert!(linux_instance_exited(&instance, Some(ended)));
+            assert!(linux_instance_exited(&instance, None, Some(ended)));
         }
-        assert!(!linux_instance_exited(&instance, None));
+        assert!(!linux_instance_exited(&instance, None, None));
+
+        // 重启后进程号与启动时间恰好相同，只有开机编号能分清；任一边缺编号时仍按启动时间判断。
+        let saved = Instance {
+            boot_id: Some("上次开机".into()),
+            ..instance.clone()
+        };
+        assert!(linux_instance_exited(
+            &saved,
+            Some("本次开机"),
+            Some(running)
+        ));
+        assert!(linux_instance_exited(&saved, Some("本次开机"), None));
+        assert!(!linux_instance_exited(
+            &saved,
+            Some("上次开机"),
+            Some(running)
+        ));
+        assert!(!linux_instance_exited(&saved, None, Some(running)));
+        assert!(!linux_instance_exited(
+            &instance,
+            Some("本次开机"),
+            Some(running)
+        ));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn 实例身份带开机编号且其他用户占用进程号时能认出() {
+        let current = instance_from_pid(std::process::id()).unwrap();
+        assert_eq!(current.boot_id, linux_boot_id());
+        assert!(current.boot_id.is_some());
+        // 1 号进程通常属于 root：普通用户查询它时 kill 返回 EPERM，仍应按启动时间认出不是原来的进程。
+        assert!(instance_exited(&Instance {
+            pid: 1,
+            created_at: u64::MAX,
+            boot_id: linux_boot_id(),
+        }));
+    }
+
+    #[test]
+    fn 未确认退出的私有实例去重且排除已结束与共享尝试() {
+        let instance = |pid| Instance {
+            pid,
+            created_at: 1,
+            boot_id: None,
+        };
+        let attempt = |attempt, kind: &str, finished, pid| Attempt {
+            attempt,
+            finished,
+            decided: Some(finished),
+            server_kind: kind.into(),
+            instance: Some(instance(pid)),
+        };
+        let mut first = record(Phase::Forwarded, true);
+        first.attempts = vec![
+            attempt(1, "private", false, 1),
+            attempt(2, "private", false, 1),
+            attempt(3, "private", true, 2),
+            attempt(4, "shared", false, 3),
+        ];
+        let mut second = record(Phase::Forwarded, true);
+        second.attempts = vec![attempt(1, "private", false, 4)];
+        let file = File {
+            records: BTreeMap::from([("P".into(), first), ("Q".into(), second)]),
+        };
+        assert_eq!(unfinished_instances(&file), vec![instance(1), instance(4)]);
+        let old: Instance = serde_json::from_str(r#"{"pid":1,"createdAt":1}"#).unwrap();
+        assert_eq!(old, instance(1));
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"pid":1,"createdAt":1}"#
+        );
     }
 
     #[test]
