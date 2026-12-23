@@ -639,6 +639,8 @@ describe("主动推送端到端黑盒", () => {
     await h.waitRunPersisted(started.runId, started.shortId);
     await h.killBroker();
     await h.startBroker();
+    // 启动时先改内存、后排队写盘，端点可连接不代表已写完；show 读的是磁盘。
+    await h.waitNotifyPersisted(started.runId, "dropped");
     const shown = await h.showJson(started.shortId);
     expect(shown.notify).toBe("dropped");
     await Bun.sleep(1000);
