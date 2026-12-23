@@ -109,6 +109,7 @@ pub enum ShutdownWait {
 pub struct CoreConfig {
     pub idle_timeout: Duration,
     pub server: ServerInfo,
+    pub workspace: std::path::PathBuf,
 }
 
 #[derive(Debug)]
@@ -873,7 +874,7 @@ impl Core {
         let pending = self.machine.requests.pending.len() + inbox_pending;
         self.send(conn, &proto::response_ok(id, json!({
             "brokerVersion":env!("CARGO_PKG_VERSION"),"protocolVersion":PROTOCOL_VERSION,"epoch":self.epoch,
-            "server":self.config.server,"claims":self.machine.claims.len(),"pending":pending,
+            "server":self.config.server,"workspace":self.config.workspace,"claims":self.machine.claims.len(),"pending":pending,
             "uptimeMs":self.started.elapsed().as_millis() as u64,"survivesParentJob":self.survives_parent_job,"parentJob":self.parent_job_evidence,"storage":storage,"storageReason":self.machine.lifecycle.degraded
         })));
     }

@@ -4,6 +4,29 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。英文版见 [CHANGELOG.md](CHANGELOG.md)。
 
+## [0.8.1] - 2026-12-24
+
+本版一行命令就能装好，不再需要 Rust，并支持 ARM64 Linux。
+
+### 新增
+
+- 每个版本都提供 Windows x64、macOS（Apple 芯片与 Intel）、Linux（x86_64 与 ARM64）的安装包。安装脚本默认下载安装包并核对校验和；`-FromSource`、`--from-source` 仍可从源码编译。
+- 支持 ARM64 Linux。
+- 新增 Claude Code 插件，包含 cxb 技能：在 Claude Code 里运行 `/plugin marketplace add Dugumo2/codex-bridge`，再运行 `/plugin install cxb@codex-bridge`。cxb 命令仍需单独安装。
+- `cxb update` 更新到最新版，`cxb uninstall` 卸载；有任务在运行或等待回应时，两个命令都不会改动文件。
+
+### 变更
+
+- `cxb ls` 默认查 Codex 的线程索引，不再扫描全部会话文件，明显变快；索引为空或带 `--all` 时仍会完整扫描。
+- Windows 版 broker 不再依赖 VC 运行库；Linux 版 broker 不依赖系统的 glibc 版本。
+- 重新安装时会先让空闲的 broker 退出，不用等它自己退出；不再清空安装目录下的 `bin`。
+
+### 修复
+
+- 工作区有子代理线程时，`cxb ls` 显示的线程可能少于 `--limit` 指定的数量。
+- 在 Windows 上，安装目录的路径含中文时，`cxb.cmd` 可能找不到程序。
+- 在 Windows 上，由其他程序运行 `install.ps1` 时，中文输出可能是乱码。
+
 ## [0.8.0] - 2026-12-23
 
 本版让 broker 在运行结束或需要回答时主动叫醒 Claude Code，Windows、macOS、Linux 都可以用。

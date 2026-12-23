@@ -15,7 +15,7 @@
 
 **cxb** 让 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 把活交给 [OpenAI Codex](https://github.com/openai/codex)，结果直接回到同一个会话。可以派任务、审查代码、续聊、回答 Codex 中途的审批和提问，并等 Codex 的子代理全部做完。全部是普通命令，退出码稳定，支持 JSON 输出。
 
-> 当前版本：0.8.0。支持 **Windows、macOS 和 Linux x86_64（含 WSL 2）**。
+> 当前版本：0.8.1。支持 **Windows、macOS 和 Linux（x86_64 与 ARM64，含 WSL 2）**。
 
 ## 为什么需要它
 
@@ -56,71 +56,82 @@ Windows 上 CLI 通过命名管道连接 broker；macOS 和 Linux 上使用数�
 
 ## 前置条件
 
-- Windows 加 PowerShell 7、macOS，或原生 Linux x86_64。x86_64 架构的 WSL 2 在 Bun、Codex、cxb 都用 Linux 版，且安装目录、数据根、工作区都在 Linux 文件系统里时受支持；WSL 1 不支持。
+- Windows 加 PowerShell 7、macOS，或 Linux（x86_64 或 ARM64）。WSL 2 在 Bun、Codex、cxb 都用 Linux 版，且安装目录、数据根、工作区都在 Linux 文件系统里时受支持；WSL 1 不支持。
 - [Bun](https://bun.sh/)（建议用 1.4.5）
-- [Rust](https://rustup.rs/)（编译 broker）
 - [Codex CLI](https://github.com/openai/codex) 0.173 及以上：`npm install -g @openai/codex`，再 `codex login`
 - Linux 还需要 bash，以及 Codex 沙箱用的 bubblewrap（`sudo apt install bubblewrap` 或 `sudo dnf install bubblewrap`）。没装时 Codex 会尝试自带的一份，但在限制非特权用户命名空间的系统（如 Ubuntu 23.10 及以后）上可能用不了。
 
 ## 安装
 
-### Windows
+Windows（PowerShell 7）：
 
 ```powershell
-git clone https://github.com/Dugumo2/codex-bridge.git
-cd codex-bridge
-pwsh -File install.ps1                       # 默认装到 %USERPROFILE%\.cxb
-pwsh -File install.ps1 -Prefix C:\tools\cxb  # 或指定目录
-```
-
-### macOS 和 Linux
-
-默认装到 `~/.cxb`：
-
-```bash
-git clone https://github.com/Dugumo2/codex-bridge.git
-cd codex-bridge
-./install.sh
-```
-
-也可以用 `--prefix` 指定其他目录：
-
-```bash
-./install.sh --prefix ~/tools/cxb
-```
-
-Linux 使用同一个安装脚本。WSL 2 里请把仓库、安装目录、数据根和工作区都放在 Linux 文件系统（例如 `~` 下）；安装脚本会拒绝 `/mnt/` 下的安装目录或仓库，以及经 `/mnt/` 找到的 Windows 侧 `codex`。
-
-安装脚本会编译 broker 正式版、打包 CLI，并在安装目录生成：
-
-| 位置 | 内容 |
-|---|---|
-| `<Prefix>/bin/cxb`（Windows 另有 `cxb.cmd`） | 命令包装 |
-| `<Prefix>/scripts/cxb.js`、`cxb-broker`（Windows 为 `cxb-broker.exe`） | CLI 与 broker |
-| `<Prefix>/prompts/` | 内置模板 |
-| `<Prefix>/skill/cxb/SKILL.md` | 生成的 Claude Code 技能文件（供审阅） |
-
-安装脚本**默认不改 PATH、不注册技能**，结束时会打印加入 PATH 的命令（macOS 和 Linux 上是 `export PATH=...` 与 `fish_add_path ...` 两行）。请给 cxb 单独一个安装目录：重装时其中的 `scripts`、`prompts`、`skill`、`bin` 会整体替换。PATH 生效后（Windows 需新开终端；macOS 和 Linux 执行那行 `export` 或重新加载配置文件，或使用 fish 命令），检查一遍：
-
-```
-cxb doctor
-```
-
-## 在 Claude Code 中使用
-
-注册技能，让 Claude 知道什么时候、怎么调用 cxb。技能文件写到 `<SkillDir>/cxb/SKILL.md`。
-
-Windows：
-
-```powershell
-pwsh -File install.ps1 -SkillDir $env:USERPROFILE\.claude\skills
+pwsh -NoProfile -c "irm https://github.com/Dugumo2/codex-bridge/releases/latest/download/install.ps1 | iex"
 ```
 
 macOS 和 Linux：
 
 ```bash
-./install.sh --skill-dir ~/.claude/skills
+curl -fsSL https://github.com/Dugumo2/codex-bridge/releases/latest/download/install.sh | bash
 ```
+
+安装脚本会下载适合当前系统的安装包，核对校验和，装到 `~/.cxb`（Windows 为 `%USERPROFILE%\.cxb`）：
+
+| 位置 | 内容 |
+|---|---|
+| `bin/cxb`（Windows 另有 `cxb.cmd`） | 命令包装 |
+| `scripts/cxb.js`、`cxb-broker`（Windows 为 `cxb-broker.exe`） | CLI 与 broker |
+| `prompts/` | 内置模板 |
+| `skill/cxb/SKILL.md` | Claude Code 技能文件 |
+
+安装脚本**不改 PATH**，结束时会打印加入 PATH 的命令（macOS 和 Linux 上是 `export PATH=...` 与 `fish_add_path ...` 两行）。PATH 生效后（Windows 需新开终端；macOS 和 Linux 执行那行 `export` 或重新加载配置文件，或使用 fish 命令），检查一遍：
+
+```
+cxb doctor
+```
+
+WSL 2 里请把安装目录、数据根和工作区都放在 Linux 文件系统（例如 `~` 下）；安装脚本会拒绝 `/mnt/` 下的安装目录，以及经 `/mnt/` 找到的 Windows 侧 `codex`。
+
+### 换目录或从源码安装
+
+安装脚本下载成文件后可以带参数运行，完整说明用 `-Help` 或 `--help` 查看。请给 cxb 单独一个安装目录：重装时其中的 `scripts`、`prompts`、`skill` 会整体替换。
+
+| Windows | macOS、Linux | 作用 |
+|---|---|---|
+| `-Prefix <目录>` | `--prefix <目录>` | 安装目录 |
+| `-SkillDir <目录>` | `--skill-dir <目录>` | 同时把技能装到 `<目录>/cxb` |
+| `-FromSource` | `--from-source` | 在克隆下来的仓库里编译安装，需要 [Rust](https://rustup.rs/) |
+
+```bash
+curl -fsSLO https://github.com/Dugumo2/codex-bridge/releases/latest/download/install.sh
+bash install.sh --prefix ~/tools/cxb
+```
+
+```powershell
+irm https://github.com/Dugumo2/codex-bridge/releases/latest/download/install.ps1 -OutFile install.ps1
+pwsh -File install.ps1 -Prefix C:\tools\cxb
+```
+
+### 更新
+
+```
+cxb update
+```
+
+有新版时下载并装到原来的目录，用安装脚本注册过的技能一起更新。有任务在运行或等你回答时不会更新，等它们结束再试。cxb 不会自动检查更新。0.8.0 及更早的版本没有这个命令，重新运行一次安装命令即可，装在其他目录的要带上原来的目录参数。
+
+## 在 Claude Code 中使用
+
+安装技能，让 Claude 知道什么时候、怎么调用 cxb。推荐用插件，在 Claude Code 里依次运行：
+
+```
+/plugin marketplace add Dugumo2/codex-bridge
+/plugin install cxb@codex-bridge
+```
+
+插件只带技能，cxb 命令仍要按上面的方法安装；没装时 Claude 会告诉你怎么装。插件的更新在 `/plugin` 里进行。
+
+不想用插件，就在安装 cxb 时加技能目录参数，例如 `bash install.sh --skill-dir ~/.claude/skills`，Windows 为 `pwsh -File install.ps1 -SkillDir $env:USERPROFILE\.claude\skills`。两种方式选一种，都装会出现两份相同的技能；以前注册过技能的，改用插件前先删掉 `~/.claude/skills/cxb`。
 
 之后直接让 Claude 委派即可，比如「让 Codex 实现这个功能，再审一遍改动」。技能里写明了怎么写任务说明、选参数、把长任务放后台、处理收件箱和核对结果。
 
@@ -135,8 +146,9 @@ macOS 和 Linux：
 | `cxb run --detach "长任务……"`，之后 `cxb wait <线程ID>` | 交给 broker 托管，之后等结果；打开[主动推送](#主动推送)后不用等，会叫醒 Claude |
 | `cxb inbox`，再 `cxb reply <事项ID> yes` | 回答审批、提问和表单 |
 | `cxb show <线程ID> --log` | 查看完整本地日志 |
+| `cxb update` | 更新到最新版 |
 
-全部参数见 `cxb --help`、`cxb <命令> --help`；生成的 `SKILL.md` 详细写了退出码和出错后的处理办法。
+全部参数见 `cxb --help`、`cxb <命令> --help`；技能文件 [`SKILL.md`](plugin/skills/cxb/SKILL.md) 详细写了退出码和出错后的处理办法。
 
 ### 子代理
 
@@ -184,7 +196,7 @@ cxb config notify on
 
 ## 已知限制
 
-- Linux 只支持 x86_64，原生或 WSL 2 都可以；不支持 ARM 的 Linux，也不支持 WSL 1。
+- 不支持 WSL 1。
 - WSL 2 里，安装目录、数据根或工作区不支持放在 `/mnt/`（drvfs）；Windows 与 WSL 不要共用 `CXB_HOME`。
 - 不支持多台主机经 NFS 或其他网络文件系统同时使用同一数据根。
 - cxb 在带 `PrivateTmp=yes` 的 systemd 服务里运行时，它的 `/tmp` 是私有的，服务外的客户端连不上回退套接字。systemd-logind 设 `KillUserProcesses=yes` 时，注销时 broker 也会被结束。
@@ -195,9 +207,13 @@ cxb config notify on
 
 ## 卸载
 
-1. 等 broker 空闲退出（默认 5 分钟），或先对运行中的任务执行 `cxb stop`。
-2. 删除安装目录（默认 `~/.cxb`，Windows 为 `%USERPROFILE%\.cxb`）；注册过技能的删除 `<SkillDir>/cxb`；加过 PATH 的从 PATH 中去掉 `<Prefix>/bin`（shell 配置文件里的 `export PATH` 一项，或你添加的 fish 用户路径）。
-3. `~/.codex-bridge`（Windows 为 `%USERPROFILE%\.codex-bridge`）保存着配置和本地记录，删不删由你决定；Codex 那边的线程不受影响。macOS 和 Linux 上，`/tmp/cxb-<uid>` 可能保存回退套接字与锁文件；broker 退出后可以删除。
+```
+cxb uninstall
+```
+
+删除安装目录里 cxb 的文件和安装脚本注册的技能；有任务在运行或等你回答时不会卸载。PATH 里的 `bin` 目录要自己去掉，插件在 `/plugin` 里卸载。
+
+设置和本地记录默认保留在 `~/.codex-bridge`（Windows 为 `%USERPROFILE%\.codex-bridge`），加 `--purge` 一起删除，不可恢复；Codex 那边的线程不受影响。macOS 和 Linux 上，`/tmp/cxb-<uid>` 可能还有回退套接字与锁文件，卸载后可以删除。
 
 ## 开发
 

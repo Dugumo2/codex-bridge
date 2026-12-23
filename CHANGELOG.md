@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 A Chinese version is available in [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## [0.8.1] - 2026-12-24
+
+This release installs with one command, no longer needs Rust, and supports Linux on ARM64.
+
+### Added
+
+- Every release now provides packages for Windows x64, macOS (Apple silicon and Intel) and Linux (x86_64 and ARM64). The installer downloads the package and checks its checksum by default; `-FromSource` and `--from-source` still build from source.
+- Support for Linux on ARM64.
+- A Claude Code plugin with the cxb skill: run `/plugin marketplace add Dugumo2/codex-bridge`, then `/plugin install cxb@codex-bridge` in Claude Code. The cxb command is still installed separately.
+- `cxb update` updates to the latest release and `cxb uninstall` removes cxb. Neither changes any file while a task is running or waiting for an answer.
+
+### Changed
+
+- `cxb ls` now reads Codex's thread index instead of scanning every session file, which makes it much faster. It still does the full scan when the index is empty or with `--all`.
+- The broker for Windows no longer needs the VC runtime, and the broker for Linux no longer depends on the system's glibc version.
+- Reinstalling asks idle brokers to exit first instead of waiting for them to time out, and no longer clears `bin` in the install directory.
+
+### Fixed
+
+- `cxb ls` could show fewer threads than `--limit` allows when the workspace had sub-agent threads.
+- On Windows, `cxb.cmd` could fail to find the program when the install path contained non-ASCII characters.
+- On Windows, Chinese output from `install.ps1` could be garbled when another program ran it.
+
 ## [0.8.0] - 2026-12-23
 
 This release lets the broker wake up Claude Code when a run ends or needs an answer, on Windows, macOS and Linux.

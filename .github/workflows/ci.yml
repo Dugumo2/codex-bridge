@@ -57,23 +57,8 @@ jobs:
           rustc -V
           cargo -V
 
-      - name: 安装 Bun 1.4.5
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $ProgressPreference = 'SilentlyContinue'
-          $version = '1.4.5'
-          $expected = '815ab45ec7f549abf87e6869584b506eab088e24225683957b7e150b47d6de30'
-          $zip = Join-Path $env:RUNNER_TEMP 'bun-windows-x64.zip'
-          $dest = Join-Path $env:RUNNER_TEMP "bun-$version"
-          $url = "https://github.com/oven-sh/bun/releases/download/bun-v$version/bun-windows-x64.zip"
-          Invoke-WebRequest -Uri $url -OutFile $zip
-          $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $expected) { throw "Bun $version 校验和不匹配：$actual" }
-          Expand-Archive -Path $zip -DestinationPath $dest -Force
-          $bin = Join-Path $dest 'bun-windows-x64'
-          if (-not (Test-Path (Join-Path $bin 'bun.exe'))) { throw 'Bun 解包结果缺少 bun.exe' }
-          Add-Content -Path $env:GITHUB_PATH -Value $bin
-          & (Join-Path $bin 'bun.exe') --version
+      - name: 安装 Bun
+        uses: ./.github/actions/setup-bun
 
       - name: 检查 Rust 格式
         working-directory: broker-rs
@@ -152,24 +137,8 @@ jobs:
           rustc -V
           cargo -V
 
-      - name: 安装 Bun 1.4.5
-        run: |
-          version=1.4.5
-          case "$(uname -m)" in
-            arm64) asset=bun-darwin-aarch64; expected=b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10 ;;
-            x86_64) asset=bun-darwin-x64; expected=a4972e778cce4b6a194d7d289f326aa61576d71d80b7a53e9da2f3739566e5fd ;;
-            *) echo "不支持的架构：$(uname -m)" >&2; exit 1 ;;
-          esac
-          zip="$RUNNER_TEMP/$asset.zip"
-          curl -fsSL -o "$zip" "https://github.com/oven-sh/bun/releases/download/bun-v$version/$asset.zip"
-          actual=$(shasum -a 256 "$zip" | cut -d' ' -f1)
-          if [ "$actual" != "$expected" ]; then echo "Bun $version 校验和不匹配：$actual" >&2; exit 1; fi
-          dest="$RUNNER_TEMP/bun-$version"
-          mkdir -p "$dest"
-          unzip -q -o "$zip" -d "$dest"
-          test -x "$dest/$asset/bun" || { echo "Bun 解包结果缺少 bun" >&2; exit 1; }
-          echo "$dest/$asset" >> "$GITHUB_PATH"
-          "$dest/$asset/bun" --version
+      - name: 安装 Bun
+        uses: ./.github/actions/setup-bun
 
       # 格式与类型检查与平台无关，只在 Windows 作业里跑。
       - name: 运行 Rust 静态检查
@@ -221,14 +190,18 @@ jobs:
         include:
           - arch: x86_64
             runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
           - arch: ARM64
             runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: never
-      # 与 Windows 作业同一 Rust 版本；目标三元组随运行器架构。
       RUST_TOOLCHAIN: "1.98.1"
+      # 发布的 Linux 版是 musl 静态编译，这里编同样的目标来检查。
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+      CXB_BROKER_BIN: ${{ github.workspace }}/broker-rs/target/${{ matrix.target }}/debug/cxb-broker
     defaults:
       run:
         shell: bash
@@ -242,29 +215,13 @@ jobs:
 
       - name: 配置 Rust 工具链
         run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -c clippy --no-self-update
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -c clippy -t "$CARGO_BUILD_TARGET" --no-self-update
           rustup default "$RUST_TOOLCHAIN"
           rustc -V
           cargo -V
 
-      - name: 安装 Bun 1.4.5
-        run: |
-          version=1.4.5
-          case "$(uname -m)" in
-            x86_64) asset=bun-linux-x64; expected=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb ;;
-            aarch64) asset=bun-linux-aarch64; expected=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84 ;;
-            *) echo "不支持的架构：$(uname -m)" >&2; exit 1 ;;
-          esac
-          zip="$RUNNER_TEMP/$asset.zip"
-          curl -fsSL -o "$zip" "https://github.com/oven-sh/bun/releases/download/bun-v$version/$asset.zip"
-          actual=$(shasum -a 256 "$zip" | cut -d' ' -f1)
-          if [ "$actual" != "$expected" ]; then echo "Bun $version 校验和不匹配：$actual" >&2; exit 1; fi
-          dest="$RUNNER_TEMP/bun-$version"
-          mkdir -p "$dest"
-          unzip -q -o "$zip" -d "$dest"
-          test -x "$dest/$asset/bun" || { echo "Bun 解包结果缺少 bun" >&2; exit 1; }
-          echo "$dest/$asset" >> "$GITHUB_PATH"
-          "$dest/$asset/bun" --version
+      - name: 安装 Bun
+        uses: ./.github/actions/setup-bun
 
       # 格式与类型检查与平台无关，只在 Windows 作业里跑。
       - name: 运行 Rust 静态检查
@@ -283,8 +240,6 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: 运行 src/cxb 分片测试
-        env:
-          CXB_BROKER_BIN: ${{ github.workspace }}/broker-rs/target/debug/cxb-broker
         run: bun run test:shards --log-dir "${{ runner.temp }}/shard-logs"
 
       # 分片日志留在运行器上、跑完即丢；失败时把失败用例前的输出打到 CI 日志里，便于定位断言与报错。

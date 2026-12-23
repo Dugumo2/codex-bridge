@@ -341,14 +341,14 @@ describe("子代理树选项", () => {
 });
 
 describe("帮助与选项表", () => {
-  const names: CommandName[] = ["run", "review", "show", "ls", "inbox", "reply", "wait", "stop", "rm", "config", "doctor"];
+  const names: CommandName[] = ["run", "review", "show", "ls", "inbox", "reply", "wait", "stop", "rm", "config", "doctor", "update", "uninstall"];
   const expectedFlags: Record<CommandName, string[]> = {
     run: ["--converge-timeout", "--stall-timeout", "--upstream-error-policy", "--mcp", "--no-mcp", "--file", "--resume", "--continue", "--run", "--template", "--goal", "--budget", "--memory", "--detach"],
     review: ["--converge-timeout", "--stall-timeout", "--upstream-error-policy", "--mcp", "--no-mcp", "--mode", "--ref", "--base", "--resume"], show: ["--tail", "--log", "--follow", "--server", "--limit", "--full", "--tree"],
     ls: ["--all", "--limit", "--local"], inbox: ["--kind", "--all", "--limit"], reply: [], wait: ["--tree"],
-    stop: ["--abandon", "--clear", "--run"], rm: ["--purge"], config: ["--unset"], doctor: [],
+    stop: ["--abandon", "--clear", "--run"], rm: ["--purge"], config: ["--unset"], doctor: [], update: ["--prepare"], uninstall: ["--purge"],
   };
-  test("总帮助恰好列出十一条命令和全局选项", () => {
+  test("总帮助恰好列出十三条命令和全局选项", () => {
     expect(Object.keys(COMMANDS)).toEqual(names);
     const help = renderHelp();
     for (const name of names) expect(help).toContain(`  ${name}  `);

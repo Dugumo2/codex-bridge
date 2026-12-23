@@ -44,7 +44,7 @@ async function cxb(...args: string[]): Promise<Ran> {
   });
 }
 
-const COMMANDS = ["run", "review", "show", "ls", "inbox", "reply", "wait", "stop", "rm", "config", "doctor"];
+const COMMANDS = ["run", "review", "show", "ls", "inbox", "reply", "wait", "stop", "rm", "config", "doctor", "update", "uninstall"];
 
 describe("cxb 黑盒验收", () => {
   test("--version：stdout 一行 `cxb <版本>`，退出 0，stderr 为空", async () => {
@@ -54,7 +54,7 @@ describe("cxb 黑盒验收", () => {
     expect(r.stderr).toBe("");
   }, TEST_LIMIT_MS);
 
-  test("--help：列出 11 个命令，退出 0", async () => {
+  test("--help：列出 13 个命令，退出 0", async () => {
     const r = await cxb("--help");
     expect(r.code).toBe(0);
     for (const name of COMMANDS) expect(r.stdout).toContain(name);

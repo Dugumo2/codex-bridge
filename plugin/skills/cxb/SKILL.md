@@ -7,6 +7,11 @@ description: 用户要求调用、委派或与 Codex 协作（实现、调研、
 
 cxb 是 Claude 与 Codex 之间的桥：每个工作区（git 顶层目录或当前目录）一个 `cxb-broker`，连接 Codex 的 app-server，负责派任务、托管、待回应事项、停止与归档。命令只有 `cxb`。环境有问题先跑 `cxb doctor`。
 
+找不到 `cxb` 命令时，先看默认安装目录里有没有（`~/.cxb/bin/cxb`），有就用完整路径调用，并告诉用户可以把 `~/.cxb/bin` 加进 PATH。没有就说明要装什么，用户同意后再运行对应的安装命令（需要先有 [Bun](https://bun.sh/) 和 Codex CLI；不要自己换别的下载来源）：
+
+- Windows（PowerShell 7）：`pwsh -NoProfile -c "irm https://github.com/Dugumo2/codex-bridge/releases/latest/download/install.ps1 | iex"`
+- macOS、Linux：`curl -fsSL https://github.com/Dugumo2/codex-bridge/releases/latest/download/install.sh | bash`
+
 ## 1. 分工与授权
 
 - **Claude 当架构师**：用会话里的检索工具（Grep、Glob、语义检索）几分钟内摸清结构，写规划简报；不逐个通读源码，不把实现代码写进提示词——那是 Codex 会重做的活。
@@ -54,7 +59,10 @@ cxb 是 Claude 与 Codex 之间的桥：每个工作区（git 顶层目录或当
 - 普通 `cxb review` 在新建的独立线程上审查；`--resume <线程ID>` 在该线程上追加一轮审查。
 - 模板：`cxb config templates` 列出内置和用户模板（用户模板放数据根目录下的 `templates/<名称>.md`，同名时优先于内置；数据根目录是 `CXB_HOME`，未设时为 `~/.codex-bridge`）；模板建议的沙箱只在没显式给 `-s` 时生效。
 
-<!-- TEMPLATES -->
+| 模板 | 用途 | 建议沙箱 |
+|---|---|---|
+| `collab` | 长任务或自主任务：派任务的协作者在运行中可随时回答你的提问 | （按参数） |
+| `plan-review` | Review an implementation plan against the codebase for gaps, risks, and incorrect assumptions | read-only |
 
 - 服务器档位 `server`（`cxb config server …` 或环境变量 `CXB_SERVER`）：`auto`（默认）在 Codex 桌面应用开着时接入它的服务器，任务在桌面应用里可见、可接手，但别的客户端可能占用同一线程（退出 8），归档、删除结果未知时可能一直待核实；`private` 自起服务器，进程由 broker 回收。批量、并行、无人值守的任务用 `private`。
 
@@ -177,6 +185,8 @@ cxb stop <ID> [--clear] [--run <runId> [--abandon]]
 cxb rm <ID> [--purge]
 cxb config [<键> [值]] [--unset] | cxb config templates
 cxb doctor
+cxb update                      # 更新到最新发布版；有任务在跑时不更新
+cxb uninstall [--purge]         # 卸载；--purge 连同设置和本地记录一起删除
 ```
 
 全局选项（命令前后都可）：`-d <目录>`、`--json`、`-v`、`--timeout <秒>`（默认 3600）、`-m <模型>`、`-r <推理强度>`、`-s <沙箱>`、`--approval <策略>`。`-m`、`-r`、`-s`、`--approval` 只用于 run 和 review，`--timeout` 只用于 run、review、wait。可用模型看 `cxb doctor -v`；`--memory` 允许 Codex 记忆新线程，默认关。
@@ -184,5 +194,5 @@ cxb doctor
 ## 10. 安全边界
 
 - 不把令牌、Cookie、完整环境变量写进提示词或交给 MCP。
-- `cxb rm --purge` 不可恢复。
+- `cxb rm --purge`、`cxb uninstall --purge` 不可恢复；`cxb update`、`cxb uninstall` 只在用户要求时运行。
 - 不逆向 Claude 的内部认证，不读取会话令牌。

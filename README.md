@@ -15,7 +15,7 @@
 
 **cxb** lets [Claude Code](https://docs.anthropic.com/en/docs/claude-code) hand work to [OpenAI Codex](https://github.com/openai/codex) and get the result back in the same session. You can run tasks, review code, continue a thread, answer Codex's approvals and questions, and wait for Codex sub-agents to finish. Everything is plain commands with stable exit codes and JSON output.
 
-> Current version: 0.8.0. Runs on **Windows, macOS, and Linux x86_64 (including WSL 2)**.
+> Current version: 0.8.1. Runs on **Windows, macOS, and Linux (x86_64 and ARM64, including WSL 2)**.
 
 ## Why
 
@@ -56,71 +56,82 @@ On Windows, the CLI reaches the broker through a named pipe. On macOS and Linux 
 
 ## Requirements
 
-- Windows with PowerShell 7, macOS, or native Linux x86_64. WSL 2 on x86_64 is supported when Bun, Codex and cxb are the Linux versions and the install directory, data root and workspace stay in the Linux filesystem; WSL 1 is not supported.
+- Windows with PowerShell 7, macOS, or Linux (x86_64 or ARM64). WSL 2 is supported when Bun, Codex and cxb are the Linux versions and the install directory, data root and workspace stay in the Linux filesystem; WSL 1 is not supported.
 - [Bun](https://bun.sh/) (1.4.5 recommended)
-- [Rust](https://rustup.rs/) (to build the broker)
 - [Codex CLI](https://github.com/openai/codex) 0.173 or later: `npm install -g @openai/codex`, then `codex login`
 - On Linux: bash, and bubblewrap for Codex's sandbox (`sudo apt install bubblewrap` or `sudo dnf install bubblewrap`). Without it, Codex tries a bundled copy, which may not work on systems that restrict unprivileged user namespaces, such as Ubuntu 23.10 and later.
 
 ## Install
 
-### Windows
+Windows (PowerShell 7):
 
 ```powershell
-git clone https://github.com/Dugumo2/codex-bridge.git
-cd codex-bridge
-pwsh -File install.ps1                       # installs to %USERPROFILE%\.cxb by default
-pwsh -File install.ps1 -Prefix C:\tools\cxb  # or a directory of your choice
-```
-
-### macOS and Linux
-
-Installs to `~/.cxb` by default:
-
-```bash
-git clone https://github.com/Dugumo2/codex-bridge.git
-cd codex-bridge
-./install.sh
-```
-
-Or choose another directory with `--prefix`:
-
-```bash
-./install.sh --prefix ~/tools/cxb
-```
-
-On Linux, use the same installer. In WSL 2, keep the repository, install directory, data root and workspace in the Linux filesystem (for example under `~`); the installer refuses `/mnt/` prefixes or repositories and a Windows-side `codex` found through `/mnt/`.
-
-The installer builds the release broker, bundles the CLI, and creates:
-
-| Location | Contents |
-|---|---|
-| `<Prefix>/bin/cxb` (Windows: also `cxb.cmd`) | Command wrappers |
-| `<Prefix>/scripts/cxb.js`, `cxb-broker` (Windows: `cxb-broker.exe`) | The CLI and the broker |
-| `<Prefix>/prompts/` | Built-in templates |
-| `<Prefix>/skill/cxb/SKILL.md` | The generated Claude Code skill (for review) |
-
-The installer **does not change PATH and does not register the skill** unless asked. When it finishes, it prints PATH commands (on macOS and Linux, an `export PATH=...` line and a `fish_add_path ...` line). Use a directory of its own for the install: on reinstall, `scripts`, `prompts`, `skill` and `bin` in it are replaced as a whole. Once PATH is updated (open a new terminal on Windows; on macOS and Linux run the `export` line or reload your profile, or use the fish command), check the setup:
-
-```
-cxb doctor
-```
-
-## Use with Claude Code
-
-Register the skill so Claude knows when and how to call cxb. This writes `<SkillDir>/cxb/SKILL.md`.
-
-Windows:
-
-```powershell
-pwsh -File install.ps1 -SkillDir $env:USERPROFILE\.claude\skills
+pwsh -NoProfile -c "irm https://github.com/Dugumo2/codex-bridge/releases/latest/download/install.ps1 | iex"
 ```
 
 macOS and Linux:
 
 ```bash
-./install.sh --skill-dir ~/.claude/skills
+curl -fsSL https://github.com/Dugumo2/codex-bridge/releases/latest/download/install.sh | bash
 ```
+
+The installer downloads the package for your system, checks its checksum, and installs it to `~/.cxb` (`%USERPROFILE%\.cxb` on Windows):
+
+| Location | Contents |
+|---|---|
+| `bin/cxb` (Windows: also `cxb.cmd`) | Command wrappers |
+| `scripts/cxb.js`, `cxb-broker` (Windows: `cxb-broker.exe`) | The CLI and the broker |
+| `prompts/` | Built-in templates |
+| `skill/cxb/SKILL.md` | The Claude Code skill |
+
+The installer **does not change PATH**. When it finishes, it prints PATH commands (on macOS and Linux, an `export PATH=...` line and a `fish_add_path ...` line). Once PATH is updated (open a new terminal on Windows; on macOS and Linux run the `export` line or reload your profile, or use the fish command), check the setup:
+
+```
+cxb doctor
+```
+
+In WSL 2, keep the install directory, data root and workspace in the Linux filesystem (for example under `~`); the installer refuses `/mnt/` prefixes and a Windows-side `codex` found through `/mnt/`.
+
+### Another directory, or from source
+
+Download the installer to pass options; `-Help` or `--help` lists them all. Use a directory of its own for the install: on reinstall, `scripts`, `prompts` and `skill` in it are replaced as a whole.
+
+| Windows | macOS, Linux | What it does |
+|---|---|---|
+| `-Prefix <dir>` | `--prefix <dir>` | Install directory |
+| `-SkillDir <dir>` | `--skill-dir <dir>` | Also install the skill to `<dir>/cxb` |
+| `-FromSource` | `--from-source` | Build from a clone of this repository; needs [Rust](https://rustup.rs/) |
+
+```bash
+curl -fsSLO https://github.com/Dugumo2/codex-bridge/releases/latest/download/install.sh
+bash install.sh --prefix ~/tools/cxb
+```
+
+```powershell
+irm https://github.com/Dugumo2/codex-bridge/releases/latest/download/install.ps1 -OutFile install.ps1
+pwsh -File install.ps1 -Prefix C:\tools\cxb
+```
+
+### Update
+
+```
+cxb update
+```
+
+When there is a new release, this installs it to the same directory, along with the skill if the installer registered it. It does not update while a task is running or waiting for your answer; try again when it is done. cxb never checks for updates by itself. Versions up to 0.8.0 do not have this command: run the install command again, with the same directory option if you used one.
+
+## Use with Claude Code
+
+Install the skill so Claude knows when and how to call cxb. The plugin is the recommended way. In Claude Code, run:
+
+```
+/plugin marketplace add Dugumo2/codex-bridge
+/plugin install cxb@codex-bridge
+```
+
+The plugin contains only the skill. The cxb command still has to be installed as above; if it is missing, Claude tells you how. Update the plugin from `/plugin`.
+
+Without the plugin, pass the skill directory when you install cxb, for example `bash install.sh --skill-dir ~/.claude/skills`, or `pwsh -File install.ps1 -SkillDir $env:USERPROFILE\.claude\skills` on Windows. Pick one of the two: with both, Claude sees the same skill twice. If you registered the skill before, delete `~/.claude/skills/cxb` before you switch to the plugin.
 
 Then ask Claude to delegate, for example "have Codex implement this and review the diff". The skill tells Claude how to write a brief, pick flags, run long tasks in the background, handle the inbox and check the result.
 
@@ -135,8 +146,9 @@ Then ask Claude to delegate, for example "have Codex implement this and review t
 | `cxb run --detach "A long task..."`, then `cxb wait <thread-id>` | Host the task in the broker and wait for it later. With [notifications](#notifications) on, Claude is woken up instead of waiting |
 | `cxb inbox`, then `cxb reply <item-id> yes` | Answer approvals, questions and forms |
 | `cxb show <thread-id> --log` | Show the full local log |
+| `cxb update` | Update to the latest release |
 
-Run `cxb --help` or `cxb <command> --help` for every option. The generated `SKILL.md` documents exit codes and recovery steps in detail.
+Run `cxb --help` or `cxb <command> --help` for every option. The skill file [`SKILL.md`](plugin/skills/cxb/SKILL.md) documents exit codes and recovery steps in detail.
 
 ### Sub-agents
 
@@ -184,7 +196,7 @@ Data lives in `~/.codex-bridge` (`%USERPROFILE%\.codex-bridge` on Windows; set `
 
 ## Known limitations
 
-- On Linux, only x86_64 is supported, natively or in WSL 2. ARM Linux and WSL 1 are not supported.
+- WSL 1 is not supported.
 - In WSL 2, `/mnt/` (drvfs) is not supported for the install directory, data root or workspace; do not share `CXB_HOME` between Windows and WSL.
 - Do not use the same data root concurrently from multiple hosts over NFS or another network filesystem.
 - When cxb runs inside a systemd service with `PrivateTmp=yes`, its `/tmp` is private, so clients outside the service cannot connect to fallback sockets. With systemd-logind `KillUserProcesses=yes`, logging out also stops the broker.
@@ -195,9 +207,13 @@ Data lives in `~/.codex-bridge` (`%USERPROFILE%\.codex-bridge` on Windows; set `
 
 ## Uninstall
 
-1. Let the broker exit on its own (5 idle minutes by default), or run `cxb stop` on running tasks first.
-2. Delete the install directory (`~/.cxb` by default; `%USERPROFILE%\.cxb` on Windows), `<SkillDir>/cxb` if you registered the skill, and `<Prefix>/bin` from your PATH (the shell profile `export PATH` entry or the fish user path entry you added) if you added it.
-3. `~/.codex-bridge` (`%USERPROFILE%\.codex-bridge` on Windows) holds your settings and local records. Deleting it is up to you; threads on the Codex side are not affected. On macOS and Linux, `/tmp/cxb-<uid>` may hold fallback sockets and lock files; you can delete it after the broker exits.
+```
+cxb uninstall
+```
+
+This removes cxb's files from the install directory and the skill the installer registered. It does nothing while a task is running or waiting for your answer. Remove the `bin` directory from your PATH yourself, and uninstall the plugin from `/plugin`.
+
+Settings and local records stay in `~/.codex-bridge` (`%USERPROFILE%\.codex-bridge` on Windows). Add `--purge` to delete them too; this cannot be undone. Threads on the Codex side are not affected. On macOS and Linux, `/tmp/cxb-<uid>` may still hold fallback sockets and lock files; you can delete it after uninstalling.
 
 ## Development
 

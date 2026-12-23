@@ -49,11 +49,11 @@ function installShell(): string {
   return process.platform === "darwin" ? "/bin/bash" : "bash";
 }
 
-function install(prefix: string, env?: NodeJS.ProcessEnv) {
+function install(prefix: string, env?: NodeJS.ProcessEnv, fromSource = false) {
   if (process.platform === "win32") {
-    return spawnSync(pwshPath(), ["-NoProfile", "-File", join(repo, "install.ps1"), "-Prefix", prefix], { encoding: "utf8", timeout: 60_000, env });
+    return spawnSync(pwshPath(), ["-NoProfile", "-File", join(repo, "install.ps1"), "-Prefix", prefix, ...(fromSource ? ["-FromSource"] : [])], { encoding: "utf8", timeout: 60_000, env });
   }
-  return spawnSync(installShell(), [join(repo, "install.sh"), "--prefix", prefix], { encoding: "utf8", timeout: 60_000, env });
+  return spawnSync(installShell(), [join(repo, "install.sh"), "--prefix", prefix, ...(fromSource ? ["--from-source"] : [])], { encoding: "utf8", timeout: 60_000, env });
 }
 
 function listing(root: string): string[] {
@@ -85,10 +85,10 @@ function expectAccepted(prefix: string, exists: boolean, locale?: string) {
   const output = `${result.stdout}${result.stderr}`;
   expect(result.status).not.toBe(0);
   expect(output).not.toContain("没有 cxb 安装标记");
-  expect(output).toContain("缺少 bun、codex、cargo");
+  expect(output).toContain("缺少 bun、codex（");
   if (process.platform === "linux") expect(output).toContain("codex：npm install -g @openai/codex 或 GitHub Release 的 musl 版；用 nvm 时请在登录 shell 里运行");
   if (process.platform === "darwin") {
-    expect(output).toContain("codex：npm install -g @openai/codex；cargo");
+    expect(output).toContain("codex：npm install -g @openai/codex）");
     expect(output).not.toContain("musl");
     expect(output).not.toContain("nvm");
   }
@@ -127,6 +127,14 @@ test("安装前缀可以安装时通过前缀检查：目录不存在", () => {
   expectAccepted(join(prefixWith({}), "absent"), false);
 }, 60_000);
 
+test("从源码安装才需要 cargo", () => {
+  const prefix = prefixWith({});
+  const result = install(prefix, withoutToolchain(), true);
+  expect(result.status).not.toBe(0);
+  expect(`${result.stdout}${result.stderr}`).toContain("缺少 bun、codex、cargo（");
+  expect(listing(prefix)).toEqual([]);
+}, 60_000);
+
 const unixTest = process.platform === "win32" ? test.skip : test;
 
 /** 在 WSL 环境变量下试装，返回输出；安装目录不应被创建。 */
@@ -146,7 +154,7 @@ unixTest("WSL 环境变量只影响 Linux 安装", () => {
     expect(output).toContain("在 /mnt/ 下");
     expect(output).not.toContain("缺少");
   } else {
-    expect(output).toContain("缺少 bun、codex、cargo");
+    expect(output).toContain("缺少 bun、codex（");
     expect(output).not.toContain("/mnt/");
   }
 }, 60_000);
@@ -160,7 +168,7 @@ linuxTest("WSL 下安装目录经符号链接落在 /mnt/ 下时拒绝，落在�
   symlinkSync("/mnt", join(home, "windows"));
   symlinkSync(outside, join(home, "linux"));
   expect(wslInstall(join(home, "windows", `cxb-${randomUUID()}`, "deep"))).toContain("在 /mnt/ 下");
-  expect(wslInstall(join(home, "linux", "cxb"))).toContain("缺少 bun、codex、cargo");
+  expect(wslInstall(join(home, "linux", "cxb"))).toContain("缺少 bun、codex（");
 }, 60_000);
 
 linuxTest("WSL 下构建期间安装目录改指 /mnt/ 时，替换前仍会拒绝", () => {
@@ -177,7 +185,7 @@ linuxTest("WSL 下构建期间安装目录改指 /mnt/ 时，替换前仍会拒�
   tool("codex", ":");
   tool("cargo", `mkdir -p "$CARGO_TARGET_DIR/release" && : > "$CARGO_TARGET_DIR/release/cxb-broker" && rm "${link}" && ln -s /mnt "${link}"`);
   const prefix = join(link, `cxb-${randomUUID()}`);
-  const result = install(prefix, { ...withoutToolchain(), PATH: `${bin}:/usr/bin:/bin`, WSL_DISTRO_NAME: "Ubuntu", CARGO_TARGET_DIR: target });
+  const result = install(prefix, { ...withoutToolchain(), PATH: `${bin}:/usr/bin:/bin`, WSL_DISTRO_NAME: "Ubuntu", CARGO_TARGET_DIR: target }, true);
   expect(existsSync(join(target, "release", "cxb-broker"))).toBe(true);
   expect(result.status).not.toBe(0);
   expect(`${result.stdout}${result.stderr}`).toContain("在 /mnt/ 下");

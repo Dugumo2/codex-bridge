@@ -2,7 +2,14 @@
 # 在 macOS 或 Linux 上安装 cxb。
 # 兼容 macOS 自带的 bash 3.2。
 
+# 整份脚本放进一个大括号组：bash 读完整组才开始执行，经 curl 管道运行时下载中断不会只执行一半，
+# 脚本里启动的程序也读不到还没执行的脚本内容。
+{
 set -euo pipefail
+
+# 发布时写入本脚本所属的版本；在仓库里运行时为空，按 package.json 的版本下载。
+release_version=""
+release_base=${CXB_RELEASE_BASE_URL:-https://github.com/Dugumo2/codex-bridge/releases}
 
 fail() {
     printf '安装失败：%s\n' "$1" >&2
@@ -13,10 +20,13 @@ show_help() {
     cat <<'EOF'
 用法：./install.sh [选项]
 
+默认下载对应版本的安装包，核对校验和后安装。
+
 选项：
   --prefix <目录>           安装目录，默认 ~/.cxb
   --skill-dir <目录>        技能根目录；给出时安装 <目录>/cxb/SKILL.md
-  --cargo-target-dir <目录> cargo 编译目录，默认 CARGO_TARGET_DIR 或 broker-rs/target
+  --from-source             不下载安装包，用当前仓库的源码编译（需要 Rust）
+  --cargo-target-dir <目录> cargo 编译目录，默认 CARGO_TARGET_DIR 或 broker-rs/target；只用于 --from-source
   --help                    显示本帮助
 
 安装脚本不改 PATH，结束时打印需要手动执行的 export 命令。
@@ -62,6 +72,13 @@ normalize_path() {
     printf '%s\n' "$result"
 }
 
+escape_for_json() {
+    local value=$1
+    value=${value//\\/\\\\}
+    value=${value//\"/\\\"}
+    printf '%s' "$value"
+}
+
 escape_for_double_quotes() {
     local value=$1
     value=${value//\\/\\\\}
@@ -91,14 +108,14 @@ is_wsl() {
     grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null
 }
 
-# WSL 里仓库和安装目录都不能在 Windows 盘上。构建期间路径的指向可能改变，所以构建前、替换前各查一次。
+# WSL 里安装目录不能在 Windows 盘上，从源码编译时仓库也不能。准备期间路径的指向可能改变，所以开始前、替换前各查一次。
 refuse_windows_drive() {
     local path physical_prefix
     is_wsl || return 0
     physical_prefix=$(physical_path "$prefix") || fail "无法确认安装目录 $prefix 的实际位置"
-    for path in "$physical_prefix" "$repo_dir"; do
+    for path in "$physical_prefix" ${source_dir:+"$source_dir"}; do
         case $path in
-            /mnt | /mnt/*) fail "${path} 在 /mnt/ 下，Windows 挂载盘的权限和套接字行为不符合要求；请把仓库和安装目录都放在 Linux 文件系统里" ;;
+            /mnt | /mnt/*) fail "${path} 在 /mnt/ 下，Windows 挂载盘的权限和套接字行为不符合要求；请放在 Linux 文件系统里" ;;
         esac
     done
 }
@@ -117,92 +134,19 @@ run_step() {
     fi
 }
 
-tmp_files=()
+stage=""
 cleanup() {
-    if ((${#tmp_files[@]} > 0)); then
-        rm -f "${tmp_files[@]}"
+    if [[ -n $stage ]]; then
+        rm -rf "$stage"
     fi
 }
 install_clean_exit=
 trap 'rc=$?; cleanup; if (( rc == 0 )) && [[ -z $install_clean_exit ]]; then rc=1; fi; exit "$rc"' EXIT
 
-# 只取 frontmatter 的 name、description、sandbox（与 CLI 的模板解析口径一致：首行 ---，到下一个 --- 为止）。
-template_row() {
-    awk '
-        function trim(value) {
-            sub(/^[ \t\r]+/, "", value)
-            sub(/[ \t\r]+$/, "", value)
-            return value
-        }
-        NR == 1 {
-            if (trim($0) == "---") in_frontmatter = 1
-            next
-        }
-        in_frontmatter {
-            if (trim($0) == "---") {
-                in_frontmatter = 0
-            } else {
-                lower = tolower($0)
-                colon = index($0, ":")
-                value = colon ? substr($0, colon + 1) : ""
-                if (lower ~ /^[ \t\r]*name[ \t\r]*:/) {
-                    name = trim(value)
-                    name_seen = 1
-                } else if (lower ~ /^[ \t\r]*description[ \t\r]*:/) {
-                    description = trim(value)
-                } else if (lower ~ /^[ \t\r]*sandbox[ \t\r]*:/) {
-                    sandbox = trim(value)
-                }
-            }
-        }
-        END {
-            if (!name_seen) {
-                count = split(FILENAME, pieces, "/")
-                name = pieces[count]
-                sub(/\.md$/, "", name)
-            }
-            gsub(/\|/, "\\|", description)
-            if (sandbox == "") sandbox = "（按参数）"
-            printf "| `%s` | %s | %s |\n", name, description, sandbox
-        }
-    ' "$1"
-}
-
-write_skill_md() {
-    local prompts_dir=$1 out_path=$2 table_tmp skill_tmp prompt_file
-    table_tmp=$(mktemp "${TMPDIR:-/tmp}/cxb-templates.XXXXXX")
-    skill_tmp=$(mktemp "${TMPDIR:-/tmp}/cxb-skill.XXXXXX")
-    tmp_files+=("$table_tmp" "$skill_tmp")
-
-    {
-        printf '| 模板 | 用途 | 建议沙箱 |\n'
-        printf '|---|---|---|\n'
-        for prompt_file in "$prompts_dir"/*.md; do
-            if [[ -e $prompt_file ]]; then
-                template_row "$prompt_file"
-            fi
-        done
-    } > "$table_tmp"
-
-    if ! grep -q '^<!-- TEMPLATES -->$' "$repo_dir/SKILL.md"; then
-        fail "SKILL.md 缺少模板表占位 <!-- TEMPLATES -->"
-    fi
-    awk -v table="$table_tmp" '
-        BEGIN {
-            while ((getline row < table) > 0) rows = rows row "\n"
-            close(table)
-        }
-        $0 == "<!-- TEMPLATES -->" { printf "%s", rows; next }
-        { print $0 }
-    ' "$repo_dir/SKILL.md" > "$skill_tmp"
-
-    mkdir -p "$(dirname "$out_path")"
-    cat "$skill_tmp" > "$out_path"
-}
-
 prefix=""
 prefix_set=0
 skill_dir=""
+from_source=0
 cargo_target_dir=""
 
 while (($# > 0)); do
@@ -227,6 +171,10 @@ while (($# > 0)); do
             skill_dir=${1#"--skill-dir="}
             shift
             ;;
+        --from-source)
+            from_source=1
+            shift
+            ;;
         --cargo-target-dir)
             if (($# < 2)); then fail "--cargo-target-dir 缺少目录参数"; fi
             cargo_target_dir=$2
@@ -247,12 +195,21 @@ while (($# > 0)); do
     esac
 done
 
-script_path=${BASH_SOURCE[0]}
-case $script_path in
-    /*) ;;
-    *) script_path=$PWD/$script_path ;;
-esac
-repo_dir=$(cd -P "$(dirname "$script_path")" && pwd)
+# 经管道运行时没有脚本文件，也就没有仓库目录。
+repo_dir=""
+script_path=${BASH_SOURCE[0]:-}
+if [[ -n $script_path && -f $script_path ]]; then
+    repo_dir=$(cd -P "$(dirname "$script_path")" && pwd)
+fi
+source_dir=""
+if ((from_source)); then
+    if [[ ! -f $repo_dir/broker-rs/Cargo.toml ]]; then
+        fail "--from-source 需要用克隆下来的仓库里的 install.sh"
+    fi
+    source_dir=$repo_dir
+elif [[ -n $cargo_target_dir ]]; then
+    fail "--cargo-target-dir 只能和 --from-source 一起用"
+fi
 
 if ((prefix_set == 0)); then
     if [[ -z ${HOME:-} ]]; then
@@ -263,9 +220,9 @@ elif [[ -z $prefix ]]; then
     fail "--prefix 不能为空"
 fi
 prefix=$(normalize_path "$prefix")
-# 安装会整体替换前缀里的 scripts、prompts、skill、bin，所以只装进 cxb 专用目录：
+# 安装会整体替换前缀里的 scripts、prompts、skill，并写入 bin 里的命令，所以只装进 cxb 专用目录：
 # 有安装标记、不存在或为空的前缀可以安装；没有标记、只含这四个子目录且装着 cxb 的前缀是加标记以前的旧安装，也可以；
-# 其余一律拒绝，不删除任何内容。Finder 留下的 .DS_Store（普通文件）不算外来条目。构建前查一次，替换前再查一次。
+# 其余一律拒绝，不删除任何内容。Finder 留下的 .DS_Store（普通文件）不算外来条目。开始前查一次，替换前再查一次。
 install_marker=.cxb-install
 
 legacy_foreign() {
@@ -335,7 +292,6 @@ check_legacy_prompts() {
 
 check_legacy_skill() {
     local dir=$prefix/skill entry name inner_entry inner_name restore
-    local inner=$dir/cxb
     local -a items inner_items
     [[ -e $dir || -L $dir ]] || return 0
     [[ -L $dir ]] && legacy_foreign skill
@@ -376,7 +332,6 @@ check_legacy_skill() {
             *) legacy_foreign "skill/$name" ;;
         esac
     done
-    [[ -e $inner ]] || return 0
 }
 
 check_legacy_bin() {
@@ -437,7 +392,7 @@ check_install_prefix() {
         check_legacy_bin
         return 0
     fi
-    fail "安装目录 $prefix 已存在、非空且没有 cxb 安装标记（${install_marker}）；安装会整体替换其中的 scripts、prompts、skill、bin，为避免误删，请改用 cxb 专用目录（默认 ~/.cxb）或空目录"
+    fail "安装目录 $prefix 已存在、非空且没有 cxb 安装标记（${install_marker}）；安装会替换其中的 scripts、prompts、skill 和 bin 里的命令，为避免误删，请改用 cxb 专用目录（默认 ~/.cxb）或空目录"
 }
 if [[ $prefix == / ]]; then
     fail "安装目录不能是文件系统根目录"
@@ -445,6 +400,14 @@ fi
 check_install_prefix
 if [[ -n $skill_dir ]]; then
     skill_dir=$(normalize_path "$skill_dir")
+fi
+
+version=$release_version
+if [[ -z $version && -n $repo_dir && -f $repo_dir/package.json ]]; then
+    version=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$repo_dir/package.json")
+fi
+if [[ -z $version ]]; then
+    fail "无法确定要安装的版本；请从 https://github.com/Dugumo2/codex-bridge/releases/latest 重新下载 install.sh"
 fi
 
 system=$(uname -s)
@@ -460,7 +423,12 @@ case $system in
 esac
 
 missing=""
-for cmd in bun codex cargo; do
+if ((from_source)); then
+    required="bun codex cargo"
+else
+    required="bun codex curl tar"
+fi
+for cmd in $required; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
         if [[ -n $missing ]]; then
             missing="${missing}、${cmd}"
@@ -475,7 +443,11 @@ if [[ -n $missing ]]; then
     else
         codex_hint='codex：npm install -g @openai/codex'
     fi
-    fail "缺少 ${missing}（bun：https://bun.sh/；${codex_hint}；cargo：https://rustup.rs/）"
+    cargo_hint=""
+    if ((from_source)); then
+        cargo_hint='；cargo：https://rustup.rs/'
+    fi
+    fail "缺少 ${missing}（bun：https://bun.sh/；${codex_hint}${cargo_hint}）"
 fi
 
 if [[ $system == Linux ]] && is_wsl; then
@@ -487,55 +459,103 @@ if [[ $system == Linux ]] && is_wsl; then
     esac
 fi
 
-if [[ -z $cargo_target_dir ]]; then
-    if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
-        cargo_target_dir=$CARGO_TARGET_DIR
-    else
-        cargo_target_dir=$repo_dir/broker-rs/target
+stage=$(mktemp -d "${TMPDIR:-/tmp}/cxb-install.XXXXXX")
+
+# 两种来源都先在临时目录里备齐 scripts、prompts、skill，全部成功后才动安装目录。
+stage_from_source() {
+    if [[ -z $cargo_target_dir ]]; then
+        cargo_target_dir=${CARGO_TARGET_DIR:-$repo_dir/broker-rs/target}
     fi
+    case $cargo_target_dir in
+        /*) cargo_target_dir=$(normalize_path "$cargo_target_dir") ;;
+        *) cargo_target_dir=$(normalize_path "$repo_dir/$cargo_target_dir") ;;
+    esac
+    cd "$repo_dir"
+    run_step "安装依赖" bun install --frozen-lockfile
+    export CARGO_TARGET_DIR="$cargo_target_dir"
+    run_step "构建 cxb-broker 正式版" cargo build --release --manifest-path "$repo_dir/broker-rs/Cargo.toml"
+    if [[ ! -f $cargo_target_dir/release/cxb-broker ]]; then
+        fail "cargo 构建完成但未找到 $cargo_target_dir/release/cxb-broker"
+    fi
+    mkdir -p "$stage/scripts" "$stage/skill"
+    run_step "打包 CLI" bun build "$repo_dir/src/cxb/main.ts" --target bun --outfile "$stage/scripts/cxb.js"
+    install -m 755 "$cargo_target_dir/release/cxb-broker" "$stage/scripts/cxb-broker"
+    cp -R "$repo_dir/src/prompts" "$stage/prompts"
+    cp -R "$repo_dir/plugin/skills/cxb" "$stage/skill/cxb"
+    cp "$repo_dir/LICENSE" "$stage/skill/cxb/LICENSE.txt"
+}
+
+stage_from_release() {
+    local machine asset url expected actual
+    machine=$(uname -m)
+    case $system/$machine in
+        Darwin/arm64) asset=cxb-macos-arm64.tar.gz ;;
+        Darwin/x86_64) asset=cxb-macos-x64.tar.gz ;;
+        Linux/x86_64) asset=cxb-linux-x64.tar.gz ;;
+        Linux/aarch64 | Linux/arm64) asset=cxb-linux-arm64.tar.gz ;;
+        *) fail "没有 ${system} ${machine} 的安装包；可以克隆仓库后用 ./install.sh --from-source 编译" ;;
+    esac
+    url=$release_base/download/v$version
+    printf '== 下载 cxb %s（%s）\n' "$version" "$asset"
+    curl -fsSL --retry 2 -o "$stage/SHA256SUMS" "$url/SHA256SUMS" || fail "下载失败：$url/SHA256SUMS"
+    curl -fSL --retry 2 --progress-bar -o "$stage/$asset" "$url/$asset" || fail "下载失败：$url/$asset"
+    expected=$(awk -v name="$asset" '$2 == name { print $1 }' "$stage/SHA256SUMS")
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "$stage/$asset")
+    else
+        actual=$(shasum -a 256 "$stage/$asset")
+    fi
+    if [[ -z $expected || ${actual%% *} != "$expected" ]]; then
+        fail "${asset} 的校验和不对，下载可能不完整；没有改动现有安装，请重试"
+    fi
+    tar -xzf "$stage/$asset" -C "$stage" || fail "解压 ${asset} 失败"
+}
+
+if ((from_source)); then
+    install_source=source
+    stage_from_source
+else
+    install_source=release
+    stage_from_release
 fi
-case $cargo_target_dir in
-    /*) cargo_target_dir=$(normalize_path "$cargo_target_dir") ;;
-    *) cargo_target_dir=$(normalize_path "$repo_dir/$cargo_target_dir") ;;
-esac
 
-cd "$repo_dir"
-
-run_step "安装依赖" bun install --frozen-lockfile
-export CARGO_TARGET_DIR="$cargo_target_dir"
-run_step "构建 cxb-broker 正式版" cargo build --release --manifest-path "$repo_dir/broker-rs/Cargo.toml"
-
-broker_source=$cargo_target_dir/release/cxb-broker
-if [[ ! -f $broker_source ]]; then
-    fail "cargo 构建完成但未找到 $broker_source"
-fi
-
-# 只清理本安装自己的子目录，Prefix 里其他内容不动；先写标记，中途失败后重装仍认得这是 cxb 专用目录。
+# 只清理本安装自己的子目录，Prefix 里其他内容不动；首次安装先写标记，中途失败后重装仍认得这是 cxb 专用目录。
 check_install_prefix
 if [[ $system == Linux ]]; then
     refuse_windows_drive
 fi
+# 准备期间可能又有任务开始，动文件前请空闲的 broker 退出；有任务在跑就停在这里。
+if [[ -f $prefix/$install_marker || -f $prefix/scripts/cxb.js ]]; then
+    bun "$stage/scripts/cxb.js" update --prepare || exit $?
+fi
+
+skill_json=null
+if [[ -n $skill_dir ]]; then
+    skill_json="\"$(escape_for_json "$skill_dir")\""
+fi
+# 标记里的内容供 cxb update、cxb uninstall 使用。
+write_marker() {
+    printf '{\n  "version": "%s",\n  "source": "%s",\n  "skillDir": %s\n}\n' "$version" "$install_source" "$skill_json" > "$prefix/$install_marker"
+}
 mkdir -p "$prefix"
-printf 'codex-bridge 安装目录标记：本目录的 scripts、prompts、skill、bin 由安装脚本整体替换。
-' > "$prefix/$install_marker"
-for sub in scripts prompts skill bin; do
+if [[ ! -f $prefix/$install_marker ]]; then
+    write_marker
+fi
+# 先全部拷到安装目录里再切换：磁盘写满时停在拷贝这一步，原来的安装还能用。
+incoming=$prefix/.cxb-new
+rm -rf "$incoming"
+mkdir "$incoming"
+if ! cp -R "$stage/scripts" "$stage/prompts" "$stage/skill" "$incoming/"; then
+    rm -rf "$incoming"
+    fail "无法写入 ${prefix}；没有改动现有安装"
+fi
+for sub in scripts prompts skill; do
     rm -rf "${prefix:?}/$sub"
+    mv "$incoming/$sub" "$prefix/$sub"
 done
+rmdir "$incoming"
+write_marker
 scripts=$prefix/scripts
-mkdir -p "$scripts"
-
-run_step "打包 CLI" bun build "$repo_dir/src/cxb/main.ts" --target bun --outfile "$scripts/cxb.js"
-
-broker_tmp=$scripts/.cxb-broker.tmp.$$
-install -m 755 "$broker_source" "$broker_tmp"
-mv -f "$broker_tmp" "$scripts/cxb-broker"
-
-mkdir -p "$prefix/prompts"
-cp -R "$repo_dir/src/prompts/." "$prefix/prompts/"
-
-skill_out=$prefix/skill/cxb/SKILL.md
-write_skill_md "$repo_dir/src/prompts" "$skill_out"
-cp "$repo_dir/LICENSE" "$(dirname "$skill_out")/LICENSE.txt"
 
 bin=$prefix/bin
 mkdir -p "$bin"
@@ -577,3 +597,5 @@ escaped_bin=$(escape_for_double_quotes "$bin")
 printf '  export PATH="%s:$PATH"\n' "$escaped_bin"
 printf '  fish_add_path "%s"\n' "$escaped_bin"
 install_clean_exit=1
+exit 0
+}

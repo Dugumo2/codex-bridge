@@ -1,0 +1,12 @@
+{
+  "name": "codex-bridge",
+  "description": "Drive OpenAI Codex from Claude Code.",
+  "owner": { "name": "dugumo2" },
+  "plugins": [
+    {
+      "name": "cxb",
+      "source": "./plugin",
+      "description": "Teaches Claude to hand work to OpenAI Codex with the cxb command and check the result."
+    }
+  ]
+}

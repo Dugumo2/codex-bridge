@@ -231,6 +231,7 @@ async fn serve(config: ServeConfig, launched_breakaway: Option<bool>) -> Result<
         CoreConfig {
             idle_timeout: config.idle_timeout,
             server,
+            workspace: config.cwd.clone(),
         },
         handle,
         mailbox,

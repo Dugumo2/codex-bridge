@@ -1,4 +1,4 @@
-// src/cxb/args.ts — 参数解析与 11 个命令的选项表。
+// src/cxb/args.ts — 参数解析与 13 个命令的选项表。
 //
 // 只做语法与取值校验：不读文件、标准输入或 broker，不写输出、不改退出状态；用法错误抛 CxbError("USAGE")，
 // 消息不带 `cxb: error:` 前缀（由 output.ts 统一加）。被删命令与旧名报错并给替代命令，不接受为隐藏别名。
@@ -9,7 +9,7 @@ import { CONFIG_SCHEMA, isConfigKey } from "./config-schema";
 import { CxbError } from "./contracts";
 import { parseMcpNames } from "./mcp-select";
 
-export type CommandName = "run" | "review" | "show" | "ls" | "inbox" | "reply" | "wait" | "stop" | "rm" | "config" | "doctor";
+export type CommandName = "run" | "review" | "show" | "ls" | "inbox" | "reply" | "wait" | "stop" | "rm" | "config" | "doctor" | "update" | "uninstall";
 export type OptionValue = string | number | boolean;
 type ValueParser = (value: string, label: string) => OptionValue;
 
@@ -63,6 +63,7 @@ export interface CommandOptions {
   abandon?: boolean;
   purge?: boolean;
   unset?: boolean;
+  prepare?: boolean;
 }
 
 export interface ParseWarning {
@@ -347,6 +348,19 @@ export const COMMANDS: Readonly<Record<CommandName, CommandSpec>> = {
   doctor: {
     description: "诊断环境、broker、模型与 MCP", usage: ["cxb doctor [选项]"], globals: COMMON, options: [],
     rules: ["不接受位置参数；检查版本、连接、模型、目录权限及 MCP 审批风险。"], validate: (p) => positionCount(p, 0, 0),
+  },
+  update: {
+    description: "更新到最新发布版", usage: ["cxb update [选项]"], globals: COMMON,
+    options: [flag("prepare", ["--prepare"], "只请空闲的 broker 退出，不更新；供安装脚本在替换文件前使用。")],
+    rules: ["从 GitHub 查最新版本；有新版就下载、核对校验和并安装到原来的目录，注册过的技能一起更新。",
+      "从源码编译安装的，更新后换成发布的安装包。", "任一工作区有任务在运行或等待回应时不更新（退出 8）。", "只在运行本命令时更新，不会自动检查。"],
+    validate: (p) => positionCount(p, 0, 0),
+  },
+  uninstall: {
+    description: "卸载 cxb", usage: ["cxb uninstall [--purge] [选项]"], globals: COMMON,
+    options: [flag("purge", ["--purge"], "同时删除设置、用户模板和本地记录，不可恢复；默认保留。")],
+    rules: ["删除安装目录里 cxb 的文件和安装时注册的技能；PATH 需要自己去掉。", "任一工作区有任务在运行或等待回应时不卸载（退出 8）。"],
+    validate: (p) => positionCount(p, 0, 0),
   },
 };
 

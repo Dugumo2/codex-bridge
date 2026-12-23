@@ -1,0 +1,3 @@
+# Windows 上静态链接 C 运行库：编出的 broker 不依赖 VCRUNTIME140.dll，没装 VC 运行库的电脑也能用。
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

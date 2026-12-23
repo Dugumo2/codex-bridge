@@ -1,0 +1,23 @@
+name: 安装 Bun
+description: 下载固定版本的 Bun，核对校验和后加入 PATH
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        version=1.4.5
+        exe=bun
+        temp=$RUNNER_TEMP
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Windows-X64) asset=bun-windows-x64; exe=bun.exe; temp=$(cygpath "$RUNNER_TEMP"); expected=815ab45ec7f549abf87e6869584b506eab088e24225683957b7e150b47d6de30 ;;
+          macOS-ARM64) asset=bun-darwin-aarch64; expected=b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10 ;;
+          Linux-X64) asset=bun-linux-x64; expected=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb ;;
+          Linux-ARM64) asset=bun-linux-aarch64; expected=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84 ;;
+          *) echo "不支持的运行器：$RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
+        esac
+        curl -fsSL --retry 3 -o "$temp/$asset.zip" "https://github.com/oven-sh/bun/releases/download/bun-v$version/$asset.zip"
+        actual=$(openssl dgst -sha256 -r "$temp/$asset.zip" | cut -d' ' -f1)
+        if [ "$actual" != "$expected" ]; then echo "Bun $version 校验和不匹配：$actual" >&2; exit 1; fi
+        unzip -q -o "$temp/$asset.zip" -d "$temp/bun"
+        "$temp/bun/$asset/$exe" --version
+        echo "$RUNNER_TEMP/bun/$asset" >> "$GITHUB_PATH"

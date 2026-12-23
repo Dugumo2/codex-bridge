@@ -50,6 +50,8 @@ export const HANDLERS: Partial<Record<CommandName, CommandHandler>> = {
   stop: async (ctx) => (await import("./stop")).stop(ctx),
   config: async (ctx) => (await import("./config-cmd")).configCommand(ctx),
   doctor: async (ctx) => (await import("./doctor")).doctor(ctx),
+  update: async (ctx) => (await import("./installation")).update(ctx),
+  uninstall: async (ctx) => (await import("./installation")).uninstall(ctx),
 };
 
 export async function execute(parsed: ParsedCommand, out: Output, registerCleanup: RegisterCleanup,

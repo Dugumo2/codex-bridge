@@ -556,6 +556,7 @@ async fn 存储初始化失败不能把未知生命周期当成空记录开放�
     h.client(2, "broker/health", json!({}));
     let reply = h.incoming_client().await;
     assert_eq!(reply["result"]["storage"], "degraded");
+    assert_eq!(reply["result"]["workspace"], "工作区");
     assert!(reply["result"]["storageReason"]
         .as_str()
         .unwrap()
@@ -673,6 +674,7 @@ impl Harness {
             config: CoreConfig {
                 idle_timeout: Duration::from_millis(50),
                 server: ServerInfo::Private { pid: None },
+                workspace: "工作区".into(),
             },
             app: AppHandle { inner },
             mailbox,
@@ -1847,6 +1849,7 @@ async fn 核心线回包已接收转发延迟且旧本地截止先到仍处理�
         config: CoreConfig {
             idle_timeout: Duration::from_secs(900),
             server: ServerInfo::Private { pid: None },
+            workspace: "工作区".into(),
         },
         app: AppHandle { inner },
         mailbox,
@@ -2212,6 +2215,7 @@ async fn 核心迟到处理晚于线上截止新收尾截止先到暂停回包�
         config: CoreConfig {
             idle_timeout: Duration::from_secs(3000),
             server: ServerInfo::Private { pid: None },
+            workspace: "工作区".into(),
         },
         app: AppHandle { inner },
         mailbox,

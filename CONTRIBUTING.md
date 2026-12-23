@@ -2,7 +2,7 @@
 
 ## 前置条件
 
-- Windows、macOS 或 Linux x86_64：broker 在 Windows 上用命名管道与 Windows API，在 macOS 和 Linux 上用 Unix 套接字；Windows 还需要 PowerShell 7（`install.ps1`），Linux 还需要 bash；运行测试还需要 procps-ng 的 `ps`。x86_64 架构的 WSL 2 按 [README.zh-CN.md](README.zh-CN.md) 的 Linux 文件系统条件使用，WSL 1 不支持
+- Windows、macOS 或 Linux（x86_64、ARM64）：broker 在 Windows 上用命名管道与 Windows API，在 macOS 和 Linux 上用 Unix 套接字；Windows 还需要 PowerShell 7（`install.ps1`），Linux 还需要 bash；运行测试还需要 procps-ng 的 `ps`。WSL 2 按 [README.zh-CN.md](README.zh-CN.md) 的 Linux 文件系统条件使用，WSL 1 不支持
 - [Bun](https://bun.sh/) >= 1.0、[Rust](https://rustup.rs/)（cargo）、[Codex CLI](https://github.com/openai/codex)（带 `app-server`）
 
 ## 开发环境
@@ -39,16 +39,22 @@ bun run test:shards
 ## 安装试用
 
 ```powershell
-pwsh -File install.ps1 -Prefix C:\tools\cxb-dev
+pwsh -File install.ps1 -FromSource -Prefix C:\tools\cxb-dev
 C:\tools\cxb-dev\bin\cxb.cmd doctor
 ```
 
 ```bash
-./install.sh --prefix ~/tools/cxb-dev
+./install.sh --from-source --prefix ~/tools/cxb-dev
 ~/tools/cxb-dev/bin/cxb doctor
 ```
 
-安装不改 PATH、不注册技能；详见 `README.zh-CN.md`。
+`-FromSource`、`--from-source` 安装当前源码；不加时下载已发布的安装包。安装不改 PATH、不注册技能；详见 `README.zh-CN.md`。
+
+## 发布
+
+1. 改 `package.json`、`broker-rs/Cargo.toml`、`broker-rs/Cargo.lock`、`plugin/.claude-plugin/plugin.json` 和两份 README 里的版本号，写好两份更新日志。
+2. 合入后给该提交打 `v<版本>` 标签并推送。`release.yml` 编译各平台的 broker、打包、试装，最后建立带安装包的草稿 Release。
+3. 填好说明，把草稿公开并设为最新版；`cxb update` 和一行安装命令从这时起使用新版。
 
 ## 提交
 
