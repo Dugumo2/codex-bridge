@@ -34,6 +34,7 @@ pwsh -File install.ps1 -FromSource -Prefix <目录>    # 从源码安装到并�
 | `src/config.ts`、`rpc.ts`、`types.ts`、`models.ts`、`guardian.ts`、`git.ts` | 复用的底层模块（常量与模板、JSON-RPC 端点、协议类型、模型选择、Guardian 映射、git） |
 | `broker-rs/` | Rust broker：认领与运行账本、inbox、停止、刹车、存储、app-server 接入 |
 | `src/test-support/broker-harness.ts`、`src/cxb/test-fixtures/` | 测试夹具（拉起真实 broker、模拟 codex） |
+| `src/cxb/auto-archive.ts` | 自动归档：每天最多一次，由后台进程直接请求 Codex 归档 |
 | `src/cxb/installation.ts`、`install.ps1`、`install.sh` | 更新与卸载；安装脚本（下载安装包或从源码编译） |
 | `src/prompts/*.md` | 内置模板 |
 | `plugin/`、`.claude-plugin/marketplace.json` | Claude Code 插件与插件市场清单；`plugin/skills/cxb/SKILL.md` 是技能的唯一来源，安装包也用它 |

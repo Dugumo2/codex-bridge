@@ -15,7 +15,7 @@
 
 **cxb** 让 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 把活交给 [OpenAI Codex](https://github.com/openai/codex)，结果直接回到同一个会话。可以派任务、审查代码、续聊、回答 Codex 中途的审批和提问，并等 Codex 的子代理全部做完。全部是普通命令，退出码稳定，支持 JSON 输出。
 
-> 当前版本：0.8.1。支持 **Windows、macOS 和 Linux（x86_64 与 ARM64，含 WSL 2）**。
+> 当前版本：0.8.2。支持 **Windows、macOS 和 Linux（x86_64 与 ARM64，含 WSL 2）**。
 
 ## 为什么需要它
 
@@ -187,6 +187,7 @@ cxb config notify on
 | `stall-timeout` | 600 | 多少秒没有进展就停止运行（`0` 关闭） |
 | `upstream-error-policy` | `observe` | 设为 `stop-access` 时，遇到 HTTP 401、402、403 即停 |
 | `notify` | `off` | 设为 `on` 时，broker 会给发起运行的 Claude Code 会话发消息（见[主动推送](#主动推送)） |
+| `auto-archive` | `off` | 设为天数（30–3650）时，自动归档 cxb 开的、超过这些天没动的 Codex 对话；置顶和正在使用的不动 |
 | `mcp-disabled`、`mcp-when-never` | 无、`keep` | 为 cxb 线程关闭哪些 MCP 服务 |
 | `memory` | `false` | 是否允许 Codex 记忆新线程 |
 | `server` | `auto` | `auto` 在桌面应用的共享服务器可达时接入，`shared` 只用共享服务器，`private` 总是自起私有服务器 |

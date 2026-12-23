@@ -4,6 +4,18 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。英文版见 [CHANGELOG.md](CHANGELOG.md)。
 
+## [0.8.2] - 2026-12-24
+
+本版可以自动归档很久没动的对话，并修正回答已送达却报失败的问题。
+
+### 新增
+
+- `cxb config auto-archive 30`：派活时顺带归档 cxb 开的、超过 30 天没动的 Codex 对话，每天最多一次，在后台进行。只归档不删除，在 Codex 里可以恢复；置顶、放进分组和正在使用的对话不动。默认关闭，天数可设 30–3650。
+
+### 修复
+
+- 回答已经送到 Codex，但运行随即结束时，`cxb reply` 不再误报“事项已过期、撤销或不存在”。
+
 ## [0.8.1] - 2026-12-24
 
 本版一行命令就能装好，不再需要 Rust，并支持 ARM64 Linux。
@@ -292,6 +304,8 @@
 - `bun run test:shards`：把 CLI 测试按文件分成 3 份并行运行。
 - 测试临时目录跟随 `TEMP`、`TMP`；安装脚本默认编译到仓库内。
 
+[0.8.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.8.1...v0.8.2
+[0.8.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.2...v0.6.3

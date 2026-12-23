@@ -15,7 +15,7 @@
 
 **cxb** lets [Claude Code](https://docs.anthropic.com/en/docs/claude-code) hand work to [OpenAI Codex](https://github.com/openai/codex) and get the result back in the same session. You can run tasks, review code, continue a thread, answer Codex's approvals and questions, and wait for Codex sub-agents to finish. Everything is plain commands with stable exit codes and JSON output.
 
-> Current version: 0.8.1. Runs on **Windows, macOS, and Linux (x86_64 and ARM64, including WSL 2)**.
+> Current version: 0.8.2. Runs on **Windows, macOS, and Linux (x86_64 and ARM64, including WSL 2)**.
 
 ## Why
 
@@ -187,6 +187,7 @@ cxb config notify on
 | `stall-timeout` | 600 | Stop a run after this many seconds without progress (`0` turns it off) |
 | `upstream-error-policy` | `observe` | `stop-access` stops on HTTP 401, 402 or 403 |
 | `notify` | `off` | `on` lets the broker message the Claude Code session that started a run (see [Notifications](#notifications)) |
+| `auto-archive` | `off` | Set to a number of days (30–3650) to archive Codex threads cxb created that have been idle that long; pinned threads and threads in use are left alone |
 | `mcp-disabled`, `mcp-when-never` | none, `keep` | MCP servers to turn off for cxb threads |
 | `memory` | `false` | Let Codex remember new threads |
 | `server` | `auto` | `auto` uses the desktop app's shared server when it is reachable, `shared` only uses it, `private` always starts a private one |

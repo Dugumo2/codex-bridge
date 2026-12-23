@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 A Chinese version is available in [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## [0.8.2] - 2026-12-24
+
+This release can archive threads you have not touched for a long time, and fixes a reply that was reported as failed after it had been delivered.
+
+### Added
+
+- `cxb config auto-archive 30`: when you start a run, cxb also archives the Codex threads it created that have been idle for more than 30 days. It runs in the background, at most once a day. Threads are archived, not deleted, and can be restored in Codex; pinned threads, threads in a section and threads in use are left alone. Off by default; accepts 30–3650 days.
+
+### Fixed
+
+- `cxb reply` no longer reports "expired, withdrawn or not found" when the answer had reached Codex and the run ended right after it.
+
 ## [0.8.1] - 2026-12-24
 
 This release installs with one command, no longer needs Rust, and supports Linux on ARM64.
@@ -294,6 +306,8 @@ First public release.
 - `bun run test:shards` runs the CLI test suite in 3 parallel shards.
 - Test temporary directories follow `TEMP` and `TMP`. The install script builds inside the repository by default.
 
+[0.8.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.8.1...v0.8.2
+[0.8.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.2...v0.6.3

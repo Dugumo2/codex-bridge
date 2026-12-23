@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "cxb-broker"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "clap",
  "futures-util",
