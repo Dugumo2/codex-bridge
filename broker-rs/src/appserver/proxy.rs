@@ -309,22 +309,35 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// 由独立进程写脚本：本进程不持有写句柄，其他线程此刻派生的子进程就不会继承它，
+    /// 否则 Linux 会以「文本文件忙」拒绝执行刚写好的脚本。
+    #[cfg(unix)]
+    fn write_script(path: &std::path::Path, content: &str) {
+        let status = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"printf '%s' "$2" > "$1" && /bin/chmod 755 "$1""#,
+                "sh",
+            ])
+            .arg(path)
+            .arg(content)
+            .status()
+            .unwrap();
+        assert!(status.success(), "写测试脚本失败");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn 取消接入后_proxy_进程组被回收() {
-        use std::os::unix::fs::PermissionsExt;
-
         static PATH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let _path_guard = PATH_LOCK.lock().await;
         let dir = std::env::temp_dir().join(format!("cxb-proxy-cancel-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("codex");
-        std::fs::write(
+        write_script(
             &fake,
             "#!/bin/sh\n/bin/sleep 30 & echo $! > descendant.pid\nwhile read line; do :; done\nwait\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let original_path = std::env::var_os("PATH");
         std::env::set_var("PATH", &dir);
         let socket = dir.join("proxy.sock");
@@ -363,7 +376,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn proxy_原样传递路径且进程组终止孙进程() {
-        use std::os::unix::fs::PermissionsExt;
         use std::os::unix::process::ExitStatusExt;
         use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -371,12 +383,10 @@ mod tests {
             std::env::temp_dir().join(format!("cxb-shared-proxy-unix-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("codex");
-        std::fs::write(
+        write_script(
             &fake,
             "#!/bin/sh\nprintf '[%s][%s][%s][%s]\\n' \"$1\" \"$2\" \"$3\" \"$4\" >&2\n/bin/sleep 30 & echo $! > descendant.pid\nwait\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let path = "/tmp/cxb-proxy-参数.sock";
         let mut command = proxy_command(&dir, path);
         command.env("PATH", &dir);
