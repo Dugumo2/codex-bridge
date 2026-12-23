@@ -109,7 +109,7 @@ scenario("broker 重启后空在线快照仍保留运行记录中的成员", asy
   const childTurn = await h.spawn("child");
   await h.finish("child", "重启前结果", "completed", childTurn);
   await completeRoot(h);
-  await h.restart();
+  await h.restart({ persisted: { state: "ended", status: "completed" } });
   const { value } = await terminalTree(h);
   expect(value.result).toBe("父运行确认完成");
   expect(value.tree.nodes).toHaveLength(1);

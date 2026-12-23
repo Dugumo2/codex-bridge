@@ -241,7 +241,7 @@ scenario("E15", "50轮总数不因goal变更或裁剪历史恢复重置，无免
   await h.control("goal", { threadId: P, status: "complete" }); const run = await terminal(h);
   expect(run.autoTurnsStarted).toBe(50); expect(run.interruptReason).toBe("autoTurnLimit");
   expect((await h.starts()).length).toBe(1);
-  await h.restart({ trimTurns: 1 });
+  await h.restart({ trimTurns: 1, persisted: { state: "ended" } });
   const restored = await h.record(); expect(restored.autoTurnsStarted).toBe(50); expect(restored.turns).toHaveLength(1);
 }, 45000);
 scenario("E16", "连续无动作3轮保留刹车及真实停止报告", async h => {
