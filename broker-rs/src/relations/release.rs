@@ -15,6 +15,8 @@ pub enum ChildWaiter {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildBarrier {
+    /// 登记编号：同一次开工可能先后登记两次，前一次已在途的到期消息不能算到后一次头上。
+    pub op: u64,
     pub pending: BTreeSet<String>,
     /// 父线程就绪时是否已订阅；还没就绪为 `None`。
     pub parent_ready: Option<bool>,
@@ -99,7 +101,8 @@ impl Machine {
 
     fn child_context(&mut self, thread: &str, method: &str) -> RequestContext {
         let op = self.relations.aux.next();
-        let sent = (method != "thread/read").then(|| self.next_subscription());
+        let sent = matches!(method, "thread/resume" | "thread/unsubscribe")
+            .then(|| self.next_subscription());
         RequestContext {
             resume_retried: false,
             stream_id: None,
@@ -116,6 +119,7 @@ impl Machine {
             params: Some(match method {
                 "thread/resume" => json!({"threadId":thread,"excludeTurns":true}),
                 "thread/read" => json!({"threadId":thread,"includeTurns":false}),
+                "thread/loaded/list" => json!({}),
                 _ => json!({"threadId":thread}),
             }),
         }
@@ -205,7 +209,11 @@ impl Machine {
         {
             return;
         }
-        let context = self.child_context(thread, "thread/read");
+        self.child_query(thread, "thread/read", actions);
+    }
+
+    fn child_query(&mut self, thread: &str, method: &str, actions: &mut Vec<Action>) {
+        let context = self.child_context(thread, method);
         let Operation::ChildSubscription { op, .. } = context.operation else {
             unreachable!()
         };
@@ -240,23 +248,15 @@ impl Machine {
         if self.relations.aux.child_barriers.contains_key(&waiter) {
             return;
         }
-        let pending: BTreeSet<_> = self
-            .relations
-            .aux
-            .released
-            .iter()
-            .filter(|(t, r)| {
-                (t.as_str() == root || self.descends_from(t, root))
-                    && r.result != SubscriptionResult::Attached
-            })
-            .map(|(t, _)| t.clone())
-            .collect();
+        let pending = self.child_unattached(root);
         if pending.is_empty() {
             return;
         }
+        let op = self.relations.aux.next();
         self.relations.aux.child_barriers.insert(
             waiter.clone(),
             ChildBarrier {
+                op,
                 pending: pending.clone(),
                 parent_ready: None,
             },
@@ -265,6 +265,7 @@ impl Machine {
             token: Self::relation_token(),
             kind: TimerKind::ChildBarrier {
                 waiter: waiter.clone(),
+                op,
             },
             delay_ms: WAIT_MS,
         });
@@ -278,8 +279,24 @@ impl Machine {
         }
     }
 
+    /// 该线程及其后代里还没挂回的。
+    fn child_unattached(&self, root: &str) -> BTreeSet<String> {
+        self.relations
+            .aux
+            .released
+            .iter()
+            .filter(|(t, r)| {
+                (t.as_str() == root || self.descends_from(t, root))
+                    && r.result != SubscriptionResult::Attached
+            })
+            .map(|(t, _)| t.clone())
+            .collect()
+    }
+
     /// 父屏障只登记就绪；最后一个子线程完成后再次进入实际提交入口。
-    pub(crate) fn child_start_waiting(&mut self, root: &str) -> bool {
+    pub(crate) fn child_start_waiting(&mut self, root: &str, actions: &mut Vec<Action>) -> bool {
+        // 子线程先挂回、又在父线程就绪前被退订的，这里补等。
+        self.begin_child_run_barrier(root, actions);
         let Some(token) = self.token(root) else {
             return false;
         };
@@ -337,7 +354,7 @@ impl Machine {
         for waiter in waiters {
             let b = self.relations.aux.child_barriers.get_mut(&waiter).unwrap();
             b.pending.remove(thread);
-            let done = b.pending.is_empty();
+            let mut done = b.pending.is_empty();
             let ready = b.parent_ready;
             if !success {
                 match &waiter {
@@ -352,21 +369,7 @@ impl Machine {
                             .get(&root)
                             .is_some_and(|c| c.claim_id == *claim_id)
                         {
-                            if let Some(request) = self
-                                .claims
-                                .get(&root)
-                                .and_then(|c| c.pending_start.as_ref())
-                            {
-                                crate::claim::send_error(
-                                    request,
-                                    crate::proto::code::GENERAL_ERROR,
-                                    &format!(
-                                        "子代理线程 {thread} 恢复订阅失败，请稍后重试或新开线程"
-                                    ),
-                                    actions,
-                                );
-                            }
-                            self.release_with_kind(&root, ReleaseKind::StartFailed, actions);
+                            self.child_start_failed(&root, thread, actions);
                         }
                         continue;
                     }
@@ -380,6 +383,21 @@ impl Machine {
                         }
                     }
                 }
+            }
+            if let (true, ChildWaiter::Run { thread: root, .. }) = (done, &waiter) {
+                // 先挂回的可能又被退订了：接着等，步末会核实，期限不重新起算。
+                let mut missing = self.child_unattached(root);
+                if ready == Some(true) && !self.records.get(root).is_some_and(|r| r.subscribed) {
+                    // 开工线程自己的订阅没了，由下面补恢复。
+                    missing.remove(root);
+                }
+                done = missing.is_empty();
+                self.relations
+                    .aux
+                    .child_barriers
+                    .get_mut(&waiter)
+                    .unwrap()
+                    .pending = missing;
             }
             if done {
                 self.child_drop_waiter(&waiter, actions);
@@ -402,6 +420,24 @@ impl Machine {
         }
     }
 
+    /// 子线程没挂回，等着它的开工报错并让出名额。
+    pub(crate) fn child_start_failed(
+        &mut self,
+        root: &str,
+        child: &str,
+        actions: &mut Vec<Action>,
+    ) {
+        if let Some(request) = self.claims.get(root).and_then(|c| c.pending_start.as_ref()) {
+            crate::claim::send_error(
+                request,
+                crate::proto::code::GENERAL_ERROR,
+                &format!("子代理线程 {child} 恢复订阅失败，请稍后重试或新开线程"),
+                actions,
+            );
+        }
+        self.release_with_kind(root, ReleaseKind::StartFailed, actions);
+    }
+
     fn child_drop_waiter(&mut self, waiter: &ChildWaiter, actions: &mut Vec<Action>) {
         self.relations.aux.child_barriers.remove(waiter);
         actions.push(Action::Unschedule {
@@ -409,8 +445,14 @@ impl Machine {
         });
     }
 
-    pub(crate) fn child_barrier_timeout(&mut self, waiter: ChildWaiter, actions: &mut Vec<Action>) {
-        let Some(barrier) = self.relations.aux.child_barriers.get(&waiter).cloned() else {
+    pub(crate) fn child_barrier_timeout(
+        &mut self,
+        waiter: ChildWaiter,
+        op: u64,
+        actions: &mut Vec<Action>,
+    ) {
+        let barriers = &self.relations.aux.child_barriers;
+        let Some(barrier) = barriers.get(&waiter).filter(|b| b.op == op).cloned() else {
             return;
         };
         // 每个等待者独立到期，不能结束其他等待者共享的挂回操作。
@@ -423,15 +465,7 @@ impl Machine {
                     .is_some_and(|c| c.claim_id == claim_id)
                 {
                     let child = barrier.pending.first().cloned().unwrap_or_default();
-                    if let Some(request) = self.claims[&thread].pending_start.as_ref() {
-                        crate::claim::send_error(
-                            request,
-                            crate::proto::code::GENERAL_ERROR,
-                            &format!("子代理线程 {child} 恢复订阅失败，请稍后重试或新开线程"),
-                            actions,
-                        );
-                    }
-                    self.release_with_kind(&thread, ReleaseKind::StartFailed, actions);
+                    self.child_start_failed(&thread, &child, actions);
                 }
             }
             ChildWaiter::Discovery(id) => {
@@ -464,15 +498,29 @@ impl Machine {
             | Event::LateEvicted { context, .. } => (context, None),
             _ => return,
         };
-        let Some(thread) = context.params.as_ref().and_then(|p| p["threadId"].as_str()) else {
+        let thread = match &context.operation {
+            Operation::ChildSubscription { thread, .. } => Some(thread.as_str()),
+            _ => context.params.as_ref().and_then(|p| p["threadId"].as_str()),
+        };
+        let Some(thread) = thread else {
             return;
         };
+        // 按路径恢复时，实际恢复的可能是另一个线程：它既然能恢复，就不必再等重试时间；
+        // 是否挂着仍由开工前的核实决定。
+        if let Some(Ok(value)) = result.filter(|_| context.method == "thread/resume") {
+            let actual = value["thread"]["id"].as_str().filter(|id| *id != thread);
+            if let Some(r) = actual.and_then(|id| self.relations.aux.released.get_mut(id)) {
+                r.failures = 0;
+                r.retry_at = 0;
+            }
+        }
         let Some(released) = self.relations.aux.released.get(thread).cloned() else {
             self.relations.aux.ignored_subscription_reply = self.thread_relation(thread).is_some()
                 && self.convergences.closed_threads.contains(thread);
             return;
         };
-        if context.method == "thread/read" {
+        let listed = context.method == "thread/loaded/list";
+        if listed || context.method == "thread/read" {
             let Operation::ChildSubscription { op, .. } = context.operation else {
                 return;
             };
@@ -480,33 +528,54 @@ impl Machine {
                 return;
             }
             self.relations.aux.released.get_mut(thread).unwrap().probe = None;
-            // 0.160.0 read_thread_view：只读存储/get_thread，不调用 resume；此精确错误表示存储与运行时均不存在。
-            let unloaded = match result {
+            // 是否加载，以及能否作准：读出来的没加载只来自状态表，恢复到一半失败的线程可能没登记。
+            let (loaded, certain) = match result {
+                Some(Ok(value)) if listed => {
+                    let ids = value["data"].as_array();
+                    let ids = ids.filter(|_| value["nextCursor"].is_null());
+                    (ids.map(|ids| ids.iter().any(|id| id == thread)), true)
+                }
                 Some(Ok(value)) => {
-                    value["thread"]["id"].as_str() == Some(thread)
-                        && value["thread"]["status"]["type"] == "notLoaded"
+                    let unloaded = value["thread"]["id"].as_str() == Some(thread)
+                        && value["thread"]["status"]["type"] == "notLoaded";
+                    (Some(!unloaded), !unloaded)
                 }
-                Some(Err(error)) => {
-                    error["message"].as_str() == Some(&format!("thread not loaded: {thread}"))
+                // 0.177.4 read_thread_view：只读存储/get_thread，不调用 resume；此精确错误表示存储与运行时均不存在。
+                Some(Err(error))
+                    if !listed
+                        && error["message"].as_str()
+                            == Some(&format!("thread not loaded: {thread}")) =>
+                {
+                    (Some(false), true)
                 }
-                _ => false,
+                _ => (None, false),
             };
-            // 探针发出后该线程有在线活动（或序号条目已淘汰，核对不上）：这条 notLoaded 是旧的，作废，
+            // 探针发出后该线程有在线活动（或序号条目已淘汰，核对不上）：这条没加载是旧的，作废，
             // 不解除订阅责任，发新探针重新核实。
             let stale = released.probe_stamp.is_none_or(|(epoch, seq)| {
                 epoch != self.relations.conn_epoch || self.online_activity_since(thread, seq)
             });
-            if unloaded && stale {
-                self.child_probe(thread, actions);
-                return;
-            }
-            if unloaded {
-                self.revoke_subscription(thread);
-                self.child_confirm_unloaded(thread, actions);
-            } else if matches!(result, Some(Ok(_))) && self.child_waited(thread) {
-                self.child_send_subscription(thread, true, actions);
-            } else if self.child_waited(thread) {
-                self.child_resolved(thread, false, actions);
+            let waited = self.child_waited(thread);
+            match loaded {
+                Some(false) if stale => self.child_probe(thread, actions),
+                // 列表不与同线程的操作排队，所以先读、后查表。
+                Some(false) if !certain => {
+                    // 还没定论，但也不能再当作挂着：下次开工先恢复。
+                    self.revoke_subscription(thread);
+                    self.detach_evidence(thread);
+                    let r = self.relations.aux.released.get_mut(thread).unwrap();
+                    if r.result == SubscriptionResult::Attached {
+                        r.result = SubscriptionResult::Unknown;
+                    }
+                    self.child_query(thread, "thread/loaded/list", actions)
+                }
+                Some(false) => {
+                    self.revoke_subscription(thread);
+                    self.child_confirm_unloaded(thread, actions);
+                }
+                Some(true) if waited => self.child_send_subscription(thread, true, actions),
+                None if waited => self.child_resolved(thread, false, actions),
+                _ => {}
             }
             return;
         }
@@ -520,8 +589,14 @@ impl Machine {
         actions.push(Action::Unschedule {
             key: TimerKey::ChildSubscription(thread.into()),
         });
+        // 别人发的恢复带着自己的参数，没成只说明那一次没成；还有人等就核实后自己挂回。
+        let own = matches!(context.operation, Operation::ChildSubscription { .. });
         let status = match result {
-            Some(Ok(_)) if released.resume => SubscriptionResult::Attached,
+            // 线程没加载时上游按路径恢复，恢复的可能是别的线程。
+            Some(Ok(value)) if released.resume => match value["thread"]["id"].as_str() {
+                Some(id) if id != thread => SubscriptionResult::Unknown,
+                _ => SubscriptionResult::Attached,
+            },
             Some(Ok(value)) if value["status"] == "notLoaded" => {
                 self.child_confirm_unloaded(thread, actions);
                 return;
@@ -552,22 +627,25 @@ impl Machine {
             self.child_resolved(thread, true, actions);
         } else if status == SubscriptionResult::Unknown {
             if released.resume {
-                r.failures = r.failures.saturating_add(1);
+                // 先超时、后到的报错是同一次失败。
+                if own && released.result == SubscriptionResult::Pending {
+                    r.failures = r.failures.saturating_add(1);
+                    if r.failures >= 3 {
+                        r.retry_at = self
+                            .clock
+                            .mono_ms
+                            .saturating_add(5_000 << (r.failures - 3).min(2));
+                    }
+                }
             } else if r.compensations > 0 {
                 r.compensation_at = self
                     .clock
                     .mono_ms
                     .saturating_add(5_000 << (r.compensations - 1).min(2));
             }
-            if released.resume && r.failures >= 3 {
-                r.retry_at = self
-                    .clock
-                    .mono_ms
-                    .saturating_add(5_000 << (r.failures - 3).min(2));
-            }
             self.detach_evidence(thread);
-            // 退订结果未知时，仍可用同线程后续 resume 收敛；resume 未确认则本次开工失败。
-            if released.resume && result.is_some() {
+            // 退订结果未知时，仍可用同线程后续 resume 收敛；自己的挂回明确失败则本次开工失败。
+            if own && released.resume && result.is_some() {
                 self.child_resolved(thread, false, actions);
             }
         }

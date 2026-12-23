@@ -457,6 +457,7 @@ impl RequestContext {
 pub enum TimerKind {
     ChildBarrier {
         waiter: crate::relations::ChildWaiter,
+        op: u64,
     },
     ChildSubscription {
         thread: String,
@@ -612,7 +613,7 @@ impl TimerKind {
             TimerKind::Run(crate::runs::RunTimer::EventLogSweep { .. }) => {
                 Some(TimerKey::EventLogSweep)
             }
-            TimerKind::ChildBarrier { waiter } => Some(TimerKey::ChildBarrier(waiter.clone())),
+            TimerKind::ChildBarrier { waiter, .. } => Some(TimerKey::ChildBarrier(waiter.clone())),
             TimerKind::ChildSubscription { thread, .. } => {
                 Some(TimerKey::ChildSubscription(thread.clone()))
             }
@@ -1648,7 +1649,7 @@ impl Machine {
 
     /// resume 屏障：只有 resume 回包进入邮箱后才取出流式请求。
     pub(crate) fn submit_stream(&mut self, thread_id: &str, actions: &mut Vec<Action>) {
-        if self.child_start_waiting(thread_id) {
+        if self.child_start_waiting(thread_id, actions) {
             return;
         }
         if let Some(value) = self
@@ -2068,9 +2069,21 @@ impl Machine {
             }
             Operation::ResumeBarrier => {
                 if let Some(token) = &context.token {
+                    // 开工请求已提交或已被停止取走的，不再由这次恢复决定去留。
+                    let current = current
+                        && self
+                            .claims
+                            .get(&token.thread_id)
+                            .is_some_and(|c| c.pending_start.is_some());
                     let resumed = result.is_ok() || self.oversize_resume_thread(&context).is_some();
                     if current && resumed && self.resume_revoked(&context) {
                         self.restore_subscription(&token.thread_id, actions);
+                    } else if current
+                        && !resumed
+                        && self.relations.aux.released.contains_key(&token.thread_id)
+                    {
+                        // 恢复中途失败时，上游可能已建好运行时却没订阅：照样收下开工，但收不到事件。
+                        self.child_start_failed(&token.thread_id, &token.thread_id, actions);
                     } else if current {
                         if result.is_err() {
                             actions.push(Action::Warn(format!(
@@ -3756,7 +3769,9 @@ impl Machine {
             return;
         }
         match kind {
-            TimerKind::ChildBarrier { waiter } => self.child_barrier_timeout(waiter, actions),
+            TimerKind::ChildBarrier { waiter, op } => {
+                self.child_barrier_timeout(waiter, op, actions)
+            }
             TimerKind::ChildSubscription { thread, op } => {
                 self.child_subscription_timeout(&thread, op, actions)
             }

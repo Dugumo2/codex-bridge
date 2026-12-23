@@ -89,13 +89,13 @@ fn released_child(m: &mut Machine, child: &str) {
 }
 
 fn barrier_timer(m: &mut Machine, mock: &mut SubagentMock, op: u64) -> Vec<Action> {
+    let waiter = crate::relations::ChildWaiter::Discovery(op);
+    let op = m.relations.aux.child_barriers[&waiter].op;
     mock.inject(
         m,
         Event::Timer {
             token: Machine::relation_token(),
-            kind: TimerKind::ChildBarrier {
-                waiter: crate::relations::ChildWaiter::Discovery(op),
-            },
+            kind: TimerKind::ChildBarrier { waiter, op },
         },
     )
 }
@@ -903,12 +903,18 @@ fn 屏障成功放行算进展且续期() {
     // 探针回报 notLoaded 且无新活动：确认未加载，屏障放行。
     m.clock.mono_ms = t0 + 15_000;
     let probe = request(&actions, "thread/read", None);
-    answer(
+    let actions = answer(
         &mut m,
         &mut mock,
         probe,
         Ok(json!({"thread": {"id": C, "status": {"type": "notLoaded"}}})),
     );
+    let list = request(&actions, "thread/loaded/list", None);
+    assert!(
+        matches!(list.operation, Operation::ChildSubscription { .. }),
+        "是屏障的复核，不是来源查询"
+    );
+    answer(&mut m, &mut mock, list, empty_page());
     assert_eq!(
         m.relations.discoveries[&op].deadline_ms,
         t0 + 15_000 + DISCOVERY_MS,

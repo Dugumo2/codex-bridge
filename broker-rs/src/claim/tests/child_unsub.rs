@@ -5,6 +5,8 @@ use crate::relations::rollout_pairing::{ReadTicket, ReadTicketState};
 use crate::relations::{AgentVersion, BindingStatus, DiscoveredBy, RelationEdge, RelationKind};
 use crate::test_support::subagent::SubagentMock;
 
+mod foreign_resume;
+
 const P: &str = "父线程";
 const T: &str = "父轮";
 const R: &str = "父运行";
@@ -490,6 +492,43 @@ fn 已释放子线程客户端恢复失败或超时_断开后才补退() {
     }
 }
 
+/// 最先登记的那道等待的到期计时器。
+fn barrier_timer(m: &Machine) -> TimerKind {
+    let (waiter, barrier) = m.relations.aux.child_barriers.iter().next().unwrap();
+    TimerKind::ChildBarrier {
+        waiter: waiter.clone(),
+        op: barrier.op,
+    }
+}
+
+fn not_loaded() -> Result<Value, Value> {
+    Ok(json!({"thread":{"id":C,"status":{"type":"notLoaded"}}}))
+}
+
+/// 读出来没加载后，关系层查上游运行时表的请求；发现来源也用同名方法，不能混淆。
+fn loaded_list(actions: &[Action]) -> RequestContext {
+    let mut lists = actions.iter().filter_map(|a| match a {
+        Action::Request(c) if c.method == "thread/loaded/list" => Some(c.clone()),
+        _ => None,
+    });
+    let list = lists
+        .next()
+        .unwrap_or_else(|| panic!("应查运行时表，实际 {actions:?}"));
+    assert!(lists.next().is_none(), "只查一次");
+    assert!(matches!(
+        list.operation,
+        Operation::ChildSubscription { .. }
+    ));
+    assert_eq!(list.params, Some(json!({})), "不分页");
+    list
+}
+
+/// `running` 为运行时表里还在的线程。
+fn runtime_list(m: &mut Machine, actions: &[Action], running: &[&str]) -> Vec<Action> {
+    let result = Ok(json!({"data":running,"nextCursor":null}));
+    reply(m, &loaded_list(actions), result)
+}
+
 fn loaded(m: &mut Machine, actions: &[Action]) -> Vec<Action> {
     let read = rpc(actions, "thread/read", C);
     reply(
@@ -687,11 +726,8 @@ fn 卸载状态广播不能划掉名单_只读确认未加载才清除() {
     assert!(m.relations.aux.released.contains_key(C));
     let a = start_again(&mut m, "第二运行", 2);
     let read = rpc(&a, "thread/read", C);
-    let a = reply(
-        &mut m,
-        &read,
-        Ok(json!({"thread":{"id":C,"status":{"type":"notLoaded"}}})),
-    );
+    let a = reply(&mut m, &read, not_loaded());
+    let a = runtime_list(&mut m, &a, &[P]);
     assert!(!m.relations.aux.released.contains_key(C));
     assert!(!has_rpc(&a, "thread/resume", C));
 }
@@ -814,14 +850,7 @@ fn 开工总期限覆盖旧退订_超时不开轮不丢责任() {
     let a = start_again(&mut m, "第二运行", 2);
     let parent = rpc(&a, "thread/resume", P);
     reply(&mut m, &parent, Ok(json!({"thread":{"id":P}})));
-    let waiter = m
-        .relations
-        .aux
-        .child_barriers
-        .keys()
-        .next()
-        .unwrap()
-        .clone();
+    let kind = barrier_timer(&m);
     let a = apply(
         &mut m,
         Event::Timer {
@@ -829,7 +858,7 @@ fn 开工总期限覆盖旧退订_超时不开轮不丢责任() {
                 thread_id: P.into(),
                 claim_id: 0,
             },
-            kind: TimerKind::ChildBarrier { waiter },
+            kind,
         },
     );
     assert!(!has_rpc(&a, "turn/start", P));
@@ -868,14 +897,7 @@ fn 迟到成功和报错都不覆盖后续退订_淘汰回包登记仍补偿() {
         let a = start_again(&mut m, "第二运行", 2);
         let a = loaded(&mut m, &a);
         let child = rpc(&a, "thread/resume", C);
-        let waiter = m
-            .relations
-            .aux
-            .child_barriers
-            .keys()
-            .next()
-            .unwrap()
-            .clone();
+        let kind = barrier_timer(&m);
         let a = apply(
             &mut m,
             Event::Timer {
@@ -883,7 +905,7 @@ fn 迟到成功和报错都不覆盖后续退订_淘汰回包登记仍补偿() {
                     thread_id: P.into(),
                     claim_id: 0,
                 },
-                kind: TimerKind::ChildBarrier { waiter },
+                kind,
             },
         );
         let compensation = rpc(&a, "thread/unsubscribe", C);
@@ -963,11 +985,9 @@ fn closed只在已确认时放行_未确认订阅操作先保留责任() {
         assert_eq!(m.relations.aux.released.contains_key(C), phase != 1);
         if phase == 0 {
             let probe = rpc(&closed, "thread/read", C);
-            reply(
-                &mut m,
-                &probe,
-                Ok(json!({"thread":{"id":C,"status":{"type":"notLoaded"}}})),
-            );
+            let a = reply(&mut m, &probe, not_loaded());
+            assert!(m.relations.aux.released.contains_key(C));
+            runtime_list(&mut m, &a, &[P]);
             assert!(!m.relations.aux.released.contains_key(C));
         }
         if let Some(child) = child {
@@ -1407,14 +1427,7 @@ fn 一名等待者到期不取消另一名的独立期限() {
     let a = start_again(&mut m, "第二运行", 2);
     let a = loaded(&mut m, &a);
     let child = rpc(&a, "thread/resume", C);
-    let run_waiter = m
-        .relations
-        .aux
-        .child_barriers
-        .keys()
-        .next()
-        .unwrap()
-        .clone();
+    let kind = barrier_timer(&m);
     m.clock.mono_ms += 5_000;
     let (discovery, _) = discover(&mut m);
     let op = m.relations.aux.released[C].op;
@@ -1426,7 +1439,7 @@ fn 一名等待者到期不取消另一名的独立期限() {
                 thread_id: P.into(),
                 claim_id: 0,
             },
-            kind: TimerKind::ChildBarrier { waiter: run_waiter },
+            kind,
         },
     );
     let a = apply(
@@ -1459,14 +1472,7 @@ fn 挂回超时且迟到登记淘汰后没有后续运行也能最终撒手() {
     let a = start_again(&mut m, "第二运行", 2);
     let a = loaded(&mut m, &a);
     let child = rpc(&a, "thread/resume", C);
-    let waiter = m
-        .relations
-        .aux
-        .child_barriers
-        .keys()
-        .next()
-        .unwrap()
-        .clone();
+    let kind = barrier_timer(&m);
     let a = apply(
         &mut m,
         Event::Timer {
@@ -1474,7 +1480,7 @@ fn 挂回超时且迟到登记淘汰后没有后续运行也能最终撒手() {
                 thread_id: P.into(),
                 claim_id: 0,
             },
-            kind: TimerKind::ChildBarrier { waiter },
+            kind,
         },
     );
     let unsub = rpc(&a, "thread/unsubscribe", C);
@@ -1781,11 +1787,8 @@ fn closed后的有序只读可确认未加载_旧读不能越过新恢复() {
         let probe = rpc(&a, "thread/read", C);
         if !loaded_after_close {
             // 即使补偿的回包未送达，排在它之后的读取也能核实实际卸载，安全退役。
-            reply(
-                &mut m,
-                &probe,
-                Ok(json!({"thread":{"id":C,"status":{"type":"notLoaded"}}})),
-            );
+            let a = reply(&mut m, &probe, not_loaded());
+            runtime_list(&mut m, &a, &[P]);
             assert!(!m.relations.aux.released.contains_key(C));
             apply(
                 &mut m,
@@ -2334,6 +2337,11 @@ fn 卸载探针必须对应原线程才解除订阅责任() {
             &read,
             Ok(json!({"thread":{"id":id,"status":{"type":"notLoaded"}}})),
         );
+        let actions = if id == C {
+            runtime_list(&mut m, &actions, &[P])
+        } else {
+            actions
+        };
         assert_eq!(m.relations.aux.released.contains_key(C), id != C);
         assert_eq!(has_rpc(&actions, "thread/resume", C), id != C);
     }
@@ -2381,6 +2389,7 @@ fn 卸载探针发出后的在线活动作废旧卸载() {
                 assert!(has_rpc(&actions, "thread/read", C), "{event}");
             }
             _ => {
+                runtime_list(&mut m, &actions, &[P]);
                 assert!(!m.relations.aux.released.contains_key(C), "{event}");
             }
         }
