@@ -99,12 +99,13 @@ async function cxb(scenario: string, command: string, ...args: string[]): Promis
   return ran;
 }
 
-/** 命令应当成功；失败时把报错、待回应事项和 broker 日志一起抛出，单看退出码分不清是哪一种失败。 */
+/** 命令应当成功；失败时把报错、模拟 Codex 的收发、待回应事项、运行记录和 broker 日志一起抛出，单看退出码分不清是哪一种失败。 */
 function expectOk(ran: Ran): void {
   if (ran.code === 0) return;
-  const logDir = join(workspaceDir(), "logs");
-  const files = [join(workspaceDir(), "inbox.json"), ...(existsSync(logDir) ? readdirSync(logDir).map((name) => join(logDir, name)) : [])];
-  const details = files.filter((path) => existsSync(path)).map((path) => `── ${path}\n${readFileSync(path, "utf8").trimEnd()}`);
+  const listed = ["logs", "runs"].map((name) => join(workspaceDir(), name))
+    .flatMap((dir) => existsSync(dir) ? readdirSync(dir).map((name) => join(dir, name)) : []);
+  const files = [join(sandbox, "mock.log"), join(workspaceDir(), "inbox.json"), ...listed].filter((path) => existsSync(path));
+  const details = files.map((path) => `── ${path}\n${readFileSync(path, "utf8").trimEnd()}`);
   throw new Error([`命令退出码 ${ran.code}`, ran.stderr.trimEnd(), ...details].join("\n"));
 }
 
