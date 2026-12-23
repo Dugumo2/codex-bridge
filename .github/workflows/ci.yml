@@ -287,6 +287,8 @@ jobs:
     env:
       CARGO_TERM_COLOR: never
       CXB_BROKER_BIN: ${{ github.workspace }}/broker-rs/target/debug/cxb-broker
+      # 找原因时要看 broker 的每一步。
+      CXB_LOG: debug
       REPEAT_FILE: ${{ inputs.repeat_file }}
       REPEAT_NAME: ${{ inputs.repeat_name }}
     defaults:
