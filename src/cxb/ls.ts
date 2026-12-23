@@ -110,6 +110,9 @@ export const ls: CommandHandler = async (ctx) => {
     const diskRuns = readAllRuns(ctx.workspace.workspaceDir);
     let onlineRpc: BrokerRpc | undefined;
     const limit = Number(ctx.parsed.options.limit);
+    // 只作为派生成员的子线程默认隐藏，父行显示数量；有独立 cxb 运行的子线程照常列出。
+    let index: ThreadIndexEntry[] = [];
+    try { index = readThreadIndex(ctx.workspace.workspaceDir); } catch { /* 索引不可读时不折叠，照常列出。 */ }
     if (ctx.parsed.options.local) {
       items = localItems(localThreads(ctx.workspace.workspaceDir), diskRuns);
       ctx.out.progress("已跳过服务器查询：指定了 --local");
@@ -131,12 +134,19 @@ export const ls: CommandHandler = async (ctx) => {
         const seen = new Set<string>();
         let cursor: string | null = null;
         let count = 0;
+        // 默认只查 Codex 的线程索引，不扫描会话文件；--all 要求列全，索引为空也可能是还没建好，两种情况都完整扫描。
+        let indexOnly = !ctx.parsed.options.all;
+        const listPage = (): Promise<{ data: ServerThread[]; nextCursor: string | null }> => onlineRpc!.request("thread/list", {
+          cwd: ctx.workspace.root, cursor, limit: 50, sortKey: "updated_at", sortDirection: "desc",
+          sourceKinds: ["cli", "vscode", "exec", "appServer"], ...(indexOnly ? { useStateDbOnly: true } : {}),
+        });
         try {
           do {
-            const page: { data: ServerThread[]; nextCursor: string | null } = await rpc.request("thread/list", {
-              cwd: ctx.workspace.root, cursor, limit: 50, sortKey: "updated_at", sortDirection: "desc",
-              sourceKinds: ["cli", "vscode", "exec", "appServer"],
-            });
+            let page = await listPage();
+            if (indexOnly && count === 0 && page.data?.length === 0) {
+              indexOnly = false;
+              page = await listPage();
+            }
             if (!Array.isArray(page.data) || !(page.nextCursor === null || typeof page.nextCursor === "string")
               || page.data.some((thread) => typeof thread.id !== "string" || !Number.isFinite(thread.updatedAt))) {
               throw new CxbError("CODEX_FAILED", "服务器线程列表回包损坏");
@@ -151,7 +161,7 @@ export const ls: CommandHandler = async (ctx) => {
             more = cursor !== null;
             if (cursor !== null && (!cursor || seen.has(cursor))) throw new CxbError("CODEX_FAILED", "服务器线程分页游标没有前进");
             if (cursor !== null) seen.add(cursor);
-            const ranked = sorted(merged.values());
+            const ranked = sorted(foldSubagents([...merged.values()], index));
             const last = page.data.at(-1);
             // 相等时仍须继续：后页可能含相同时间戳但更靠前的 ID。
             if (!ctx.parsed.options.all && ranked.length >= limit && last && last.updatedAt * 1000 < ranked[limit - 1]!.updatedAt) break;
@@ -165,9 +175,6 @@ export const ls: CommandHandler = async (ctx) => {
         } finally { ctx.out.progress(`服务器发现 ${count} 条线程，耗时 ${Date.now() - started} 毫秒`); }
       }
     }
-    // 只作为派生成员的子线程默认隐藏，父行显示数量；有独立 cxb 运行的子线程照常列出。
-    let index: ThreadIndexEntry[] = [];
-    try { index = readThreadIndex(ctx.workspace.workspaceDir); } catch { /* 索引不可读时不折叠，照常列出。 */ }
     items = foldSubagents(items, index);
     const ranked = sorted(items);
     const truncated = more || ranked.length > limit;

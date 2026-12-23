@@ -44,7 +44,7 @@ describe("ls", () => {
     t.fake.handle = (method, p) => {
       if (method === "broker/threads/list") return { threads: [summary({ state: "awaiting" })] };
       if (method === "broker/runs/modelSummaries") return { runs: [] };
-      expect(p).toEqual({ cwd: dir, cursor: null, limit: 50, sortKey: "updated_at", sortDirection: "desc", sourceKinds: ["cli", "vscode", "exec", "appServer"] });
+      expect(p).toEqual({ cwd: dir, cursor: null, limit: 50, sortKey: "updated_at", sortDirection: "desc", sourceKinds: ["cli", "vscode", "exec", "appServer"], useStateDbOnly: true });
       return { data: [{ id: "server", updatedAt: 3, status: { type: "notLoaded" } }, { id: "thread-test", updatedAt: 2, preview: "不采用" }], nextCursor: null };
     };
     expect(await ls(t.ctx)).toBe(0);
@@ -62,6 +62,35 @@ describe("ls", () => {
     expect(t.json[0]).toMatchObject({ source: "local", truncated: false });
     expect(t.json[0].items).toHaveLength(1);
     expect(t.notices).toHaveLength(disconnected ? 1 : 2);
+  });
+  for (const [label, args, indexed, expected] of [
+    ["索引有线程时只查索引", [], true, [true]],
+    ["索引一条都没有时改为完整扫描", [], false, [true, undefined]],
+    ["--all 直接完整扫描", ["--all"], true, [undefined]],
+  ] as const) test(label, async () => {
+    ledger(dir);
+    const t = context(dir, ["ls", ...args, "--json"]);
+    t.fake.handle = (method, p) => {
+      if (method === "broker/threads/list") return { threads: [] };
+      if (method === "broker/runs/modelSummaries") return { runs: [] };
+      return { data: indexed || !p.useStateDbOnly ? [{ id: "server", updatedAt: 3 }] : [], nextCursor: null };
+    };
+    expect(await ls(t.ctx)).toBe(0);
+    expect(t.fake.calls.filter((c) => c.method === "thread/list").map((c) => c.params.useStateDbOnly)).toEqual([...expected]);
+    expect(t.json[0].items.map((i: any) => i.threadId)).toEqual(["server"]);
+  });
+  test("提前结束分页时按隐藏子代理后的行数判断", async () => {
+    const child = (id: string) => summary({ threadId: id, shortId: id, lastRunId: null, updatedAt: 9000, parentThreadId: "thread-test" } as any);
+    const threads = [summary({ updatedAt: 9000 }), child("子一"), child("子二")];
+    ledger(dir, [], threads);
+    const t = context(dir, ["ls", "--limit", "3", "--json"]);
+    t.fake.handle = (method, p) => {
+      if (method === "broker/threads/list") return { threads };
+      if (method === "broker/runs/modelSummaries") return { runs: [] };
+      return p.cursor === null ? { data: [{ id: "a", updatedAt: 3 }], nextCursor: "下一页" } : { data: [{ id: "b", updatedAt: 2 }], nextCursor: null };
+    };
+    expect(await ls(t.ctx)).toBe(0);
+    expect(t.json[0].items.map((i: any) => i.threadId)).toEqual(["thread-test", "a", "b"]);
   });
   test("分页相等边界继续翻，老线程后页仍进入前 N", async () => {
     ledger(dir, [], [summary({ lastRunId: null, updatedAt: 1000 })]);
