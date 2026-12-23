@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { NO_RESPONSE } from "../rpc";
 import { until as untilAsync } from "./test-fixtures/run-harness";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { BROKER_BIN, writeMockCodexScript } from "../test-support/broker-harness";
 import { brokerVersionOf, connectBroker } from "./broker-conn";
@@ -99,6 +99,15 @@ async function cxb(scenario: string, command: string, ...args: string[]): Promis
   return ran;
 }
 
+/** 命令应当成功；失败时把报错、待回应事项和 broker 日志一起抛出，单看退出码分不清是哪一种失败。 */
+function expectOk(ran: Ran): void {
+  if (ran.code === 0) return;
+  const logDir = join(workspaceDir(), "logs");
+  const files = [join(workspaceDir(), "inbox.json"), ...(existsSync(logDir) ? readdirSync(logDir).map((name) => join(logDir, name)) : [])];
+  const details = files.filter((path) => existsSync(path)).map((path) => `── ${path}\n${readFileSync(path, "utf8").trimEnd()}`);
+  throw new Error([`命令退出码 ${ran.code}`, ran.stderr.trimEnd(), ...details].join("\n"));
+}
+
 async function attach(scenario: string): Promise<BrokerConnection> {
   if (connection) return connection;
   const env = cliEnv(scenario);
@@ -132,7 +141,7 @@ function release(name: string): void { writeFileSync(join(gateDir, name), "relea
 
 async function completedRun(scenario = "complete"): Promise<any> {
   const result = await cxb(scenario, "run", "--json", "端到端测试运行");
-  expect(result.code).toBe(0);
+  expectOk(result);
   const handle = json(result.stdout);
   expect(handle).toMatchObject({ status: "completed" });
   return { ...handle, threadId: handle.threadId ?? handle.thread?.id, shortId: handle.shortId ?? handle.thread?.shortId };
@@ -148,17 +157,17 @@ describe("日志与生命周期真实入口", () => {
     expect(waiting).toMatchObject({ threadId: first.threadId, status: "waiting" });
     const firstQuestion = waiting.pending.find((item: any) => item.kind === "question");
     expect(firstQuestion).toBeDefined();
-    expect((await cxb("complete", "reply", firstQuestion.id, "a.txt")).code).toBe(0);
+    expectOk(await cxb("complete", "reply", firstQuestion.id, "a.txt"));
     let next: any;
     const inboxDeadline = Date.now() + 10_000;
     while (!next && Date.now() < inboxDeadline) {
       const second = await cxb("complete", "inbox", "--json");
-      expect(second.code).toBe(0);
+      expectOk(second);
       next = json(second.stdout).items.find((item: any) => item.kind === "question");
     }
     expect(next).toBeDefined();
-    expect((await cxb("complete", "reply", next.id, "b.txt")).code).toBe(0);
-    expect((await cxb("complete", "wait", "--json", first.threadId)).code).toBe(0);
+    expectOk(await cxb("complete", "reply", next.id, "b.txt"));
+    expectOk(await cxb("complete", "wait", "--json", first.threadId));
 
     const logPath = join(workspaceDir(), "runs", `${first.shortId}.log`);
     await until(() => existsSync(logPath), 10_000, "线程日志未落盘");
@@ -169,7 +178,7 @@ describe("日志与生命周期真实入口", () => {
     const markerTs = "2026-10-07T00:00:00.000Z";
     writeFileSync(logPath, `${raw}${markerTs} - 丢行 丢了 2 行\n`, "utf8");
     const shown = await cxb("complete", "show", "--log", "--json", first.shortId);
-    expect(shown.code).toBe(0);
+    expectOk(shown);
     const out = json(shown.stdout);
     expect(out.runs.length).toBeGreaterThanOrEqual(2);
     for (const run of out.runs) {
@@ -177,7 +186,7 @@ describe("日志与生命周期真实入口", () => {
       expect(run.items.some((item: any) => item.kind === "丢行") || run.items.length > 0).toBe(true);
     }
     const follow = await cxb("complete", "show", "--follow", "--json", first.shortId);
-    expect(follow.code).toBe(0);
+    expectOk(follow);
     const followedLines = follow.stdout.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
     const followed = followedLines.at(-1);
     expect(followed).toMatchObject({ terminal: true, status: "completed" });
@@ -258,7 +267,7 @@ describe("日志与生命周期真实入口", () => {
     expect(stopped.code, JSON.stringify(stopped)).toBe(0);
     expect(json(stopped.stdout)).toMatchObject({ stopOutcome: "confirmed", runId: childRunId });
     const removed = await cxb("lost-stop", "rm", "--json", handle.shortId);
-    expect(removed.code).toBe(0);
+    expectOk(removed);
     expect(json(removed.stdout)).toMatchObject({ archived: true, localIndex: "removed", recoverable: true });
   }, TEST_LIMIT_MS);
 
@@ -277,13 +286,13 @@ describe("日志与生命周期真实入口", () => {
     expect(unknown.code).toBe(6);
     expect(unknown.stderr).toMatch(/未按期回复|结果未知|outcomeUnknown/);
     const list = await cxb("unknown", "ls", "--json");
-    expect(list.code).toBe(0);
+    expectOk(list);
     expect(JSON.stringify(json(list.stdout))).toMatch(/outcomeUnknown|待核实/);
     const write = await cxb("unknown", "run", "--resume", first.shortId, "--json", "生命周期门禁期间写入");
     expect(write.code).toBe(8);
     release("archive.release");
     const retried = await cxb("unknown", "rm", "--json", first.shortId);
-    expect(retried.code).toBe(0);
+    expectOk(retried);
     expect(json(retried.stdout)).toMatchObject({ mode: "archive", recoverable: true });
   }, TEST_LIMIT_MS);
 
@@ -301,15 +310,15 @@ describe("日志与生命周期真实入口", () => {
         createdAt: Date.now(), updatedAt: Date.now() },
     } } }), "utf8");
     const listed = await cxb("restart-unknown", "ls", "--json");
-    expect(listed.code).toBe(0);
+    expectOk(listed);
     const listedJson = json(listed.stdout);
     expect(listedJson.items.find((item: any) => item.threadId === first.threadId)?.lifecycle?.phase).toBe("outcomeUnknown");
     const shown = await cxb("restart-unknown", "show", "--json", first.shortId);
-    expect(shown.code).toBe(0);
+    expectOk(shown);
     expect(shown.stderr).toContain("归档待核实");
     release("archive.release");
     const retried = await cxb("restart-unknown", "rm", "--json", first.shortId);
-    expect(retried.code).toBe(0);
+    expectOk(retried);
     expect(json(retried.stdout)).toMatchObject({ mode: "archive", recoverable: true });
   }, TEST_LIMIT_MS);
 
@@ -318,7 +327,7 @@ describe("日志与生命周期真实入口", () => {
     const missing = await completedRun("purge");
     release("delete.release");
     const purged = await cxb("purge", "rm", "--purge", "--json", missing.shortId);
-    expect(purged.code).toBe(0);
+    expectOk(purged);
     const missingOut = json(purged.stdout);
     expect(missingOut).toMatchObject({ mode: "purge", recoverable: false });
     expect(missingOut.operationId).toMatch(/^op|.+/);
