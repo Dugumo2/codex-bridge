@@ -43,7 +43,8 @@ pub const MAX_PENDING_LOG_BYTES: usize = 1024 * 1024;
 #[serde(rename_all = "camelCase")]
 pub struct BrokerInfo {
     pub pid: u32,
-    /// 进程创建时间（Windows FILETIME；macOS 为 Unix Epoch 起微秒），与 pid 一起防止 pid 复用误判。
+    /// 进程创建时间（Windows FILETIME；macOS 为 Unix 纪元起微秒；Linux 为开机以来微秒，
+    /// 只用于同机比较），与 pid 一起防止 pid 复用误判。
     pub proc_start_ft: u64,
     pub epoch: u64,
     pub endpoint: String,
@@ -205,7 +206,8 @@ pub async fn open(config: StoreConfig) -> Result<(StoreHandle, Loaded), StoreErr
     queue::open_with_timeout(config, Duration::from_secs(10)).await
 }
 
-/// 本进程创建时间：Windows 为 FILETIME（100ns 单位），macOS 为 Unix Epoch 起微秒；其他平台返回 0。
+/// 本进程创建时间：Windows 为 FILETIME（100ns 单位），macOS 为 Unix 纪元起微秒，
+/// Linux 为开机以来微秒；Linux 的值只用于同机比较。其他平台返回 0。
 pub fn process_start_ft() -> u64 {
     #[cfg(windows)]
     {
@@ -233,7 +235,7 @@ pub fn process_start_ft() -> u64 {
         }
         tracing::warn!(error = %std::io::Error::last_os_error(), "读取进程创建时间失败");
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         if let Some(created_at) = lifecycle::process_start_time_usec(std::process::id()) {
             return created_at;

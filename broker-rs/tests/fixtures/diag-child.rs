@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(any(windows, target_os = "macos"))]
 use std::os::raw::c_void;
+#[cfg(target_os = "linux")]
+use std::os::raw::{c_int, c_long};
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
@@ -90,7 +92,28 @@ fn unix_created(pid: u32) -> u64 {
     info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn sysconf(name: c_int) -> c_long;
+}
+
+#[cfg(target_os = "linux")]
+fn unix_created(pid: u32) -> u64 {
+    const SC_CLK_TCK: c_int = 2;
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("读取进程状态失败");
+    let end = text.rfind(')').expect("进程状态缺少结束括号");
+    let fields: Vec<&str> = text[end + 1..].split_whitespace().collect();
+    assert!(fields.len() >= 20, "进程状态字段不足");
+    let ticks: u64 = fields[19].parse().expect("进程启动时间不是数字");
+    let clk_tck = unsafe { sysconf(SC_CLK_TCK) };
+    assert!(clk_tck > 0, "读取时钟频率失败");
+    u64::try_from(
+        u128::from(ticks) * 1_000_000 / u128::try_from(clk_tck).expect("时钟频率无效"),
+    )
+    .expect("进程创建时间超出范围")
+}
+
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "linux")))]
 fn unix_created(_pid: u32) -> u64 {
     0
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { BROKER_BIN, writeMockCodexScript } from "../test-support/broker-harness";
 import { brokerVersionOf, connectBroker } from "./broker-conn";
@@ -18,6 +18,8 @@ beforeEach(() => {
   h = new DoctorHarness(); processes = new Processes(); conn = undefined; registrationErrors = [];
   const mock = join(h.dir, "mock"); mkdirSync(mock);
   writeMockCodexScript(mock, readFileSync(join(import.meta.dir, "test-fixtures", "doctor-codex.ts"), "utf8"));
+  // doctor 在 Linux 上会检查 bwrap；放一个替身，结果不随测试机有没有安装而变。
+  if (process.platform === "linux") writeFileSync(join(mock, "bwrap"), "#!/bin/sh\n", { mode: 0o755 });
   env = { ...process.env, PATH: `${mock}${delimiter}${process.env.PATH}`, DOCTOR_TEST_PIDS: join(h.dir, "pids") };
   timer = setInterval(() => { try { processes.readRegistry(env.DOCTOR_TEST_PIDS!); } catch (error) { registrationErrors.push(error); } }, 20);
 });

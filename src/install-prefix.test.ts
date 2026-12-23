@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -85,6 +86,12 @@ function expectAccepted(prefix: string, exists: boolean, locale?: string) {
   expect(result.status).not.toBe(0);
   expect(output).not.toContain("没有 cxb 安装标记");
   expect(output).toContain("缺少 bun、codex、cargo");
+  if (process.platform === "linux") expect(output).toContain("codex：npm install -g @openai/codex 或 GitHub Release 的 musl 版；用 nvm 时请在登录 shell 里运行");
+  if (process.platform === "darwin") {
+    expect(output).toContain("codex：npm install -g @openai/codex；cargo");
+    expect(output).not.toContain("musl");
+    expect(output).not.toContain("nvm");
+  }
   if (exists) expect(listing(prefix)).toEqual(before);
   else expect(existsSync(prefix)).toBe(false);
 }
@@ -121,6 +128,61 @@ test("安装前缀可以安装时通过前缀检查：目录不存在", () => {
 }, 60_000);
 
 const unixTest = process.platform === "win32" ? test.skip : test;
+
+/** 在 WSL 环境变量下试装，返回输出；安装目录不应被创建。 */
+function wslInstall(prefix: string): string {
+  const env = withoutToolchain();
+  env.WSL_DISTRO_NAME = "Ubuntu";
+  const result = install(prefix, env);
+  expect(result.status).not.toBe(0);
+  expect(existsSync(prefix)).toBe(false);
+  return `${result.stdout}${result.stderr}`;
+}
+
+unixTest("WSL 环境变量只影响 Linux 安装", () => {
+  const linux = process.platform === "linux";
+  const output = wslInstall(linux ? join("/mnt", `cxb-install-prefix-${randomUUID()}`) : join(prefixWith({}), "absent"));
+  if (linux) {
+    expect(output).toContain("在 /mnt/ 下");
+    expect(output).not.toContain("缺少");
+  } else {
+    expect(output).toContain("缺少 bun、codex、cargo");
+    expect(output).not.toContain("/mnt/");
+  }
+}, 60_000);
+
+const linuxTest = process.platform === "linux" ? test : test.skip;
+
+linuxTest("WSL 下安装目录经符号链接落在 /mnt/ 下时拒绝，落在别处时放行", () => {
+  const outside = mkdtempSync(join(tmpdir(), "cxb-install-target-"));
+  roots.push(outside);
+  const home = prefixWith({});
+  symlinkSync("/mnt", join(home, "windows"));
+  symlinkSync(outside, join(home, "linux"));
+  expect(wslInstall(join(home, "windows", `cxb-${randomUUID()}`, "deep"))).toContain("在 /mnt/ 下");
+  expect(wslInstall(join(home, "linux", "cxb"))).toContain("缺少 bun、codex、cargo");
+}, 60_000);
+
+linuxTest("WSL 下构建期间安装目录改指 /mnt/ 时，替换前仍会拒绝", () => {
+  const home = prefixWith({});
+  const link = join(home, "tools");
+  const target = join(home, "target");
+  mkdirSync(join(home, "before"));
+  symlinkSync(join(home, "before"), link);
+  // 假工具链：构建时把链接改指 /mnt，并留下一个 broker 文件，让脚本走到替换这一步。
+  const bin = join(home, "bin");
+  mkdirSync(bin);
+  const tool = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  tool("bun", ":");
+  tool("codex", ":");
+  tool("cargo", `mkdir -p "$CARGO_TARGET_DIR/release" && : > "$CARGO_TARGET_DIR/release/cxb-broker" && rm "${link}" && ln -s /mnt "${link}"`);
+  const prefix = join(link, `cxb-${randomUUID()}`);
+  const result = install(prefix, { ...withoutToolchain(), PATH: `${bin}:/usr/bin:/bin`, WSL_DISTRO_NAME: "Ubuntu", CARGO_TARGET_DIR: target });
+  expect(existsSync(join(target, "release", "cxb-broker"))).toBe(true);
+  expect(result.status).not.toBe(0);
+  expect(`${result.stdout}${result.stderr}`).toContain("在 /mnt/ 下");
+  expect(existsSync(prefix)).toBe(false);
+}, 60_000);
 
 unixTest("旧安装子目录是符号链接时拒绝并保留链接目标", () => {
   const prefix = prefixWith(legacyLayout);

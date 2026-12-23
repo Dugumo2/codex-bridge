@@ -264,9 +264,9 @@ async fn connect_once(options: &PrivateOptions) -> Result<AppConnection, Startup
     let instance = child
         .raw_handle()
         .and_then(|h| crate::store::lifecycle::instance_from_handle(pid?, h as _));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let instance = pid.and_then(crate::store::lifecycle::instance_from_pid);
-    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "linux")))]
     let instance: Option<crate::store::lifecycle::Instance> = pid.and(None);
     let stdin = child.stdin.take().expect("已配置 stdin 管道");
     let mut stdout = child.stdout.take().expect("已配置 stdout 管道");
@@ -568,6 +568,62 @@ mod tests {
         assert_eq!(*tail.lock().unwrap(), "甲".repeat(4000));
         assert_eq!(decoder.push(b"\xffx\xe4"), "\u{fffd}x");
         assert_eq!(decoder.finish(), "\u{fffd}");
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn 私有实例登记进程身份() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let unique = format!(
+            "cxb-private-instance-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-app-server.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"userAgent":"test"}}' ;;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        let mut permissions = script.metadata().unwrap().permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(&script, permissions).unwrap();
+
+        let options = PrivateOptions {
+            cwd: dir.clone(),
+            command: vec![script.to_string_lossy().into_owned()],
+            request_timeout_ms: 2_000,
+        };
+        let connection = connect_once(&options).await.expect("连接私有假服务器");
+        let pid = match connection.server {
+            ServerInfo::Private { pid: Some(pid) } => pid,
+            _ => panic!("私有接入必须带进程编号"),
+        };
+        let (instance, exited) = connection
+            .handle
+            .inner
+            .private_instance()
+            .expect("私有实例必须登记进程身份");
+        assert!(!exited);
+        assert_eq!(instance.pid, pid);
+        assert_eq!(
+            instance,
+            crate::store::lifecycle::instance_from_pid(pid).unwrap()
+        );
+        connection.handle.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

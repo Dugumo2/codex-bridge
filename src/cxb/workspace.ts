@@ -30,7 +30,7 @@ export function normalizeCanonicalPath(normalized: string): string {
   return normalized;
 }
 
-/** Unix domain socket 的路径字节数上限；macOS 的 sun_path 为 104 字节，末位留给 NUL。 */
+/** Unix domain socket 的路径字节数上限；macOS 的 sun_path 为 104 字节，Linux 的 sun_path 为 108 字节；统一按 104 判断，末位留给 NUL。 */
 const UNIX_SOCKET_PATH_MAX_BYTES = 104;
 
 /**

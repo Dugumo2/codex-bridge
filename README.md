@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/Dugumo2/codex-bridge/releases"><img src="https://img.shields.io/github/v/release/Dugumo2/codex-bridge?label=version&sort=semver" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Dugumo2/codex-bridge" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078D6" alt="Platform: Windows, macOS">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6" alt="Platform: Windows, macOS, Linux">
   <img src="https://img.shields.io/badge/Codex%20CLI-0.173%2B-10A37F" alt="Codex CLI 0.173+">
   <img src="https://img.shields.io/badge/broker-Rust-DEA584" alt="Broker: Rust">
   <img src="https://img.shields.io/badge/CLI-Bun-F9F1E1" alt="CLI: Bun">
@@ -15,7 +15,7 @@
 
 **cxb** lets [Claude Code](https://docs.anthropic.com/en/docs/claude-code) hand work to [OpenAI Codex](https://github.com/openai/codex) and get the result back in the same session. You can run tasks, review code, continue a thread, answer Codex's approvals and questions, and wait for Codex sub-agents to finish. Everything is plain commands with stable exit codes and JSON output.
 
-> Status: 0.6.3. **Windows and macOS.** Tested with Codex CLI 0.177.4 and Bun 1.4.5.
+> Status: 0.7.0. **Windows, macOS, and Linux x86_64 (including WSL 2).** Tested with Codex CLI 0.177.4 and Bun 1.4.5.
 
 ## Why
 
@@ -36,7 +36,7 @@ cxb runs a small broker per workspace that holds the connection to `codex app-se
 - **Sub-agent aware.** When a task uses sub-agents, cxb waits for them to settle and folds their results into the same run. `cxb wait --tree` and `cxb show --log --tree` show the tree, each sub-agent's result, and a merged timeline. Result coverage reports what was truncated, unavailable, or could not be attributed.
 - **Resume and continue.** `--resume` continues a thread with its previous model and reasoning effort. `--resume --continue` picks up a stopped run with a prompt built from the original request, finished steps and observed changes.
 - **Run control.** A no-progress timeout (`--stall-timeout`), an optional stop on authentication, payment or permission errors (`--upstream-error-policy stop-access`), goals with token budgets, and per-thread MCP switches (`--mcp`, `--no-mcp`).
-- **Diagnostics.** Upstream errors appear on stderr as they happen; `cxb show` and `cxb ls` keep them; `cxb doctor` checks the whole setup.
+- **Diagnostics.** Upstream errors appear on stderr as they happen; `cxb show` and `cxb ls` keep them; `cxb doctor` checks the whole setup, including missing bubblewrap and WSL pitfalls on Linux.
 
 ## How it works
 
@@ -51,12 +51,15 @@ flowchart LR
 
 The broker starts on demand and exits after 5 idle minutes. It can attach to the app-server of the Codex desktop app (so tasks show up there) or start a private one.
 
+On Windows, the CLI reaches the broker through a named pipe. On macOS and Linux it uses a Unix socket in the data directory. If the socket path is too long (the shared limit is 104 bytes), both sides use `/tmp/cxb-<uid>` instead; that directory must be owned by the current user, have mode `0700`, and not be a symbolic link.
+
 ## Requirements
 
-- Windows with PowerShell 7, or macOS
+- Windows with PowerShell 7, macOS, or native Linux x86_64. WSL 2 on x86_64 is supported when Bun, Codex and cxb are the Linux versions and the install directory, data root and workspace stay in the Linux filesystem; WSL 1 is not supported.
 - [Bun](https://bun.sh/) (developed and tested with 1.4.5)
 - [Rust](https://rustup.rs/) (to build the broker)
 - [Codex CLI](https://github.com/openai/codex) 0.173 or later: `npm install -g @openai/codex`, then `codex login`
+- On Linux: bash, and bubblewrap for Codex's sandbox (`sudo apt install bubblewrap` or `sudo dnf install bubblewrap`). Without it, Codex tries a bundled copy, which may not work on systems that restrict unprivileged user namespaces, such as Ubuntu 23.10 and later.
 
 ## Install
 
@@ -69,7 +72,7 @@ pwsh -File install.ps1                       # installs to %USERPROFILE%\.cxb by
 pwsh -File install.ps1 -Prefix C:\tools\cxb  # or a directory of your choice
 ```
 
-### macOS
+### macOS and Linux
 
 Installs to `~/.cxb` by default:
 
@@ -85,6 +88,8 @@ Or choose another directory with `--prefix`:
 ./install.sh --prefix ~/tools/cxb
 ```
 
+On Linux, use the same installer. In WSL 2, keep the repository, install directory, data root and workspace in the Linux filesystem (for example under `~`); the installer refuses `/mnt/` prefixes or repositories and a Windows-side `codex` found through `/mnt/`.
+
 The installer builds the release broker, bundles the CLI, and creates:
 
 | Location | Contents |
@@ -94,7 +99,7 @@ The installer builds the release broker, bundles the CLI, and creates:
 | `<Prefix>/prompts/` | Built-in templates |
 | `<Prefix>/skill/cxb/SKILL.md` | The generated Claude Code skill (for review) |
 
-The installer **does not change PATH and does not register the skill** unless asked. When it finishes, it prints a PATH command (on macOS, an `export PATH=...` line you can run in the current shell or add to your shell profile). Use a directory of its own for the install: on reinstall, `scripts`, `prompts`, `skill` and `bin` in it are replaced as a whole. Once PATH is updated (open a new terminal on Windows; on macOS run the `export` line or reload your profile), check the setup:
+The installer **does not change PATH and does not register the skill** unless asked. When it finishes, it prints PATH commands (on macOS and Linux, an `export PATH=...` line and a `fish_add_path ...` line). Use a directory of its own for the install: on reinstall, `scripts`, `prompts`, `skill` and `bin` in it are replaced as a whole. Once PATH is updated (open a new terminal on Windows; on macOS and Linux run the `export` line or reload your profile, or use the fish command), check the setup:
 
 ```
 cxb doctor
@@ -110,7 +115,7 @@ Windows:
 pwsh -File install.ps1 -SkillDir $env:USERPROFILE\.claude\skills
 ```
 
-macOS:
+macOS and Linux:
 
 ```bash
 ./install.sh --skill-dir ~/.claude/skills
@@ -162,19 +167,24 @@ Data lives in `~/.codex-bridge` (`%USERPROFILE%\.codex-bridge` on Windows; set `
 
 ## Known limitations
 
-- Windows and macOS only; Linux is not supported yet.
+- On Linux, only x86_64 is supported, natively or in WSL 2. ARM Linux and WSL 1 are not supported.
+- In WSL 2, `/mnt/` (drvfs) is not supported for the install directory, data root or workspace; do not share `CXB_HOME` between Windows and WSL.
+- Do not use the same data root concurrently from multiple hosts over NFS or another network filesystem.
+- When cxb runs inside a systemd service with `PrivateTmp=yes`, its `/tmp` is private, so clients outside the service cannot connect to fallback sockets. With systemd-logind `KillUserProcesses=yes`, logging out also stops the broker.
+- On systems where AppArmor restricts unprivileged user namespaces, Codex's sandbox may be blocked and commands may fail to run.
+- If the broker is killed with `kill -9` on Linux, cxb cannot stop the Codex server it started. That server cleans up and exits by itself once it notices its input has closed, which can take a while, as on macOS.
 - Work that sub-agents assign directly to each other is reported as unconfirmed (see [Sub-agents](#sub-agents)).
 - With `server` set to `auto`, other clients of the desktop app can use the same thread at the same time; use `private` for batch or unattended work.
 
 ## Uninstall
 
 1. Let the broker exit on its own (5 idle minutes by default), or run `cxb stop` on running tasks first.
-2. Delete the install directory (`~/.cxb` by default; `%USERPROFILE%\.cxb` on Windows), `<SkillDir>/cxb` if you registered the skill, and `<Prefix>/bin` from your PATH (on macOS, the `export PATH` line in your shell profile) if you added it.
-3. `~/.codex-bridge` (`%USERPROFILE%\.codex-bridge` on Windows) holds your settings and local records. Deleting it is up to you; threads on the Codex side are not affected.
+2. Delete the install directory (`~/.cxb` by default; `%USERPROFILE%\.cxb` on Windows), `<SkillDir>/cxb` if you registered the skill, and `<Prefix>/bin` from your PATH (the shell profile `export PATH` entry or the fish user path entry you added) if you added it.
+3. `~/.codex-bridge` (`%USERPROFILE%\.codex-bridge` on Windows) holds your settings and local records. Deleting it is up to you; threads on the Codex side are not affected. On macOS and Linux, `/tmp/cxb-<uid>` may hold fallback sockets and lock files; you can delete it after the broker exits.
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). CI runs the automated tests on Windows and macOS for every pull request. The changelog is in [CHANGELOG.md](CHANGELOG.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). CI runs the automated tests on Windows, macOS and Linux for every pull request. The changelog is in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

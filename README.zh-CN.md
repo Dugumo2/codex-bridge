@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/Dugumo2/codex-bridge/releases"><img src="https://img.shields.io/github/v/release/Dugumo2/codex-bridge?label=version&sort=semver" alt="版本"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Dugumo2/codex-bridge" alt="许可证：MIT"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0078D6" alt="平台：Windows、macOS">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6" alt="平台：Windows、macOS、Linux">
   <img src="https://img.shields.io/badge/Codex%20CLI-0.173%2B-10A37F" alt="Codex CLI 0.173+">
   <img src="https://img.shields.io/badge/broker-Rust-DEA584" alt="broker：Rust">
   <img src="https://img.shields.io/badge/CLI-Bun-F9F1E1" alt="CLI：Bun">
@@ -15,7 +15,7 @@
 
 **cxb** 让 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 把活交给 [OpenAI Codex](https://github.com/openai/codex)，结果直接回到同一个会话。可以派任务、审查代码、续聊、回答 Codex 中途的审批和提问，并等 Codex 的子代理全部做完。全部是普通命令，退出码稳定，支持 JSON 输出。
 
-> 状态：0.6.3。**支持 Windows 和 macOS。** 已用 Codex CLI 0.177.4、Bun 1.4.5 测试。
+> 状态：0.7.0。**支持 Windows、macOS 和 Linux x86_64（含 WSL 2）。** 已用 Codex CLI 0.177.4、Bun 1.4.5 测试。
 
 ## 为什么需要它
 
@@ -36,7 +36,7 @@ cxb 在每个工作区跑一个小 broker，由它保持和 `codex app-server` �
 - **认得子代理。** 任务用了子代理时，cxb 等它们收敛，再把结果汇总到同一次运行。`cxb wait --tree` 和 `cxb show --log --tree` 显示子代理树、各自结果和合并后的时间线；结果覆盖会列出被截断、读不到或无法确认归属的部分。
 - **续聊与续跑。** `--resume` 沿用线程原来的模型和推理强度继续；`--resume --continue` 用原始要求、已完成步骤和观察到的改动生成提示，接着做被停下的运行。
 - **运行控制。** 无进展期限（`--stall-timeout`）、遇到认证、付费、权限错误即停（`--upstream-error-policy stop-access`）、带 token 预算的 goal、按线程开关 MCP（`--mcp`、`--no-mcp`）。
-- **诊断。** 上游报错即时显示在标准错误里，`cxb show`、`cxb ls` 会保留；`cxb doctor` 检查整套环境。
+- **诊断。** 上游报错即时显示在标准错误里，`cxb show`、`cxb ls` 会保留；`cxb doctor` 检查整套环境，在 Linux 上还会提示缺少 bubblewrap 和 WSL 里容易踩的坑。
 
 ## 工作方式
 
@@ -51,12 +51,15 @@ flowchart LR
 
 broker 按需启动，空闲 5 分钟自动退出。它可以接入 Codex 桌面应用的 app-server（任务会显示在桌面应用里），也可以自己起一个私有的。
 
+Windows 上 CLI 通过命名管道连接 broker；macOS 和 Linux 上使用数据目录里的 Unix 套接字。套接字路径太长（统一按 104 字节上限判断）时，两端都改用 `/tmp/cxb-<uid>`；该目录必须归当前用户所有、权限为 `0700`，且不能是符号链接。
+
 ## 前置条件
 
-- Windows 加 PowerShell 7，或 macOS
+- Windows 加 PowerShell 7、macOS，或原生 Linux x86_64。x86_64 架构的 WSL 2 在 Bun、Codex、cxb 都用 Linux 版，且安装目录、数据根、工作区都在 Linux 文件系统里时受支持；WSL 1 不支持。
 - [Bun](https://bun.sh/)（开发与测试用 1.4.5）
 - [Rust](https://rustup.rs/)（编译 broker）
 - [Codex CLI](https://github.com/openai/codex) 0.173 及以上：`npm install -g @openai/codex`，再 `codex login`
+- Linux 还需要 bash，以及 Codex 沙箱用的 bubblewrap（`sudo apt install bubblewrap` 或 `sudo dnf install bubblewrap`）。没装时 Codex 会尝试自带的一份，但在限制非特权用户命名空间的系统（如 Ubuntu 23.10 及以后）上可能用不了。
 
 ## 安装
 
@@ -69,7 +72,7 @@ pwsh -File install.ps1                       # 默认装到 %USERPROFILE%\.cxb
 pwsh -File install.ps1 -Prefix C:\tools\cxb  # 或指定目录
 ```
 
-### macOS
+### macOS 和 Linux
 
 默认装到 `~/.cxb`：
 
@@ -85,6 +88,8 @@ cd codex-bridge
 ./install.sh --prefix ~/tools/cxb
 ```
 
+Linux 使用同一个安装脚本。WSL 2 里请把仓库、安装目录、数据根和工作区都放在 Linux 文件系统（例如 `~` 下）；安装脚本会拒绝 `/mnt/` 下的安装目录或仓库，以及经 `/mnt/` 找到的 Windows 侧 `codex`。
+
 安装脚本会编译 broker 正式版、打包 CLI，并在安装目录生成：
 
 | 位置 | 内容 |
@@ -94,7 +99,7 @@ cd codex-bridge
 | `<Prefix>/prompts/` | 内置模板 |
 | `<Prefix>/skill/cxb/SKILL.md` | 生成的 Claude Code 技能文件（供审阅） |
 
-安装脚本**默认不改 PATH、不注册技能**，结束时会打印加入 PATH 的命令（macOS 上是一行 `export PATH=...`，可在当前 shell 直接执行，也可写进 shell 配置文件）。请给 cxb 单独一个安装目录：重装时其中的 `scripts`、`prompts`、`skill`、`bin` 会整体替换。PATH 生效后（Windows 需新开终端，macOS 执行那行 `export` 或重新加载配置文件），检查一遍：
+安装脚本**默认不改 PATH、不注册技能**，结束时会打印加入 PATH 的命令（macOS 和 Linux 上是 `export PATH=...` 与 `fish_add_path ...` 两行）。请给 cxb 单独一个安装目录：重装时其中的 `scripts`、`prompts`、`skill`、`bin` 会整体替换。PATH 生效后（Windows 需新开终端；macOS 和 Linux 执行那行 `export` 或重新加载配置文件，或使用 fish 命令），检查一遍：
 
 ```
 cxb doctor
@@ -110,7 +115,7 @@ Windows：
 pwsh -File install.ps1 -SkillDir $env:USERPROFILE\.claude\skills
 ```
 
-macOS：
+macOS 和 Linux：
 
 ```bash
 ./install.sh --skill-dir ~/.claude/skills
@@ -162,19 +167,24 @@ macOS：
 
 ## 已知限制
 
-- 目前支持 Windows 和 macOS，还不支持 Linux。
+- Linux 只支持 x86_64，原生或 WSL 2 都可以；不支持 ARM 的 Linux，也不支持 WSL 1。
+- WSL 2 里，安装目录、数据根或工作区不支持放在 `/mnt/`（drvfs）；Windows 与 WSL 不要共用 `CXB_HOME`。
+- 不支持多台主机经 NFS 或其他网络文件系统同时使用同一数据根。
+- cxb 在带 `PrivateTmp=yes` 的 systemd 服务里运行时，它的 `/tmp` 是私有的，服务外的客户端连不上回退套接字。systemd-logind 设 `KillUserProcesses=yes` 时，注销时 broker 也会被结束。
+- 在 AppArmor 限制非特权用户命名空间的系统上，Codex 的沙箱可能被拦截，命令可能无法执行。
+- 在 Linux 上用 `kill -9` 强杀 broker 时，cxb 来不及停掉自己启动的 Codex 服务器。该服务器发现输入关闭后会先清理再自行退出，可能要过一会儿，与 macOS 相同。
 - 子代理之间直接派的活会标为「归属未确认」（见[子代理](#子代理)）。
 - `server` 为 `auto` 时，桌面应用的其他客户端可能同时使用同一线程；批量或无人值守的任务请用 `private`。
 
 ## 卸载
 
 1. 等 broker 空闲退出（默认 5 分钟），或先对运行中的任务执行 `cxb stop`。
-2. 删除安装目录（默认 `~/.cxb`，Windows 为 `%USERPROFILE%\.cxb`）；注册过技能的删除 `<SkillDir>/cxb`；加过 PATH 的从 PATH 中去掉 `<Prefix>/bin`（macOS 上删掉 shell 配置文件里那行 `export PATH`）。
-3. `~/.codex-bridge`（Windows 为 `%USERPROFILE%\.codex-bridge`）保存着配置和本地记录，删不删由你决定；Codex 那边的线程不受影响。
+2. 删除安装目录（默认 `~/.cxb`，Windows 为 `%USERPROFILE%\.cxb`）；注册过技能的删除 `<SkillDir>/cxb`；加过 PATH 的从 PATH 中去掉 `<Prefix>/bin`（shell 配置文件里的 `export PATH` 一项，或你添加的 fish 用户路径）。
+3. `~/.codex-bridge`（Windows 为 `%USERPROFILE%\.codex-bridge`）保存着配置和本地记录，删不删由你决定；Codex 那边的线程不受影响。macOS 和 Linux 上，`/tmp/cxb-<uid>` 可能保存回退套接字与锁文件；broker 退出后可以删除。
 
 ## 开发
 
-见 [CONTRIBUTING.md](CONTRIBUTING.md)；每个 PR 都由 CI 在 Windows 和 macOS 上跑自动化测试。更新日志见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)。
+见 [CONTRIBUTING.md](CONTRIBUTING.md)；每个 PR 都由 CI 在 Windows、macOS 和 Linux 上跑自动化测试。更新日志见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)。
 
 ## 许可
 

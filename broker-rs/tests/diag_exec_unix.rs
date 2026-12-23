@@ -33,7 +33,26 @@ fn process_start(pid: u32) -> Option<u64> {
     Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn process_start(pid: u32) -> Option<u64> {
+    if pid == 0 || pid > libc::pid_t::MAX as u32 {
+        return None;
+    }
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let end = text.rfind(')')?;
+    let fields: Vec<&str> = text[end + 1..].split_whitespace().collect();
+    if fields.len() < 20 {
+        return None;
+    }
+    let ticks = fields[19].parse::<u64>().ok()?;
+    let clk_tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    if clk_tck <= 0 {
+        return None;
+    }
+    u64::try_from(u128::from(ticks) * 1_000_000 / u128::try_from(clk_tck).ok()?).ok()
+}
+
+#[cfg(all(not(target_os = "macos"), not(target_os = "linux")))]
 fn process_start(_pid: u32) -> Option<u64> {
     Some(0)
 }
@@ -61,6 +80,12 @@ impl Process {
     }
 
     fn registered(pid: u32, created: u64) -> Result<Self, String> {
+        #[cfg(target_os = "linux")]
+        {
+            if created == 0 {
+                return Err(format!("进程 {pid} 创建时间无效"));
+            }
+        }
         if process_start(pid) != Some(created) {
             return Err(format!("进程 {pid} 创建时间不符"));
         }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在 macOS 上安装 cxb；Linux 可顺带使用，但不是正式支持平台。
+# 在 macOS 或 Linux 上安装 cxb。
 # 兼容 macOS 自带的 bash 3.2。
 
 set -euo pipefail
@@ -69,6 +69,38 @@ escape_for_double_quotes() {
     value=${value//\$/\\$}
     value=${value//\`/\\\`}
     printf '%s' "$value"
+}
+
+# 路径的实际位置：最长的已存在部分解析符号链接，还不存在的部分原样接上。
+physical_path() {
+    local existing=$1 rest="" real
+    while [[ ! -d $existing && $existing != / ]]; do
+        rest=/${existing##*/}$rest
+        existing=${existing%/*}
+        existing=${existing:-/}
+    done
+    real=$(cd -P "$existing" && pwd -P) || return 1
+    real=${real%/}$rest
+    printf '%s\n' "${real:-/}"
+}
+
+is_wsl() {
+    if [[ ${WSL_DISTRO_NAME+x} == x ]]; then
+        return 0
+    fi
+    grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null
+}
+
+# WSL 里仓库和安装目录都不能在 Windows 盘上。构建期间路径的指向可能改变，所以构建前、替换前各查一次。
+refuse_windows_drive() {
+    local path physical_prefix
+    is_wsl || return 0
+    physical_prefix=$(physical_path "$prefix") || fail "无法确认安装目录 $prefix 的实际位置"
+    for path in "$physical_prefix" "$repo_dir"; do
+        case $path in
+            /mnt | /mnt/*) fail "${path} 在 /mnt/ 下，Windows 挂载盘的权限和套接字行为不符合要求；请把仓库和安装目录都放在 Linux 文件系统里" ;;
+        esac
+    done
 }
 
 run_step() {
@@ -420,10 +452,10 @@ case $system in
     Darwin)
         ;;
     Linux)
-        printf '警告：Linux 不是正式支持平台，继续安装但未做完整验证。\n' >&2
+        refuse_windows_drive
         ;;
     *)
-        fail "不支持的操作系统：${system}；请使用 macOS，Windows 请运行 install.ps1"
+        fail "不支持的操作系统：${system}；请使用 macOS 或 Linux，Windows 请运行 install.ps1"
         ;;
 esac
 
@@ -438,7 +470,21 @@ for cmd in bun codex cargo; do
     fi
 done
 if [[ -n $missing ]]; then
-    fail "缺少 ${missing}（bun：https://bun.sh/；codex：npm install -g @openai/codex；cargo：https://rustup.rs/）"
+    if [[ $system == Linux ]]; then
+        codex_hint='codex：npm install -g @openai/codex 或 GitHub Release 的 musl 版；用 nvm 时请在登录 shell 里运行'
+    else
+        codex_hint='codex：npm install -g @openai/codex'
+    fi
+    fail "缺少 ${missing}（bun：https://bun.sh/；${codex_hint}；cargo：https://rustup.rs/）"
+fi
+
+if [[ $system == Linux ]] && is_wsl; then
+    codex_path=$(command -v codex)
+    # 不引入 realpath/readlink 作为新工具依赖；bun 已是安装依赖，用它取最终路径。
+    codex_real=$(bun -e 'import { realpathSync } from "node:fs"; try { console.log(realpathSync(process.argv[1])); } catch { console.log(process.argv[1]); }' "$codex_path")
+    case $codex_real in
+        /mnt/*) fail "codex 位于 ${codex_real}：这是 Windows 侧的 Codex，WSL 2 里请安装 Linux 版" ;;
+    esac
 fi
 
 if [[ -z $cargo_target_dir ]]; then
@@ -466,6 +512,9 @@ fi
 
 # 只清理本安装自己的子目录，Prefix 里其他内容不动；先写标记，中途失败后重装仍认得这是 cxb 专用目录。
 check_install_prefix
+if [[ $system == Linux ]]; then
+    refuse_windows_drive
+fi
 mkdir -p "$prefix"
 printf 'codex-bridge 安装目录标记：本目录的 scripts、prompts、skill、bin 由安装脚本整体替换。
 ' > "$prefix/$install_marker"
@@ -526,4 +575,5 @@ escaped_bin=$(escape_for_double_quotes "$bin")
 # PATH 是要打印给用户执行的命令文本，不能在安装脚本里展开。
 # shellcheck disable=SC2016
 printf '  export PATH="%s:$PATH"\n' "$escaped_bin"
+printf '  fish_add_path "%s"\n' "$escaped_bin"
 install_clean_exit=1

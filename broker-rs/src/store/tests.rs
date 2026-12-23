@@ -171,9 +171,9 @@ fn 数据根目录与工作区哈希() {
         workspace_dir(&temp.root, &missing),
         temp.root.join("workspaces").join(&hash[..16])
     );
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     assert!(process_start_ft() > 0);
-    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "linux")))]
     assert_eq!(process_start_ft(), 0);
 }
 

@@ -212,14 +212,9 @@ test("doctor 的 codex 缺失提示与工作区传输名按平台输出", async 
   const missing = await invoke();
   const codex = checkOf(missing, "codex");
   expect(codex.status).toBe("fail");
-  if (process.platform === "win32") {
-    expect(codex.detail).toContain("PATH 中找不到 codex");
-    expect(codex.detail).not.toContain("launchd");
-  } else {
-    expect(codex.detail).toContain("PATH 中找不到 codex");
-    expect(codex.detail).toContain("npm install -g @openai/codex 或 brew 安装");
-    expect(codex.detail).toContain("launchd");
-  }
+  if (process.platform === "win32") expect(codex.detail).toBe("检查失败或超过期限：PATH 中找不到 codex");
+  else if (process.platform === "linux") expect(codex.detail).toBe("检查失败或超过期限：PATH 中找不到 codex；请用 npm install -g @openai/codex 安装，或下载 GitHub Release 的 musl 版；用 nvm 安装 Node 时，非登录 shell 的 PATH 里可能没有 codex");
+  else expect(codex.detail).toBe("检查失败或超过期限：PATH 中找不到 codex；请用 npm install -g @openai/codex 或 brew 安装，并注意 GUI 或 launchd 环境的 PATH 可能不同");
 
   deps.findExecutable = () => "模拟-codex";
   const result = await invoke();
@@ -228,6 +223,87 @@ test("doctor 的 codex 缺失提示与工作区传输名按平台输出", async 
   expect(workspace.detail).toContain(process.platform === "win32" ? "管道" : "套接字");
   if (process.platform === "win32") expect(workspace.pipePath).toMatch(/^\\\\\.\\pipe\\/);
   else expect(workspace.pipePath).toMatch(/^\//);
+});
+
+for (const [platform, detail] of [
+  ["linux", "检查失败或超过期限：PATH 中找不到 codex；请用 npm install -g @openai/codex 安装，或下载 GitHub Release 的 musl 版；用 nvm 安装 Node 时，非登录 shell 的 PATH 里可能没有 codex"],
+  ["darwin", "检查失败或超过期限：PATH 中找不到 codex；请用 npm install -g @openai/codex 或 brew 安装，并注意 GUI 或 launchd 环境的 PATH 可能不同"],
+  ["win32", "检查失败或超过期限：PATH 中找不到 codex"],
+] as const) test(`${platform} 的 codex 缺失提示按平台输出`, async () => {
+  deps.platform = platform;
+  deps.findExecutable = () => null;
+  const codex = checkOf(await invoke(), "codex");
+  expect(codex.status).toBe("fail");
+  expect(codex.detail).toBe(detail);
+});
+
+test("WSL 下 Windows 版 codex 判为失败且不去运行它", async () => {
+  deps.platform = "linux";
+  deps.isWsl = () => true;
+  deps.findExecutable = () => "linux-codex";
+  deps.realpath = (path) => path === "linux-codex" ? "/mnt/c/Program Files/nodejs/codex" : path;
+  deps.runProcess = async (bin) => { expect(bin).not.toBe("linux-codex"); return "cxb-broker 1.2.3\n"; };
+  const result = await invoke();
+  const codex = checkOf(result, "codex");
+  expect(codex.status).toBe("fail");
+  expect(codex.detail).toBe("检查失败或超过期限：找到的是 Windows 版 Codex，WSL 里请安装 Linux 版；linux-codex");
+  expect(checkOf(result, "askUserInput").status).toBe("warn");
+  expect(result.code).toBe(1);
+});
+
+for (const [platform, installed, status] of [
+  ["linux", false, "warn"],
+  ["linux", true, "pass"],
+  ["darwin", false, "pass"],
+  ["win32", false, "pass"],
+] as const) test(`${platform} 上 bwrap ${installed ? "存在" : "缺失"}时 codex 检查为 ${status}`, async () => {
+  deps.platform = platform;
+  deps.isWsl = () => false;
+  deps.findExecutable = (name) => name === "bwrap" && !installed ? null : `模拟-${name}`;
+  const result = await invoke();
+  expect(result.code).toBe(0);
+  const codex = checkOf(result, "codex");
+  expect(codex.status).toBe(status);
+  if (status === "warn") {
+    expect(codex.detail).toContain("PATH 中找不到 bwrap");
+    expect(codex.detail).toContain("sudo apt install bubblewrap");
+  } else expect(codex.detail).not.toContain("bwrap");
+});
+
+for (const [wsl, status] of [[true, "fail"], [false, "pass"]] as const) test(`数据根经符号链接落在 /mnt/ 下，${wsl ? "" : "不是 "}WSL 时为 ${status}`, async () => {
+  deps.platform = "linux";
+  deps.isWsl = () => wsl;
+  deps.probeWritable = () => {};
+  deps.statfs = undefined;
+  deps.realpath = (path) => path.includes("codex") ? path : "/mnt/c/data";
+  const workspace = checkOf(await invoke(), "workspace");
+  expect(workspace.status).toBe(status);
+  if (wsl) expect(workspace.detail).toStartWith("数据根在 /mnt/ 下，");
+  else expect(workspace.detail).not.toContain("/mnt/ 下");
+});
+
+test("数据根在网络文件系统时说明不能多机共用，公开 JSON 形状不变", async () => {
+  deps.platform = "linux";
+  deps.isWsl = () => false;
+  deps.statfs = () => ({ type: 0x6969 });
+  const result = await invoke();
+  expect(result.code).toBe(0);
+  const object = JSON.parse(result.stdout);
+  expect(object.checks).toHaveLength(11);
+  const workspace = checkOf(result, "workspace");
+  expect(workspace.status).toBe("warn");
+  expect(workspace.detail).toStartWith("数据根在网络文件系统上，不能多台主机同时使用同一数据根；");
+  expect(Object.keys(workspace).sort()).toEqual(["dataRoot", "detail", "key", "name", "pipePath", "root", "status"]);
+  expect(Object.keys(checkOf(result, "codex")).sort()).toEqual(["detail", "name", "path", "status", "version"]);
+});
+
+test("文件系统识别失败时工作区详情逐字不变", async () => {
+  deps.platform = "linux";
+  deps.probeWritable = () => {};
+  deps.statfs = undefined;
+  const baseline = checkOf(await invoke(), "workspace").detail;
+  deps.statfs = () => { throw new Error("模拟识别失败"); };
+  expect(checkOf(await invoke(), "workspace").detail).toBe(baseline);
 });
 
 test("共享服务器接入信息与本机检查的局限", async () => {

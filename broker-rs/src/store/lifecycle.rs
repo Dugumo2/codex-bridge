@@ -151,7 +151,55 @@ pub(crate) fn process_start_time_usec(pid: u32) -> Option<u64> {
     Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LinuxProcessStat {
+    state: char,
+    start_time_usec: u64,
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_process_stat(text: &str, clk_tck: i64) -> Option<LinuxProcessStat> {
+    if clk_tck <= 0 {
+        return None;
+    }
+    let end = text.rfind(')')?;
+    let fields: Vec<&str> = text[end + 1..].split_whitespace().collect();
+    if fields.len() < 20 {
+        return None;
+    }
+    let state = fields[0].chars().next()?;
+    let ticks = fields[19].parse::<u64>().ok()?;
+    let start_time_usec =
+        u64::try_from(u128::from(ticks) * 1_000_000 / u128::try_from(clk_tck).ok()?).ok()?;
+    Some(LinuxProcessStat {
+        state,
+        start_time_usec,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_process_stat(pid: u32) -> Option<LinuxProcessStat> {
+    if pid == 0 || pid > libc::pid_t::MAX as u32 {
+        return None;
+    }
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let clk_tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    parse_linux_process_stat(&text, clk_tck)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn process_start_time_usec(pid: u32) -> Option<u64> {
+    read_linux_process_stat(pid).map(|stat| stat.start_time_usec)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_instance_exited(instance: &Instance, stat: Option<LinuxProcessStat>) -> bool {
+    stat.is_some_and(|stat| matches!(stat.state, 'Z' | 'X'))
+        || stat.is_some_and(|stat| stat.start_time_usec != instance.created_at)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) fn instance_from_pid(pid: u32) -> Option<Instance> {
     process_start_time_usec(pid).map(|created_at| Instance { pid, created_at })
 }
@@ -177,7 +225,7 @@ pub(crate) fn instance_exited(instance: &Instance) -> bool {
         unsafe { CloseHandle(handle) };
         observed.is_some_and(|value| value.created_at != instance.created_at || exited)
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         if instance.pid == 0 || instance.pid > libc::pid_t::MAX as u32 {
             return true;
@@ -185,10 +233,17 @@ pub(crate) fn instance_exited(instance: &Instance) -> bool {
         if unsafe { libc::kill(instance.pid as libc::pid_t, 0) } != 0 {
             return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
         }
-        process_start_time_usec(instance.pid)
-            .is_some_and(|created_at| created_at != instance.created_at)
+        #[cfg(target_os = "linux")]
+        {
+            linux_instance_exited(instance, read_linux_process_stat(instance.pid))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            process_start_time_usec(instance.pid)
+                .is_some_and(|created_at| created_at != instance.created_at)
+        }
     }
-    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "linux")))]
     {
         let _ = instance;
         false
@@ -416,7 +471,8 @@ mod tests {
                 assert_eq!(restored.preview, record.preview);
                 assert!(loaded.index.threads.is_empty());
                 if phase != Phase::LocalPurging {
-                    let instance_recovery = cfg!(windows) || cfg!(target_os = "macos");
+                    let instance_recovery =
+                        cfg!(windows) || cfg!(target_os = "macos") || cfg!(target_os = "linux");
                     assert_eq!(restored.attempts[0].finished, private && instance_recovery);
                     assert_eq!(restored.attempts[0].decided(), private && instance_recovery);
                 }
@@ -448,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn 私有实例查询区分仍在已退出和编号复用() {
         let current = instance_from_pid(std::process::id()).unwrap();
         assert!(current.created_at > 0);
@@ -461,12 +517,87 @@ mod tests {
             pid: u32::MAX,
             created_at: 1
         }));
+        #[cfg(target_os = "linux")]
+        assert!(instance_exited(&Instance {
+            pid: libc::pid_t::MAX as u32,
+            created_at: 1
+        }));
         let mut file = File {
             records: BTreeMap::from([("P".into(), record(Phase::Forwarded, true))]),
         };
         file.records.get_mut("P").unwrap().attempts[0].instance = None;
         recover_instances(&mut file);
         assert!(!file.records["P"].attempts[0].finished);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_stat_text(comm: &str, state: char, starttime: u64) -> String {
+        let fillers = (0..18).map(|_| "1").collect::<Vec<_>>().join(" ");
+        format!("123 ({comm}) {state} {fillers} {starttime}")
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn 进程状态文本按最后一个括号解析并换算创建时间() {
+        let text = linux_stat_text("odd ) ( name", 'R', 200);
+        let stat = parse_linux_process_stat(&text, 100).unwrap();
+        assert_eq!(stat.state, 'R');
+        assert_eq!(stat.start_time_usec, 2_000_000);
+        assert!(parse_linux_process_stat(&text, 0).is_none());
+        assert!(parse_linux_process_stat("123 (x) S 1 2", 100).is_none());
+        let invalid = linux_stat_text("x", 'R', 200).replace(" 200", " no");
+        assert!(parse_linux_process_stat(&invalid, 100).is_none());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn 进程退出判定保留读取失败并识别终结状态() {
+        let instance = Instance {
+            pid: 123,
+            created_at: 2_000_000,
+        };
+        let running = parse_linux_process_stat(&linux_stat_text("worker", 'R', 200), 100).unwrap();
+        assert!(!linux_instance_exited(&instance, Some(running)));
+        let reused = parse_linux_process_stat(&linux_stat_text("worker", 'R', 300), 100).unwrap();
+        assert!(linux_instance_exited(&instance, Some(reused)));
+        for state in ['Z', 'X'] {
+            let ended =
+                parse_linux_process_stat(&linux_stat_text("worker", state, 200), 100).unwrap();
+            assert!(linux_instance_exited(&instance, Some(ended)));
+        }
+        assert!(!linux_instance_exited(&instance, None));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn 当前进程创建时间与系统运行时间一致() {
+        let pid = std::process::id();
+        let current = instance_from_pid(pid).unwrap();
+        let elapsed = std::process::Command::new("ps")
+            .args(["-o", "etimes=", "-p"])
+            .arg(pid.to_string())
+            .output()
+            .expect("读取进程已运行时长");
+        assert!(elapsed.status.success());
+        let elapsed_sec: u64 = String::from_utf8(elapsed.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .expect("进程已运行时长是秒数");
+        let uptime_text = std::fs::read_to_string("/proc/uptime").unwrap();
+        let uptime_sec: f64 = uptime_text
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .expect("系统运行时间是秒数");
+        let inferred = ((uptime_sec * 1_000_000.0) as u64).saturating_sub(elapsed_sec * 1_000_000);
+        let diff = current.created_at.abs_diff(inferred);
+        assert!(
+            diff <= 2_000_000,
+            "创建时间 {} 与推算值 {inferred} 相差 {diff} 微秒",
+            current.created_at
+        );
     }
 
     #[test]

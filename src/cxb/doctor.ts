@@ -1,4 +1,4 @@
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import fs, { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,6 +37,53 @@ export function safeDiagnostic(value: unknown): unknown {
 }
 
 export function findExecutable(name: string): string | null { return Bun.which(name); }
+
+function detectWsl(): boolean {
+  if (process.platform !== "linux") return false;
+  if (process.env.WSL_DISTRO_NAME !== undefined) return true;
+  try { return readFileSync("/proc/sys/kernel/osrelease", "utf8").toLowerCase().includes("microsoft"); }
+  catch { return false; }
+}
+
+function missingCodexMessage(platform: NodeJS.Platform): string {
+  const missing = "PATH 中找不到 codex";
+  if (platform === "win32") return missing;
+  if (platform === "linux") return `${missing}；请用 npm install -g @openai/codex 安装，或下载 GitHub Release 的 musl 版；用 nvm 安装 Node 时，非登录 shell 的 PATH 里可能没有 codex`;
+  return `${missing}；请用 npm install -g @openai/codex 或 brew 安装，并注意 GUI 或 launchd 环境的 PATH 可能不同`;
+}
+
+/** Codex 的 Linux 沙箱优先用 PATH 里的 bwrap，缺了会尝试自带的一份并在启动时警告；这里同样只提醒，不算失败。 */
+const MISSING_BWRAP_NOTE = "PATH 中找不到 bwrap，Codex 的沙箱会尝试自带的 bubblewrap，在限制非特权用户命名空间的系统上可能无法执行命令；建议安装（Ubuntu/Debian：sudo apt install bubblewrap；Fedora：sudo dnf install bubblewrap）";
+
+function realPathOrSelf(path: string, realpath: (path: string) => string): string {
+  try { return realpath(path); }
+  catch { return path; }
+}
+
+function statfsType(path: string): { type: number } {
+  return { type: Number(fs.statfsSync(path).type) };
+}
+
+const NETWORK_FILESYSTEM_TYPES = new Set([
+  0x6969, // NFS
+  0xff534d42, // CIFS
+  0xfe534d42, // SMB2
+  0x517b, // SMB
+]);
+
+/** 数据根所在的存储能不能用：只在 Linux 上判断，识别不了文件系统时不下结论。 */
+function dataRootStorage(dataRoot: string, deps: Pick<DoctorDeps, "platform" | "isWsl" | "realpath" | "statfs">): { status: Status; note?: string } {
+  if (deps.platform !== "linux") return { status: "pass" };
+  if (deps.isWsl() && realPathOrSelf(dataRoot, deps.realpath).startsWith("/mnt/")) {
+    return { status: "fail", note: "数据根在 /mnt/ 下，Windows 挂载盘的权限和套接字行为不符合要求，请用 CXB_HOME 改到 Linux 文件系统里" };
+  }
+  let type: number | undefined;
+  try { type = deps.statfs?.(dataRoot).type; } catch { /* 识别失败不影响诊断。 */ }
+  if (type !== undefined && NETWORK_FILESYSTEM_TYPES.has(type)) {
+    return { status: "warn", note: "数据根在网络文件系统上，不能多台主机同时使用同一数据根" };
+  }
+  return { status: "pass" };
+}
 
 /** diag-exec 期限到后终止 Job、等进程退出（最多 2 秒）并写状态文件的预留，再加 1 秒余量。 */
 const DIAG_RESERVE_MS = 3000;
@@ -165,11 +212,16 @@ export interface DoctorDeps {
   now: () => number;
   totalMs: number;
   itemMs: number;
+  platform: NodeJS.Platform;
+  isWsl: () => boolean;
+  realpath: (path: string) => string;
+  statfs: ((path: string) => { type: number }) | undefined;
 }
 
 export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): CommandHandler {
   const deps: DoctorDeps = { findExecutable, runProcess: runDiagnosticProcess, resolveBrokerBin, connectBroker,
-    preflight: (policy, env, limit) => approvalPreflight(policy, env, { deadline: performance.now() + limit.timeoutMs, signal: limit.signal }), probeWritable, now: () => performance.now(), totalMs: 60_000, itemMs: 10_000, ...overrides };
+    preflight: (policy, env, limit) => approvalPreflight(policy, env, { deadline: performance.now() + limit.timeoutMs, signal: limit.signal }), probeWritable, now: () => performance.now(), totalMs: 60_000, itemMs: 10_000,
+    platform: process.platform, isWsl: detectWsl, realpath: realpathSync, statfs: typeof fs.statfsSync === "function" ? statfsType : undefined, ...overrides };
   return async (ctx) => {
     const controller = new AbortController();
     const unregister = ctx.registerCleanup(() => controller.abort());
@@ -236,15 +288,21 @@ export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): Comman
       await check("cxb", "fail", async () => ({ status: "pass", detail: `cxb ${config.clientVersion}，Bun ${Bun.version}` }));
       await check("codex", "fail", async (limit) => {
         codex = deps.findExecutable("codex");
-        if (!codex) {
-          const missing = "PATH 中找不到 codex";
-          throw new CxbError("LOCAL_ERROR", process.platform === "win32" ? missing : `${missing}；请用 npm install -g @openai/codex 或 brew 安装，并注意 GUI 或 launchd 环境的 PATH 可能不同`);
+        if (!codex) throw new CxbError("LOCAL_ERROR", missingCodexMessage(deps.platform));
+        // Windows 版在 WSL 里多半连版本号都报不出来，先说明原因，不去运行它。
+        if (deps.platform === "linux" && deps.isWsl() && realPathOrSelf(codex, deps.realpath).startsWith("/mnt/")) {
+          throw new CxbError("LOCAL_ERROR", `找到的是 Windows 版 Codex，WSL 里请安装 Linux 版；${codex}`);
         }
         // codex 经 broker 的 diag-exec 在 Job 里运行，broker 找不到时不直接运行（无法保证回收进程树）。
         diagBroker = deps.resolveBrokerBin();
         const version = await runProcess(codex, ["--version"], limit, diagBroker);
         if (!version.trim()) throw new CxbError("LOCAL_ERROR", "codex 未报告版本");
-        return { status: "pass", detail: `${codex}；${version}`, path: codex, version };
+        const detail = `${codex}；${version}`;
+        // 详情输出时会截断，提醒放在路径前面。
+        if (deps.platform === "linux" && !deps.findExecutable("bwrap")) {
+          return { status: "warn", detail: `${MISSING_BWRAP_NOTE}；${detail}`, path: codex, version };
+        }
+        return { status: "pass", detail, path: codex, version };
       });
       await check("config", "fail", async () => {
         if (ctx.userConfigError) throw ctx.userConfigError;
@@ -257,7 +315,9 @@ export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): Comman
       await check("workspace", "fail", async () => {
         for (const directory of new Set([ctx.workspace.root, ctx.workspace.dataRoot, ctx.workspace.workspaceDir])) deps.probeWritable(directory);
         const transport = process.platform === "win32" ? "管道" : "套接字";
-        return { status: "pass", detail: `目录可原子写入；工作区 ${ctx.workspace.root}；键 ${ctx.workspace.key}；${transport} ${ctx.workspace.pipePath}`, root: ctx.workspace.root, key: ctx.workspace.key, pipePath: ctx.workspace.pipePath, dataRoot: ctx.workspace.dataRoot };
+        const detail = `目录可原子写入；工作区 ${ctx.workspace.root}；键 ${ctx.workspace.key}；${transport} ${ctx.workspace.pipePath}`;
+        const { status, note } = dataRootStorage(ctx.workspace.dataRoot, deps);
+        return { status, detail: note ? `${note}；${detail}` : detail, root: ctx.workspace.root, key: ctx.workspace.key, pipePath: ctx.workspace.pipePath, dataRoot: ctx.workspace.dataRoot };
       });
       await check("brokerBinary", "fail", async (limit) => {
         brokerBin = deps.resolveBrokerBin();
