@@ -4,6 +4,23 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。英文版见 [CHANGELOG.md](CHANGELOG.md)。
 
+## [0.8.0] - 2026-12-23
+
+本版让 broker 在运行结束或需要回答时主动叫醒 Claude Code，Windows、macOS、Linux 都可以用。
+
+### 新增
+
+- 执行 `cxb config notify on` 打开主动推送。之后整次运行（包括子代理）结束，或出现新的提问、审批时，broker 会给发起这次运行的 Claude Code 会话发一条短消息，Claude 派完活就可以结束本轮，不必一直挂着 `cxb wait`。默认关闭。
+- 适用于 `cxb run --detach`、因 Codex 提问而交给 broker 的运行和审查，以及中途断开的 `cxb wait`。`cxb wait` 还在等的时候由它自己返回结果，不另发消息。
+- 消息只有状态和下一步命令。会话的信箱地址和令牌只放在 broker 的内存里，不写进磁盘或日志。
+- `cxb show` 和 JSON 输出的 `notify` 字段会给出推送状态：已登记、已投出、失败或已丢弃。`cxb doctor` 显示开关状态，以及当前会话有没有提供信箱。
+
+### 已知限制
+
+- 需要 Claude Code 2.1.224 或更高版本，Windows 上为 2.1.234。
+- 会话设置了拒收其他会话的消息时收不到；跳过权限提示的会话可能要等批准，而桌面版弹不出批准框。
+- Claude Code 不回执，所以“已投出”不代表 Claude 已经收到。发送失败不会重试，broker 重启后未发的消息会丢弃。
+
 ## [0.7.0] - 2026-12-23
 
 本版支持 Linux x86_64，包括 WSL 2。
@@ -252,6 +269,7 @@
 - `bun run test:shards`：把 CLI 测试按文件分成 3 份并行运行。
 - 测试临时目录跟随 `TEMP`、`TMP`；安装脚本默认编译到仓库内。
 
+[0.8.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.1...v0.6.2

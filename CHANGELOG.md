@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 A Chinese version is available in [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## [0.8.0] - 2026-12-23
+
+This release lets the broker wake up Claude Code when a run ends or needs an answer, on Windows, macOS and Linux.
+
+### Added
+
+- `cxb config notify on` turns on notifications. The broker then posts a short message to the Claude Code session that started a run when the whole run ends, sub-agents included, and when new questions or approvals arrive. Claude can finish its turn instead of keeping `cxb wait` running. It is off by default.
+- Notifications apply to `cxb run --detach`, to runs and reviews handed to the broker because Codex asked something, and to a `cxb wait` that gets cut off. While `cxb wait` is still running, it returns the result itself and no message is sent for it.
+- The message contains only the status and the command to run next. The session's inbox address and token stay in the broker's memory and are not written to disk or logs.
+- `cxb show` and the `notify` field in JSON output tell whether a message was registered, sent, failed or dropped. `cxb doctor` shows whether notifications are on and whether the session provides an inbox.
+
+### Known limitations
+
+- Notifications need Claude Code 2.1.224 or later, or 2.1.234 or later on Windows.
+- A session that refuses messages from other sessions does not receive them. A session that skips permission prompts may hold them for approval, and the desktop app cannot show that prompt.
+- Claude Code does not confirm delivery, so "sent" does not mean that Claude has received the message. Failed messages are not retried, and a broker restart drops pending ones.
+
 ## [0.7.0] - 2026-12-23
 
 This release adds support for Linux on x86_64, including WSL 2.
@@ -254,6 +271,7 @@ First public release.
 - `bun run test:shards` runs the CLI test suite in 3 parallel shards.
 - Test temporary directories follow `TEMP` and `TMP`. The install script builds inside the repository by default.
 
+[0.8.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.1...v0.6.2
