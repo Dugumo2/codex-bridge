@@ -15,7 +15,7 @@
 
 **cxb** 让 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 把活交给 [OpenAI Codex](https://github.com/openai/codex)，结果直接回到同一个会话。可以派任务、审查代码、续聊、回答 Codex 中途的审批和提问，并等 Codex 的子代理全部做完。全部是普通命令，退出码稳定，支持 JSON 输出。
 
-> 状态：0.8.0。**支持 Windows、macOS 和 Linux x86_64（含 WSL 2）。** 已用 Codex CLI 0.177.4、Bun 1.4.5 测试。
+> 当前版本：0.8.0。支持 **Windows、macOS 和 Linux x86_64（含 WSL 2）**。
 
 ## 为什么需要它
 
@@ -57,7 +57,7 @@ Windows 上 CLI 通过命名管道连接 broker；macOS 和 Linux 上使用数�
 ## 前置条件
 
 - Windows 加 PowerShell 7、macOS，或原生 Linux x86_64。x86_64 架构的 WSL 2 在 Bun、Codex、cxb 都用 Linux 版，且安装目录、数据根、工作区都在 Linux 文件系统里时受支持；WSL 1 不支持。
-- [Bun](https://bun.sh/)（开发与测试用 1.4.5）
+- [Bun](https://bun.sh/)（建议用 1.4.5）
 - [Rust](https://rustup.rs/)（编译 broker）
 - [Codex CLI](https://github.com/openai/codex) 0.173 及以上：`npm install -g @openai/codex`，再 `codex login`
 - Linux 还需要 bash，以及 Codex 沙箱用的 bubblewrap（`sudo apt install bubblewrap` 或 `sudo dnf install bubblewrap`）。没装时 Codex 会尝试自带的一份，但在限制非特权用户命名空间的系统（如 Ubuntu 23.10 及以后）上可能用不了。

@@ -15,7 +15,7 @@
 
 **cxb** lets [Claude Code](https://docs.anthropic.com/en/docs/claude-code) hand work to [OpenAI Codex](https://github.com/openai/codex) and get the result back in the same session. You can run tasks, review code, continue a thread, answer Codex's approvals and questions, and wait for Codex sub-agents to finish. Everything is plain commands with stable exit codes and JSON output.
 
-> Status: 0.8.0. **Windows, macOS, and Linux x86_64 (including WSL 2).** Tested with Codex CLI 0.177.4 and Bun 1.4.5.
+> Current version: 0.8.0. Runs on **Windows, macOS, and Linux x86_64 (including WSL 2)**.
 
 ## Why
 
@@ -57,7 +57,7 @@ On Windows, the CLI reaches the broker through a named pipe. On macOS and Linux 
 ## Requirements
 
 - Windows with PowerShell 7, macOS, or native Linux x86_64. WSL 2 on x86_64 is supported when Bun, Codex and cxb are the Linux versions and the install directory, data root and workspace stay in the Linux filesystem; WSL 1 is not supported.
-- [Bun](https://bun.sh/) (developed and tested with 1.4.5)
+- [Bun](https://bun.sh/) (1.4.5 recommended)
 - [Rust](https://rustup.rs/) (to build the broker)
 - [Codex CLI](https://github.com/openai/codex) 0.173 or later: `npm install -g @openai/codex`, then `codex login`
 - On Linux: bash, and bubblewrap for Codex's sandbox (`sudo apt install bubblewrap` or `sudo dnf install bubblewrap`). Without it, Codex tries a bundled copy, which may not work on systems that restrict unprivileged user namespaces, such as Ubuntu 23.10 and later.

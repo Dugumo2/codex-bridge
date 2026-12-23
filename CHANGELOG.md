@@ -136,7 +136,7 @@ This release adds macOS support.
 
 ### Known limitations
 
-- Linux is not supported yet. `install.sh` continues on Linux with a warning, but Linux is untested.
+- Linux is not supported yet. `install.sh` prints a warning there.
 
 ### Development
 
@@ -218,7 +218,7 @@ This release focuses on the reliability of runs that use sub-agents. It improves
 ### Development
 
 - Tests verify a process's identity before reclaiming it by process ID.
-- Development and testing use Bun 1.4.5.
+- Bun 1.4.5 is recommended.
 
 ## [0.4.0] - 2026-11-07
 
