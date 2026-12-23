@@ -156,7 +156,6 @@ struct Entry {
     answer: Option<Value>,
     op: Option<u64>,
     phase: Option<Phase>,
-    upstream_closed: bool,
     expiry_requested: bool,
     shutdown_requested: bool,
     #[serde(skip)]
@@ -190,12 +189,21 @@ struct Waiter {
     thread: Option<String>,
 }
 
+/// 事项已关闭、回答却还在写：回复命令的结论留到写出结果再给。数量受 RPC 层的待写回答上限约束。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Withdrawn {
+    id: String,
+    repliers: Vec<Recipient>,
+    first_alive: bool,
+}
+
 /// 所有索引随事项删除；操作最多每事项一个，等待者分别受 64 与 256 限制。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Inbox {
     entries: BTreeMap<String, Entry>,
     app_ids: HashMap<(String, String), String>,
     operations: HashMap<u64, String>,
+    withdrawn: HashMap<u64, Withdrawn>,
     waiters: BTreeMap<u64, Waiter>,
     sequence: u64,
     entry_bytes: usize,
@@ -221,6 +229,10 @@ impl Inbox {
     fn next(&mut self) -> u64 {
         self.sequence = self.sequence.checked_add(1).expect("事项代号已耗尽");
         self.sequence
+    }
+    /// 事项已关闭但回答的写出结果还没到：结论未定，不答复等待者，也不淘汰。
+    fn settling(&self, id: &str) -> bool {
+        self.withdrawn.values().any(|w| w.id == id)
     }
     fn bytes(&self) -> usize {
         32 + self.entry_bytes
@@ -481,7 +493,7 @@ impl Machine {
                 .inbox
                 .entries
                 .iter()
-                .filter(|(_, e)| !e.active())
+                .filter(|(id, e)| !e.active() && !self.inbox.settling(id))
                 .min_by_key(|(_, e)| (e.closed_at, e.item.created_at))
                 .map(|(id, _)| id.clone());
             let Some(oldest) = oldest else {
@@ -652,7 +664,6 @@ impl Machine {
             answer: None,
             op: None,
             phase: None,
-            upstream_closed: false,
             expiry_requested: false,
             shutdown_requested: false,
             byte_size: 0,
@@ -780,7 +791,6 @@ impl Machine {
             answer: None,
             op: None,
             phase: None,
-            upstream_closed: false,
             expiry_requested: false,
             shutdown_requested: false,
             byte_size: 0,

@@ -1,5 +1,24 @@
 use super::*;
 
+fn answer_repliers(
+    repliers: Vec<Recipient>,
+    first_alive: bool,
+    status: InboxStatus,
+    failure: Option<Value>,
+    actions: &mut Vec<Action>,
+) {
+    for (i, to) in repliers.into_iter().enumerate() {
+        let result = if status == InboxStatus::Resolved {
+            Ok(json!({"status":"resolved","duplicate": i != 0 || !first_alive}))
+        } else {
+            Err(failure
+                .clone()
+                .unwrap_or_else(|| error(status_event(status))))
+        };
+        reply(to, result, actions);
+    }
+}
+
 impl Machine {
     /// 唯一终态出口：迟到结果只能记录日志，不能重新激活事项。
     pub(super) fn finish_inbox(
@@ -39,16 +58,8 @@ impl Machine {
         }
         let first_alive = entry.first_alive;
         let item = entry.item.clone();
-        for (i, to) in std::mem::take(&mut entry.waiters).into_iter().enumerate() {
-            let result = if status == InboxStatus::Resolved {
-                Ok(json!({"status":"resolved","duplicate": i != 0 || !first_alive}))
-            } else {
-                Err(failure
-                    .clone()
-                    .unwrap_or_else(|| error(status_event(status))))
-            };
-            reply(to, result, actions);
-        }
+        let repliers = std::mem::take(&mut entry.waiters);
+        answer_repliers(repliers, first_alive, status, failure, actions);
         // 闭项只保留用于重复回答判断的那一份答案；其它操作状态全部退役。
         entry.first_alive = false;
         entry.expiry_requested = false;
@@ -80,6 +91,50 @@ impl Machine {
         }
         true
     }
+    /// 上游已不再等这条请求：事项立即关闭，不再算待答。回答还在写时尝试撤回，
+    /// 但不能就此说回答失败，结论由 [`Self::settle_withdrawn`] 按写出结果给。
+    fn withdraw_inbox(&mut self, id: &str, actions: &mut Vec<Action>) -> bool {
+        let entry = self.inbox.entries.get_mut(id).unwrap();
+        if let Some(op) = entry.op {
+            let withdrawn = Withdrawn {
+                id: id.into(),
+                repliers: std::mem::take(&mut entry.waiters),
+                first_alive: entry.first_alive,
+            };
+            self.inbox.withdrawn.insert(op, withdrawn);
+            actions.push(Action::CancelAppReply { op });
+        }
+        self.finish_inbox_state(id, InboxStatus::Cancelled, None, actions)
+    }
+    /// 已写出就是回答已送达：事项改记为已回答，并如实告诉回答者和等这条事项的人。
+    pub(super) fn settle_withdrawn(
+        &mut self,
+        withdrawn: Withdrawn,
+        written: bool,
+        actions: &mut Vec<Action>,
+    ) {
+        let Withdrawn {
+            id,
+            repliers,
+            first_alive,
+        } = withdrawn;
+        let status = if written {
+            InboxStatus::Resolved
+        } else {
+            InboxStatus::Cancelled
+        };
+        answer_repliers(repliers, first_alive, status, None, actions);
+        let Some(entry) = self.inbox.entries.get_mut(&id) else {
+            return;
+        };
+        entry.item.status = status;
+        let item = entry.item.clone();
+        self.inbox.refresh_entry(&id);
+        self.wake_item_waiters(&item, actions);
+        if written {
+            self.save_inbox(actions);
+        }
+    }
     pub(crate) fn inbox_server_resolved(
         &mut self,
         thread_id: &str,
@@ -96,12 +151,9 @@ impl Machine {
             actions.push(Action::Debug("忽略无活跃事项的上游请求关闭通知".into()));
             return;
         };
-        let entry = self.inbox.entries.get_mut(&id).unwrap();
-        entry.upstream_closed = true;
-        if let Some(op) = entry.op {
-            actions.push(Action::CancelAppReply { op });
+        if self.withdraw_inbox(&id, actions) {
+            self.save_inbox(actions);
         }
-        self.finish_inbox(&id, InboxStatus::Cancelled, None, actions);
     }
     pub(crate) fn inbox_timer(
         &mut self,
@@ -177,14 +229,10 @@ impl Machine {
             .collect();
         let changed = !ids.is_empty();
         for id in ids {
-            let e = &self.inbox.entries[&id];
-            if let Some(op) = e.op {
-                actions.push(Action::CancelAppReply { op });
-            }
-            if let Some(app) = &e.app_id {
+            if let Some(app) = &self.inbox.entries[&id].app_id {
                 actions.push(Action::Dismiss { id: app.clone() });
             }
-            self.finish_inbox_state(&id, InboxStatus::Cancelled, None, actions);
+            self.withdraw_inbox(&id, actions);
         }
         if changed {
             self.save_inbox(actions);
@@ -310,7 +358,6 @@ impl Machine {
                 answer: None,
                 op: None,
                 phase: None,
-                upstream_closed: false,
                 expiry_requested: false,
                 shutdown_requested: false,
                 byte_size: 0,

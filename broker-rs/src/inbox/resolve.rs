@@ -199,10 +199,6 @@ impl Machine {
         let Some(entry) = self.inbox.entries.get_mut(id).filter(|e| e.active()) else {
             return;
         };
-        if entry.upstream_closed {
-            self.finish_inbox(id, InboxStatus::Cancelled, None, actions);
-            return;
-        }
         if entry.expiry_requested {
             self.expire_inbox(id, actions);
             return;
@@ -227,6 +223,10 @@ impl Machine {
         actions: &mut Vec<Action>,
     ) {
         self.inbox.trace("inbox_reply_written");
+        if let Some(withdrawn) = self.inbox.withdrawn.remove(&op) {
+            self.settle_withdrawn(withdrawn, outcome == ReplyOutcome::Written, actions);
+            return;
+        }
         let Some(id) = self
             .inbox
             .operations

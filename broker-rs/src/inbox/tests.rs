@@ -362,54 +362,76 @@ fn 写失败回_pending_可重试且断开不改变重复标志() {
 }
 
 #[test]
-fn 待处理排队写出与迟到确认均不复活() {
-    for mode in 0..4 {
+fn 上游先了结或运行先结束时_回答以写出结果定案() {
+    let close = |m: &mut Machine, released: bool| {
+        let mut actions = Vec::new();
+        if released {
+            m.inbox_claim_released("t", 7, &mut actions);
+        } else {
+            m.inbox_server_resolved("t", &json!("7"), &mut actions);
+        }
+        actions
+    };
+    for released in [false, true] {
+        // 没有在写的回答：直接撤销。
         let mut m = machine();
         let id = register(&mut m, "未来方法", json!({}), json!(7), &mut Vec::new());
-        let operation = if mode > 0 {
-            Some(op(&resolve(&mut m, 1, &id, json!(true))))
-        } else {
-            None
-        };
-        if mode == 3 {
-            m.inbox_reply_written(operation.unwrap(), ReplyOutcome::Written, &mut Vec::new());
-        }
-        let mut actions = Vec::new();
-        m.inbox_server_resolved("t", &json!("7"), &mut actions);
-        assert_eq!(
-            m.inbox.entries[&id].item.status,
-            if mode == 3 {
-                InboxStatus::Resolved
+        close(&mut m, released);
+        assert_eq!(m.inbox.entries[&id].item.status, InboxStatus::Cancelled);
+        // 已经写完并确认：保持已回答。
+        let mut m = machine();
+        let id = register(&mut m, "未来方法", json!({}), json!(7), &mut Vec::new());
+        let operation = op(&resolve(&mut m, 1, &id, json!(true)));
+        m.inbox_reply_written(operation, ReplyOutcome::Written, &mut Vec::new());
+        close(&mut m, released);
+        assert_eq!(m.inbox.entries[&id].item.status, InboxStatus::Resolved);
+        // 回答还没确认：先撤回，等写出结果。已写出要告诉回答者成功，不能说事项已失效。
+        for outcome in [
+            ReplyOutcome::Written,
+            ReplyOutcome::Cancelled,
+            ReplyOutcome::Failed("失败".into()),
+        ] {
+            let mut m = machine();
+            let id = register(&mut m, "未来方法", json!({}), json!(7), &mut Vec::new());
+            let operation = op(&resolve(&mut m, 1, &id, json!(true)));
+            request(&mut m, 2, 2, "wait", json!({"id":id,"timeoutMs":1000}));
+            let actions = close(&mut m, released);
+            assert!(actions
+                .iter()
+                .any(|a| matches!(a, Action::CancelAppReply {op} if *op == operation)));
+            // 事项立即关闭、不再算待答；回答者和等这条事项的人先不给结论。
+            assert_eq!(m.inbox_pending_count("t"), 0);
+            assert!(!actions.iter().any(|a| matches!(a, Action::Send { .. })));
+            // 结论未定时：后来的等待者同样等结论，容量不足也不淘汰这条事项。
+            let late_wait = request(&mut m, 3, 3, "wait", json!({"id":id,"timeoutMs":1000}));
+            assert!(!late_wait.iter().any(|a| matches!(a, Action::Send { .. })));
+            assert!(!m.room_inbox(0, MAX_ITEMS, &mut Vec::new()));
+            let mut done = Vec::new();
+            m.inbox_reply_written(operation, outcome.clone(), &mut done);
+            let answered = response(&done, 1);
+            let event = if outcome == ReplyOutcome::Written {
+                "resolved"
             } else {
-                InboxStatus::Cancelled
+                "cancelled"
+            };
+            assert_eq!(response(&done, 2)["result"]["event"], event);
+            assert_eq!(response(&done, 3)["result"]["event"], event);
+            if outcome == ReplyOutcome::Written {
+                assert_eq!(m.inbox.entries[&id].item.status, InboxStatus::Resolved);
+                assert_eq!(answered["result"]["status"], "resolved");
+            } else {
+                assert_eq!(m.inbox.entries[&id].item.status, InboxStatus::Cancelled);
+                assert_eq!(answered["error"]["data"]["reason"], "cancelled");
             }
-        );
-        if let Some(operation) = operation {
-            if mode != 3 {
-                assert!(actions
-                    .iter()
-                    .any(|a| matches!(a,Action::CancelAppReply {op} if *op==operation)));
-            }
+            assert!(m.inbox.withdrawn.is_empty() && m.inbox.waiters.is_empty());
+            // 定案后的迟到确认不再改变结果。
+            let settled = m.inbox.entries[&id].item.status;
             let mut late = Vec::new();
-            m.inbox_reply_written(
-                operation,
-                if mode == 2 {
-                    ReplyOutcome::Written
-                } else {
-                    ReplyOutcome::Failed("失败".into())
-                },
-                &mut late,
-            );
+            m.inbox_reply_written(operation, ReplyOutcome::Written, &mut late);
             assert!(!late.iter().any(|a| matches!(a, Action::Send { .. })));
+            assert_eq!(m.inbox.entries[&id].item.status, settled);
+            assert!(m.room_inbox(0, MAX_ITEMS, &mut Vec::new()));
         }
-        assert_eq!(
-            m.inbox.entries[&id].item.status,
-            if mode == 3 {
-                InboxStatus::Resolved
-            } else {
-                InboxStatus::Cancelled
-            }
-        );
     }
 }
 

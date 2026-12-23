@@ -22,7 +22,7 @@ impl Machine {
                 reply(to, Err(error("notFound")), actions);
                 return;
             };
-            if !entry.active() {
+            if !entry.active() && !self.inbox.settling(id) {
                 reply(
                     to,
                     Ok(json!({"event":status_event(entry.item.status),"item":entry.item})),
@@ -107,6 +107,7 @@ impl Machine {
                 Some(id) => item.is_some_and(|i| {
                     &i.id == id
                         && !matches!(i.status, InboxStatus::Pending | InboxStatus::Resolving)
+                        && !self.inbox.settling(id)
                 }),
                 // 等待逻辑根的也会被子线程事项唤醒。
                 None => w.thread.as_deref().is_none_or(|t| {
@@ -118,6 +119,21 @@ impl Machine {
         for id in ids {
             if let Some(waiter) = self.take_inbox_waiter(id, actions) {
                 reply(waiter.recipient, Ok(event.clone()), actions);
+            }
+        }
+    }
+    pub(super) fn wake_item_waiters(&mut self, item: &InboxItem, actions: &mut Vec<Action>) {
+        let ids: Vec<_> = self
+            .inbox
+            .waiters
+            .iter()
+            .filter(|(_, w)| w.id.as_ref() == Some(&item.id))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            if let Some(waiter) = self.take_inbox_waiter(id, actions) {
+                let event = json!({"event":status_event(item.status),"item":item});
+                reply(waiter.recipient, Ok(event), actions);
             }
         }
     }
