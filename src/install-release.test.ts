@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -80,7 +80,8 @@ afterAll(async () => { await server.stop(true); await removeDirWithRetry(release
 beforeEach(() => {
   latest = OLD;
   onPackage = async () => undefined;
-  dir = mkdtempSync(join(tmpdir(), "cxb-release-"));
+  // macOS 的临时目录经过符号链接，而 bun 报告的脚本路径是解析后的；这里统一用解析后的路径。
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "cxb-release-")));
   prefix = join(dir, "安 装");
   skills = join(dir, "技 能");
   data = join(dir, "data");
