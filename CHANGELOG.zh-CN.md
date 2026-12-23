@@ -4,6 +4,34 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。英文版见 [CHANGELOG.md](CHANGELOG.md)。
 
+## [0.7.0] - 2026-12-23
+
+本版支持 Linux x86_64，包括 WSL 2。
+
+### 新增
+
+- cxb 可以在 Linux x86_64 上运行，原生或 WSL 2 都可以。在 WSL 2 里，Bun、Codex、cxb 都要用 Linux 版，仓库、安装目录、数据目录和工作区都要放在 Linux 文件系统里。
+- `install.sh` 支持在 Linux 上安装。在 WSL 里，仓库或安装目录位于 `/mnt/` 下时拒绝安装，找到的是 Windows 版 Codex 时也拒绝安装。
+- 在 Linux 上，没装 Codex 沙箱要用的 bubblewrap，或数据目录在网络文件系统上时，`cxb doctor` 会给出警告；在 WSL 里，用的是 Windows 版 Codex 或数据目录在 `/mnt/` 下时会报告失败。
+
+### 变更
+
+- `install.sh` 结束时多打印一行 fish 下加入 PATH 的命令。
+
+### 修复
+
+- 在 macOS 上，归档或删除线程时 broker 被强杀，如果新 broker 启动时旧的 Codex 服务器还没退完，这次操作可能一直停在未完成状态，之后对该线程的改动都会被挡住。现在新 broker 会持续查询，直到旧服务器退出。
+
+### 已知限制
+
+- 不支持 ARM 的 Linux，也不支持 WSL 1。
+- 不支持多台主机经网络文件系统同时使用同一数据目录。
+- 在 AppArmor 限制非特权用户命名空间的系统上（如 Ubuntu 23.10 及以后），Codex 的沙箱可能被拦截，命令可能无法执行。
+
+### 开发
+
+- CI 增加 Linux 上的自动化测试；不再缓存 Rust 编译产物，因为恢复和保存缓存花的时间比省下的还多。
+
 ## [0.6.3] - 2026-12-23
 
 本版修正子代理线程恢复订阅失败时的处理：不再因此拒绝本可进行的开工，也不会在收不到子代理线程事件的情况下开工。
@@ -224,6 +252,7 @@
 - `bun run test:shards`：把 CLI 测试按文件分成 3 份并行运行。
 - 测试临时目录跟随 `TEMP`、`TMP`；安装脚本默认编译到仓库内。
 
+[0.7.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.0...v0.6.1

@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 A Chinese version is available in [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## [0.7.0] - 2026-12-23
+
+This release adds support for Linux on x86_64, including WSL 2.
+
+### Added
+
+- cxb runs on Linux x86_64, natively or in WSL 2. In WSL 2, use the Linux versions of Bun, Codex and cxb, and keep the repository, the install directory, the data directory and the workspace in the Linux filesystem.
+- `install.sh` installs on Linux. In WSL it refuses to install to or from a directory under `/mnt/`, and refuses to use the Windows version of Codex.
+- On Linux, `cxb doctor` warns if bubblewrap, which Codex's sandbox uses, is not installed, or if the data directory is on a network filesystem. In WSL it reports a failure if Codex is the Windows version or the data directory is under `/mnt/`.
+
+### Changed
+
+- `install.sh` now also prints the command that adds cxb to PATH in the fish shell.
+
+### Fixed
+
+- On macOS, if the broker was killed while archiving or deleting a thread and a new broker started before the old Codex server had finished exiting, the operation could stay unfinished and block later changes to that thread. The new broker now keeps checking until the old server exits.
+
+### Known limitations
+
+- ARM Linux and WSL 1 are not supported.
+- Several hosts must not use the same data directory at the same time over a network filesystem.
+- On systems where AppArmor restricts unprivileged user namespaces, such as Ubuntu 23.10 and later, Codex's sandbox may be blocked and commands may fail to run.
+
+### Development
+
+- CI also runs the automated tests on Linux. It no longer caches Rust build output, because restoring and saving the cache took more time than it saved.
+
 ## [0.6.3] - 2026-12-23
 
 This release fixes how the broker handles failed resumes of sub-agent threads: they no longer cause turns to be rejected that could have started, and the broker no longer starts a turn while it cannot receive a sub-agent thread's events.
@@ -226,6 +254,7 @@ First public release.
 - `bun run test:shards` runs the CLI test suite in 3 parallel shards.
 - Test temporary directories follow `TEMP` and `TMP`. The install script builds inside the repository by default.
 
+[0.7.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.0...v0.6.1
