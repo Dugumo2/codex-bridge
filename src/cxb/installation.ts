@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { config } from "../config";
 import { BrokerNotRunning, connectBroker } from "./broker-conn";
+import { autoArchiveMark } from "./auto-archive";
 import { CxbError, EXIT, rpcFailure, type WorkspaceInfo } from "./contracts";
 import type { CommandContext, CommandHandler } from "./main";
 import { unixBrokerSocketPath } from "./workspace";
@@ -206,7 +207,7 @@ export const uninstall: CommandHandler = async (ctx) => {
   await waitBrokerExit(prefix);
   const bin = join(prefix, "bin");
   // 只删 cxb 自己写的内容，数据根可能被设到放着其他文件的目录。
-  const records = ctx.parsed.options.purge ? [join(dataRoot, "config.json"), ...entries(join(dataRoot, "templates"), /\.md$/),
+  const records = ctx.parsed.options.purge ? [join(dataRoot, "config.json"), autoArchiveMark(dataRoot), ...entries(join(dataRoot, "templates"), /\.md$/),
     ...entries(join(dataRoot, "workspaces"), WORKSPACE_KEY), ...entries(join(dataRoot, "run"), /^[0-9a-f]{16}\.sock(\.lock)?$/)] : [];
   // 标记最后删：中途失败时留着它，可以再次卸载或重装。
   for (const path of [join(prefix, "prompts"), join(prefix, "skill"), join(bin, "cxb"),

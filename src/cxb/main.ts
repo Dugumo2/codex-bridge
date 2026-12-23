@@ -6,6 +6,7 @@
 
 import { config } from "../config";
 import { parseArgv, prescanArgv, type CommandName, type ParsedCommand } from "./args";
+import { AUTO_ARCHIVE_WORKER, runAutoArchiveWorker, startAutoArchive } from "./auto-archive";
 import { brokerVersionOf, connectBroker, resolveBrokerBin } from "./broker-conn";
 import { applyUserConfig, readUserConfig, safeSummary, type UserConfig } from "./user-config";
 import { CxbError, EXIT, type BrokerConnection, type ExitCode, type WorkspaceInfo } from "./contracts";
@@ -110,7 +111,7 @@ export async function execute(parsed: ParsedCommand, out: Output, registerCleanu
     await closeConnected();
     await connection?.catch(() => undefined);
   });
-  const running = handler({
+  const handled = handler({
     parsed,
     out,
     registerCleanup,
@@ -147,6 +148,9 @@ export async function execute(parsed: ParsedCommand, out: Output, registerCleanu
       return connection;
     },
   });
+  // 等命令做完再整理：后台要另起一个 Codex，不和派活时的启动抢同一个数据库。
+  const running = command === "run" || command === "review"
+    ? handled.finally(() => startAutoArchive(workspace.dataRoot, out)) : handled;
   handlerDone = running;
   return running;
 }
@@ -169,6 +173,10 @@ export async function runCli(argv: string[], handlers: Partial<Record<CommandNam
 }
 
 export async function main(argv: string[]): Promise<void> {
+  if (argv[0] === AUTO_ARCHIVE_WORKER) {
+    // 脱离终端后子进程的管道会让 Bun 一直不退出，做完要明确退出。
+    try { await runAutoArchiveWorker(argv[1]!, Number(argv[2])); } finally { process.exit(); }
+  }
   await runCli(argv, HANDLERS);
 }
 

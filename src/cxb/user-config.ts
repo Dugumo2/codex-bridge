@@ -16,6 +16,7 @@ export const CONFIG_DEFAULTS: Readonly<Record<ConfigKey, string | number | boole
   model: null, reasoning: null, sandbox: config.defaultSandbox, approval: config.defaultApprovalPolicy,
   timeout: config.defaultTimeout, "converge-timeout": 3600, "stall-timeout": 600, "upstream-error-policy": "observe",
   memory: false, server: "auto", "broker-idle-timeout": 300, "mcp-disabled": null, "mcp-when-never": "keep", notify: "off",
+  "auto-archive": "off",
 });
 
 function invalid(path: string): CxbError {

@@ -3,9 +3,9 @@ import { CONFIG_KEYS, CONFIG_SCHEMA } from "./config-schema";
 import { CxbError } from "./contracts";
 
 describe("配置键表", () => {
-  test("包含运行策略的十四个键，字符串转换为各自的存储类型", () => {
-    expect(CONFIG_KEYS).toEqual(["model", "reasoning", "sandbox", "approval", "timeout", "converge-timeout", "stall-timeout", "upstream-error-policy", "memory", "server", "broker-idle-timeout", "mcp-disabled", "mcp-when-never", "notify"]);
-    const values = { model: "模型", reasoning: "ultra", sandbox: "read-only", approval: "auto", timeout: "3600", memory: "false", server: "private", "converge-timeout": "3600", "stall-timeout": "0", "upstream-error-policy": "observe", "broker-idle-timeout": "300", "mcp-disabled": "backlog, serena,backlog", "mcp-when-never": "keep", notify: "on" };
+  test("包含全部配置键，字符串转换为各自的存储类型", () => {
+    expect(CONFIG_KEYS).toEqual(["model", "reasoning", "sandbox", "approval", "timeout", "converge-timeout", "stall-timeout", "upstream-error-policy", "memory", "server", "broker-idle-timeout", "mcp-disabled", "mcp-when-never", "notify", "auto-archive"]);
+    const values = { model: "模型", reasoning: "ultra", sandbox: "read-only", approval: "auto", timeout: "3600", memory: "false", server: "private", "converge-timeout": "3600", "stall-timeout": "0", "upstream-error-policy": "observe", "broker-idle-timeout": "300", "mcp-disabled": "backlog, serena,backlog", "mcp-when-never": "keep", notify: "on", "auto-archive": "30" };
     values.model = "provider/model:[v1]";
     for (const key of CONFIG_KEYS) {
       const spec = CONFIG_SCHEMA[key];
@@ -17,6 +17,9 @@ describe("配置键表", () => {
     expect(CONFIG_SCHEMA.memory.parse("false")).toBe(false);
     expect(CONFIG_SCHEMA.memory.parse("true")).toBe(true);
     expect(CONFIG_SCHEMA["broker-idle-timeout"].parse("300")).toBe(300);
+    expect(CONFIG_SCHEMA["auto-archive"].parse("30")).toBe(30);
+    expect(CONFIG_SCHEMA["auto-archive"].parse("off")).toBe("off");
+    for (const value of ["29", "3651", "0", "on", "30.5", ""]) expect(CONFIG_SCHEMA["auto-archive"].validate(value)).toBe(false);
   });
 
   test("严格拒绝非法枚举、错误存储类型和不精确的秒数", () => {

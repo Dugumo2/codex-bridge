@@ -78,6 +78,10 @@ export const CONFIG_SCHEMA = Object.freeze({
   "mcp-when-never": spec("以下值之一：keep、off（审批为 never 时 off 关闭全部 MCP）",
     (value) => value === "keep" || value === "off"),
   notify: enumeration(["on", "off"]),
+  // cxb 自己的线程记录也只留 30 天，更短会归档掉还列在 cxb ls 里的对话。
+  "auto-archive": spec("off 或 30–3650 天整数",
+    (value) => value === "off" || typeof value === "number" && Number.isSafeInteger(value) && value >= 30 && value <= 3650,
+    (value) => value === "off" ? value : Number(value), (value) => /^(off|\d+)$/.test(value)),
 });
 
 export type ConfigKey = keyof typeof CONFIG_SCHEMA;
