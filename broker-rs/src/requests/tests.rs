@@ -546,6 +546,7 @@ fn 旁观定案只退役本连接本线程的转发() {
                 params: Some(json!({"threadId": "线程", "turnId": "外轮"})),
             },
             run_id: None,
+            notify: None,
         },
     );
     assert_eq!(upstream(&actions), vec![&Action::Dismiss { id: json!(7) }]);
@@ -568,6 +569,7 @@ fn 非原连接不能宣告旁观或撤销转发() {
                 params: Some(json!({"threadId": "线程", "turnId": "外轮"})),
             },
             run_id: None,
+            notify: None,
         },
     );
     assert!(upstream(&actions).is_empty());
@@ -624,6 +626,7 @@ fn 启动失败释放认领后人工请求仍等待并可回答() {
                 params: Some(json!({"threadId": "线程"})),
             },
             run_id: None,
+            notify: None,
         },
     );
     let context = start
@@ -1092,6 +1095,7 @@ fn 同一连接换代后定案旁观不撤销旧认领留下的转发() {
                 params: Some(json!({"threadId": "线程", "turnId": "别人的轮"})),
             },
             run_id: None,
+            notify: None,
         },
     );
     assert!(machine.claims["线程"].joined());

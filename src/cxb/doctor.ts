@@ -312,6 +312,13 @@ export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): Comman
         const source = Object.hasOwn(values, "broker-idle-timeout") ? "config" : "default";
         return { status: unknownKeys.length ? "warn" : "pass", detail: `空闲期限 ${idleTimeout} 秒（${source === "config" ? "配置，broker 重启后生效" : "缺省"}）；${unknownKeys.length ? `未知键：${unknownKeys.join("、")}` : "配置正常"}；${path}`, idleTimeout, source, unknownKeys, path };
       });
+      await check("notify", "fail", async () => {
+        const enabled = ctx.userConfig?.values.notify === "on";
+        const socket = typeof process.env.CLAUDE_CODE_MESSAGING_SOCKET === "string" && process.env.CLAUDE_CODE_MESSAGING_SOCKET.length > 0;
+        const token = typeof process.env.CLAUDE_CODE_MESSAGING_TOKEN === "string" && process.env.CLAUDE_CODE_MESSAGING_TOKEN.length > 0;
+        return { status: "pass", detail: `推送 ${enabled ? "开" : "关"}；CLAUDE_CODE_MESSAGING_SOCKET ${socket ? "在" : "不在"}；CLAUDE_CODE_MESSAGING_TOKEN ${token ? "在" : "不在"}`,
+          switch: enabled ? "on" : "off", socket, token };
+      });
       await check("workspace", "fail", async () => {
         for (const directory of new Set([ctx.workspace.root, ctx.workspace.dataRoot, ctx.workspace.workspaceDir])) deps.probeWritable(directory);
         const transport = process.platform === "win32" ? "管道" : "套接字";
@@ -429,6 +436,10 @@ export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): Comman
         return line ? { status: "pass", detail: `提问开关存在，cxb 会按线程打开；当前状态：${line}` } : { status: "warn", detail: "提问将退回文字提问" };
       });
       const safeChecks = safeDiagnostic(checks) as DoctorCheck[];
+      // notify 的布尔值只是变量存在性标记；通用脱敏按键名隐藏后，这里单独恢复这三个非秘密字段。
+      const notifyCheck = checks.find((check) => check.name === "notify");
+      const safeNotify = safeChecks.find((check) => check.name === "notify");
+      if (notifyCheck && safeNotify) Object.assign(safeNotify, { switch: notifyCheck.switch, socket: notifyCheck.socket, token: notifyCheck.token });
       const summary = { pass: 0, warn: 0, fail: 0 };
       for (const check of safeChecks) summary[check.status]++;
       const ok = summary.fail === 0;

@@ -32,6 +32,7 @@ fn 先生命周期后运行恢复必须封住审查子线程() {
         Event::ClientRequest {
             request: req,
             run_id: Some("new".into()),
+            notify: None,
         },
     );
     assert!(reason(&a, "lifecyclePending"));
@@ -52,6 +53,7 @@ fn 先运行后生命周期恢复必须封住审查子线程() {
         Event::ClientRequest {
             request: req,
             run_id: Some("new".into()),
+            notify: None,
         },
     );
     assert!(reason(&a, "lifecyclePending"));
@@ -1292,6 +1294,7 @@ fn 损坏生命周期拒绝写入只读仍放行() {
             Event::ClientRequest {
                 request: request(method, 1),
                 run_id: None,
+                notify: None,
             },
         );
         assert!(reason(&a, "storageError"), "{method}");
@@ -1301,6 +1304,7 @@ fn 损坏生命周期拒绝写入只读仍放行() {
         Event::ClientRequest {
             request: request("thread/read", 1),
             run_id: None,
+            notify: None,
         },
     );
     assert!(a.iter().any(|a| matches!(a, Action::Request(_))));
@@ -1323,6 +1327,7 @@ fn 每个写入口门禁与只读放行及禁止重建索引() {
             Event::ClientRequest {
                 request: request(method, 2),
                 run_id: None,
+                notify: None,
             },
         );
         assert!(reason(&a, "lifecyclePending"), "{method}");
@@ -1341,6 +1346,7 @@ fn 每个写入口门禁与只读放行及禁止重建索引() {
             Event::ClientRequest {
                 request: request(method, 3),
                 run_id: None,
+                notify: None,
             },
         );
         assert!(
@@ -1568,6 +1574,7 @@ fn 门禁期间审查回包照常迁移认领并撤销生命周期意图() {
         Event::ClientRequest {
             request: req,
             run_id: Some("R".into()),
+            notify: None,
         },
     );
     let context = a
@@ -1733,6 +1740,7 @@ fn 恢复仅有记录的线程保留短编号且不建索引() {
         Event::ClientRequest {
             request: request("broker/threads/watch", 7),
             run_id: None,
+            notify: None,
         },
     );
     assert!(a.iter().any(|a|matches!(a,Action::Send{message,..} if message["id"]==7 && message["result"]["run"].is_null())));
@@ -1977,6 +1985,7 @@ fn 事项编号解析后按实际线程拒绝含守护事项() {
             Event::ClientRequest {
                 request: req,
                 run_id: None,
+                notify: None,
             },
         );
         assert!(reason(&a, "lifecyclePending"));
@@ -2008,6 +2017,7 @@ fn 停止改投审查子线程后再次检查门禁() {
         Event::ClientRequest {
             request: req,
             run_id: None,
+            notify: None,
         },
     );
     assert!(reason(&a, "lifecyclePending"));

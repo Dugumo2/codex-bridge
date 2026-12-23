@@ -106,6 +106,8 @@ impl Machine {
             error(&request, -32001, reason, actions);
             return;
         }
+        // 删除请求一旦受理，内存登记立即解除；地址与令牌随登记丢弃，不进入待删除的账本。
+        self.notify_purge_thread(thread);
         let mut plan = self
             .runs
             .index
@@ -445,6 +447,7 @@ mod tests {
                 crate::claim::Event::ClientRequest {
                     request: start.clone(),
                     run_id: Some("run".into()),
+                    notify: None,
                 },
             );
             let mut actions = Vec::new();
@@ -464,6 +467,7 @@ mod tests {
                 crate::claim::Event::ClientRequest {
                     request: start,
                     run_id: Some("new".into()),
+                    notify: None,
                 },
             );
             assert_eq!(result(&actions)["error"]["data"]["reason"], "purgePending");

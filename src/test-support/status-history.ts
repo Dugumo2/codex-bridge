@@ -37,7 +37,7 @@ export function createStatusHistory(
   const strict = !!options?.strictPagination;
   const threads = new Map<string, StatusHistoryTurn[]>();
   const pendingItems = new Map<string, any[]>();
-  const pendingInput = new Map<string, any[]>();
+  const pendingInput = new Map<string, { input: any[]; clientId?: string }>();
   /** turn/start 请求编号 → 线程，用来认出回包里的轮次。 */
   const startThreads = new Map<string, string>();
   let history: StatusHistoryTurn[] | undefined;
@@ -51,7 +51,8 @@ export function createStatusHistory(
   const all = (threadId: string) => [...longHistory(), ...live(threadId)];
   const active = (threadId: string) => live(threadId).some(turn => turn.status === "inProgress");
   const stored = (threadId: string) => all(threadId).filter(turn => !(options?.omitActiveTurns && turn.status === "inProgress"));
-  const userItem = (turnId: string, input: any[]) => ({ type: "userMessage", id: `user-${turnId}`, content: input });
+  const userItem = (turnId: string, pending: { input: any[]; clientId?: string }) => ({ type: "userMessage", id: `user-${turnId}`,
+    ...(pending.clientId ? { clientId: pending.clientId } : {}), content: pending.input });
 
   function upsert(threadId: string, turn: any): StatusHistoryTurn | undefined {
     if (!turn || typeof turn.id !== "string") return undefined;
@@ -130,7 +131,8 @@ export function createStatusHistory(
     const p = msg.params ?? {};
     if (msg.method === "turn/start" && typeof p.threadId === "string") {
       startThreads.set(String(msg.id), p.threadId);
-      if (Array.isArray(p.input)) pendingInput.set(p.threadId, p.input);
+      if (Array.isArray(p.input)) pendingInput.set(p.threadId, { input: p.input,
+        ...(typeof p.clientUserMessageId === "string" ? { clientId: p.clientUserMessageId } : {}) });
       return false;
     }
     if (msg.method === "thread/read") {
@@ -139,7 +141,7 @@ export function createStatusHistory(
       // 旧的全量读先持久化，包含活动轮次。
       const turns = p.includeTurns === true ? all(threadId).map(turn => view(turn, "full")) : [];
       send({ id: msg.id, result: { thread: { id: threadId, preview: "", modelProvider: "openai", createdAt: 1, updatedAt: 1,
-        status, path: null, cwd: process.cwd(), cliVersion: "0.160.0", source: "mock", name: null, turns } } });
+        status, path: null, cwd: process.cwd(), cliVersion: "0.160.0", source: "mock", name: null, canAcceptDirectInput: true, turns } } });
       return true;
     }
     if (msg.method === "thread/turns/list") {

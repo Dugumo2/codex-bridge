@@ -27,6 +27,7 @@ fn client(m: &mut Machine, method: &str, id: u64, params: Value) -> Vec<Action> 
                 params: Some(params),
             },
             run_id: Some(format!("run-{id}")),
+            notify: None,
         },
     )
 }
@@ -2550,6 +2551,7 @@ fn 旧超时启动加入释放新连接认领后旧成功回包不改变新认�
                 params: Some(json!({"threadId":"线程"})),
             },
             run_id: Some("新运行".into()),
+            notify: None,
         },
     );
     assert!(!requests(&a, "turn/start").is_empty());

@@ -118,6 +118,7 @@ fn 关闭时goal写入只允许明确的非激活状态及clear() {
                         params: Some(params),
                     },
                     run_id: None,
+                    notify: None,
                 },
             );
             assert_eq!(
@@ -135,6 +136,7 @@ fn 关闭时goal写入只允许明确的非激活状态及clear() {
                         params: Some(json!({"threadId":"t"})),
                     },
                     run_id: None,
+                    notify: None,
                 },
             );
             request(&actions, "thread/goal/clear");
@@ -157,6 +159,7 @@ fn client_goal(m: &mut Machine, thread: &str, status: Option<&str>) -> RequestCo
                 params: Some(params),
             },
             run_id: None,
+            notify: None,
         },
     );
     request(&actions, "thread/goal/set")
@@ -255,6 +258,7 @@ fn review_fixture(m: &mut Machine, legacy: bool) -> RequestContext {
                 ),
             },
             run_id: Some("review-run".into()),
+            notify: None,
         },
     );
     request(&actions, "review/start")
@@ -305,6 +309,7 @@ fn 溢出审查迁移joined子线程且早到或晚到completed都结束运行()
                     params: Some(json!({"threadId":"parent"})),
                 },
                 run_id: Some("next-parent".into()),
+                notify: None,
             },
         );
         request(&actions, "turn/start");
@@ -648,6 +653,7 @@ fn begin(m: &mut Machine, thread: &str, subscribed: bool) -> RequestContext {
                 params: Some(json!({"threadId":thread})),
             },
             run_id: Some(format!("run-{thread}")),
+            notify: None,
         },
     );
     request(
@@ -1189,6 +1195,7 @@ fn continue_fixture(m: &mut Machine, thread: &str) -> Vec<Action> {
                 params: Some(json!({"threadId":thread,"cxbContinue":{"fromRunId":run}})),
             },
             run_id: Some(format!("continued-{thread}")),
+            notify: None,
         },
     )
 }
@@ -1276,6 +1283,7 @@ fn active写入在途时关闭先暂停且新请求全部拒绝() {
                     params: Some(params),
                 },
                 run_id: Some("new".into()),
+                notify: None,
             },
         );
         assert!(actions
@@ -1303,6 +1311,7 @@ fn steer回包前溢出仍保持joined() {
                 params: Some(json!({"threadId":"t"})),
             },
             run_id: Some("run-t".into()),
+            notify: None,
         },
     );
     let context = request(&actions, method);
@@ -1362,6 +1371,7 @@ fn 暂停期间同代认领改为joined后不得中断外部轮次() {
                 params: Some(json!({"threadId":"t","turnId":"foreign"})),
             },
             run_id: None,
+            notify: None,
         },
     );
     let actions = reply(&mut m, &pause, Ok(json!({"goal":{"status":"paused"}})));

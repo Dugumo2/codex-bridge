@@ -1286,6 +1286,7 @@ mod tests {
                     ),
                 },
                 run_id: Some("运行".into()),
+                notify: None,
             },
         );
         let c = actions

@@ -612,6 +612,7 @@ fn 无raw_授权或连接换代与停止后不再读文件且无残留轮询() {
                             params: Some(json!({"threadId":P,"clear":false})),
                         },
                         run_id: None,
+                        notify: None,
                     },
                 );
             }
@@ -892,6 +893,7 @@ pub(super) fn resumed_tree(with_paths: bool) -> (Machine, SubagentMock) {
                 params: Some(json!({"threadId":P,"input":[{"type":"text","text":"任务"}]})),
             },
             run_id: Some(R.into()),
+            notify: None,
         },
     );
     let context = out

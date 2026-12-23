@@ -280,6 +280,24 @@ export interface ChildUpstreamError {
   threadId: string; parentThreadId: string; upstreamError: UpstreamError;
 }
 
+/** 主动推送的用户可见状态；wait 的即时应答还可能是 ended/idle。 */
+export type NotifyStatus = "off" | "unavailable" | "registered" | "sent" | "failed" | "dropped" | "ended" | "idle";
+
+/** 运行记录里的推送状态；broker 不落地址与令牌。 */
+export interface NotifyRecord {
+  state: Exclude<NotifyStatus, "ended" | "idle">;
+  reason?: string;
+  via?: "detach" | "handover" | "wait";
+  armed?: boolean;
+  lastEvent?: "pending" | "ended";
+  updatedAt?: number;
+}
+
+/** `broker/threads/detach` 可选的推送登记参数；target 形态只在内存与本次 RPC 参数中存在。 */
+export type NotifyDetachParam =
+  | { endpoint: string; token: string }
+  | { state: "off" | "unavailable"; reason: string };
+
 export interface RunResult extends ConvergenceSummary {
   upstreamError?: UpstreamError;
   runPolicy?: RunPolicy;
@@ -308,6 +326,7 @@ export interface RunResult extends ConvergenceSummary {
   startedAt: number;
   endedAt: number | null;
   meta: RunMeta | null;
+  notify?: NotifyRecord;
   reviewThreadId: string | null;
   reviewShortId?: string | null;
   input: string;
@@ -427,6 +446,8 @@ export type DecidePolicy = (policy: ApprovalPolicyName, method: string, params: 
 export interface HandoverResult {
   outcome: "detached" | "alreadyDetached" | "runEnded";
   turnId: string | null;
+  /** broker 支持推送时回显登记结果；旧 broker 缺省。 */
+  notify?: "registered" | "off" | "unavailable" | "ended";
   /** 交接那一刻的待答事项快照。 */
   pending: InboxItem[];
   /** outcome 为 runEnded 时附带；最后一轮可能仍是 ready:"pending"，调用方按共用等待模块继续等。 */
@@ -440,6 +461,9 @@ export type Handover = (rpc: BrokerRpc, args: {
   runId: string;
   policy: ApprovalPolicyName;
   approvalsReviewer?: string;
+  notify?: NotifyDetachParam;
+  /** 本命令会展示回包里的待答事项（退出 5）；主动 detach 不展示，由 broker 推送。 */
+  pendingShown?: boolean;
 }, opts?: { signal?: AbortSignal; timeoutMs?: number }) => Promise<HandoverResult>;
 
 export interface ServerRequestRouterOptions {

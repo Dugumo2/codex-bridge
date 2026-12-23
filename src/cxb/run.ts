@@ -11,7 +11,8 @@ import { NO_RESPONSE, type AnyServerRequestHandler } from "../rpc";
 import { askOverrides } from "./ask-instructions";
 import { absorbedRefusal, buildContinuePrompt, continueRefusal, localContinueRefusal, resolveRunChain } from "./continue-prompt";
 import { ASK_FEATURE_KEY, CxbError, EXIT, rpcFailure, type BrokerConnection, type BrokerRpc, type ExitCode,
-  type ResumeOverrides, type RunPolicy, type RunResult, type ServerRequestDeps } from "./contracts";
+  type HandoverResult, type ResumeOverrides, type RunPolicy, type RunResult, type ServerRequestDeps } from "./contracts";
+import { handoverNotifyFields, handoverNotifyNotice, notifyParam, resolveNotify, type NotifyOutputFields } from "./notify-target";
 import { enabledMcpServers, mcpOffConfig, selectMcp } from "./mcp-select";
 import { readRunRecord, readThreadIndex } from "./ledger";
 import { lifecyclePendingError } from "./lifecycle";
@@ -485,9 +486,10 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
       remaining(), controller.signal);
       if (absorbedBy !== null) throw absorbedRefusal(absorbedBy, label);
     }
-    const handover = async () => {
+    const handover = async (pendingShown: boolean): Promise<[HandoverResult, NotifyOutputFields]> => {
+      const resolution = resolveNotify(ctx.userConfig?.values ?? {});
       const result = await bounded(deps.handover(rpc, { threadId: threadId!, runId, policy,
-        ...(policy === "auto" ? { approvalsReviewer: "auto_review" } : {}) },
+        ...(policy === "auto" ? { approvalsReviewer: "auto_review" } : {}), notify: notifyParam(resolution), pendingShown },
       { signal: controller.signal, timeoutMs: Math.min(30_000, remaining() ?? 30_000) }), remaining(), controller.signal);
       if (result.outcome !== "runEnded") {
         handedOver = true;
@@ -500,20 +502,22 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
           if (!health.survivesParentJob) out.notice("当前环境下 broker 可能随本命令所在的进程组一起退出，托管不保证可靠");
         } catch (error) { if (error instanceof CxbError && error.code === "INTERRUPTED") throw error; }
       }
-      return result;
+      return [result, handoverNotifyFields(resolution, result.notify)];
     };
     // 最终输出前按本运行现取一次 broker 当前值，只在剩余期限内。
     const target = () => ({ threadId: threadId!, runId: runId!, workspaceDir: ctx.workspace.workspaceDir, timeoutMs: remaining(), signal: controller.signal });
     let result: RunResult;
     if (options.detach) {
-      const transferred = await handover();
+      const [transferred, notifyFields] = await handover(false);
       if (transferred.outcome !== "runEnded") {
         convergence.freeze();
         const fields = upstream.fields();
         const known = await finalCoverage(rpc, target(), convergence.view());
         convergence.settle(known);
         out.result(`${threadId} ${shortId} ${runId} 运行中\n`);
-        out.resultJson({ threadId, shortId, runId, status: "running", ...convergenceFields(known), ...fields });
+        const notifyNotice = handoverNotifyNotice(notifyFields);
+        if (notifyNotice) out.notice(notifyNotice);
+        out.resultJson({ threadId, shortId, runId, status: "running", ...convergenceFields(known), ...fields, ...notifyFields });
         return EXIT.OK;
       }
       // 交接恰逢运行结束：已就绪的结果直接用，否则按共用等待补全，再照常输出与退出。
@@ -536,7 +540,7 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
       });
       const first = await bounded(Promise.race([waiting, needsHuman, failedStart]), remaining(), controller.signal);
       if (first === "human") {
-        const transferred = await handover();
+        const [transferred, notifyFields] = await handover(true);
         if (transferred.outcome !== "runEnded") {
           waitController.abort();
           convergence.freeze();
@@ -545,7 +549,9 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
           const rendered = deps.renderPending(transferred.pending, { threadId, shortId });
           out.result(rendered.text);
           for (const line of convergenceLines(known, transferred.pending.length)) out.notice(line);
-          if (rendered.json && typeof rendered.json === "object") out.resultJson({ ...rendered.json, ...convergenceFields(known), ...fields });
+          const notifyNotice = handoverNotifyNotice(notifyFields);
+          if (notifyNotice) out.notice(notifyNotice);
+          if (rendered.json && typeof rendered.json === "object") out.resultJson({ ...rendered.json, ...convergenceFields(known), ...fields, ...notifyFields });
           return EXIT.WAITING_RESPONSE;
         }
         result = await bounded(waiting, remaining(), controller.signal);

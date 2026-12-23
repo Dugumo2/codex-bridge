@@ -80,6 +80,7 @@ fn setup_pending_with_actions(
                 params: Some(json!({"threadId":P,"input":[{"type":"text","text":"任务"}]})),
             },
             run_id: Some(R.into()),
+            notify: None,
         },
     );
     all.extend(out.iter().cloned());
@@ -442,6 +443,7 @@ fn detach保留待答期限工作版本并拒绝旧token() {
                 params: Some(json!({"threadId":P,"runId":R,"policy":"on-request"})),
             },
             run_id: None,
+            notify: None,
         },
     );
     // 若公开参数检查拒绝，测试必须明确失败，不能手改 owner 充当 detach。
@@ -1075,6 +1077,7 @@ fn 独立配置保存但不发送上游也不启用门禁() {
                 ),
             },
             run_id: Some(R.into()),
+            notify: None,
         },
     );
     assert_eq!(
@@ -1464,6 +1467,7 @@ fn 集成_授权交接新token重核实原提交不重发不刷新截止() {
                 params: Some(json!({"threadId":P,"runId":R,"policy":"on-request"})),
             },
             run_id: None,
+            notify: None,
         },
     );
     let current = m.convergences.runs[R].token.clone();
@@ -1546,6 +1550,7 @@ fn 集成_托管交接保留动态工具待答及原截止() {
                 params: Some(json!({"threadId":P,"runId":R,"policy":"on-request"})),
             },
             run_id: None,
+            notify: None,
         },
     );
     assert!(!actions.iter().any(
@@ -1674,6 +1679,7 @@ fn 无子代理时不建协调器_detach后再派生用当前授权代际启用(
                 params: Some(json!({"threadId":P,"runId":R,"policy":"on-request"})),
             },
             run_id: None,
+            notify: None,
         },
     );
     assert!(

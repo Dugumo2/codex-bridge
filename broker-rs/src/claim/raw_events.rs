@@ -47,6 +47,7 @@ mod tests {
                     params: Some(params),
                 },
                 run_id: Some("raw-test-run".into()),
+                notify: None,
             },
         )
     }

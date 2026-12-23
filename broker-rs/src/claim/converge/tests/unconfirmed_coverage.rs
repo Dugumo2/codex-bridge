@@ -1886,6 +1886,7 @@ fn watch_root(m: &mut Machine) {
                 params: Some(json!({"threadId":P})),
             },
             run_id: None,
+            notify: None,
         },
     );
 }

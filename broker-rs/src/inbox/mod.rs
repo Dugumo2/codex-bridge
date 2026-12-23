@@ -543,6 +543,8 @@ impl Machine {
             json!({"event":"added", "item":item}),
             actions,
         );
+        // 已登记推送的运行：新待答事项合并 500 毫秒后推送。
+        self.notify_item_added(&item, actions);
         self.save_inbox(actions);
         true
     }

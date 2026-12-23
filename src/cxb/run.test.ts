@@ -888,7 +888,7 @@ test("续跑 --detach：交接完成后返回新运行句柄且不停止、不�
       : original(method, params);
   expect(await watchdog(createRunHandler(realRequests)(unit.ctx))).toBe(0);
   await unit.out.flush();
-  expect(JSON.parse(unit.output().stdout)).toEqual({ threadId: "thread-test", shortId: "abcd1234", runId: "run-test", status: "running" });
+  expect(JSON.parse(unit.output().stdout)).toEqual({ threadId: "thread-test", shortId: "abcd1234", runId: "run-test", status: "running", notify: "off" });
   expect(unit.fake.calls.find((c) => c.method === "broker/threads/detach")?.params).toMatchObject({ threadId: "thread-test", runId: "run-test" });
   // 原运行续跑预检、交接后的新运行协调快照与交接输出前的现取各一次；运行仍 running，不能等到结果才返回。
   const watches = unit.fake.calls.filter((c) => c.method === "broker/threads/watch");

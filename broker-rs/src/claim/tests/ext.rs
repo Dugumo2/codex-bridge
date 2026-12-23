@@ -1015,6 +1015,7 @@ fn 审查交接后以父线程重试返回子线程当前快照且不改变父�
         Event::ClientRequest {
             request: request(2, 43, "turn/start", json!({"threadId":"线程"})),
             run_id: Some("父线程新运行".into()),
+            notify: None,
         },
     );
     apply(

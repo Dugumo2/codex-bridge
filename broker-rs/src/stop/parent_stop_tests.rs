@@ -255,6 +255,7 @@ fn 父子停止交错合并同一操作(parent_first: bool, after_interrupt: boo
                 params: Some(json!({"threadId":second_thread})),
             },
             run_id: None,
+            notify: None,
         },
     ));
     assert_eq!(m.stops.operations.len(), 1);

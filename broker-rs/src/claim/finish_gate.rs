@@ -546,7 +546,7 @@ impl Machine {
                     check.request.conn,
                     crate::proto::request_id_key(&check.request.id),
                 ));
-                self.client_request(check.request, None, actions);
+                self.client_request(check.request, None, None, actions);
                 self.trees.aux.lifecycle_cleared = None;
             } else {
                 reject_blockers(&check.request, &check.thread, blockers, actions);

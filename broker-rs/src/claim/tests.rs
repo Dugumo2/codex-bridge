@@ -7,6 +7,7 @@ mod ext;
 mod idle_release;
 mod loop_guard;
 mod model_inherit;
+mod notify;
 mod oversize;
 mod resume;
 mod review;
@@ -60,6 +61,7 @@ fn client(request: ClientRequest) -> Event {
     Event::ClientRequest {
         request,
         run_id: Some("run-测试-000001".into()),
+        notify: None,
     }
 }
 

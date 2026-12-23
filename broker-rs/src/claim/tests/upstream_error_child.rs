@@ -43,6 +43,7 @@ fn setup(subagent_join: bool) -> (Machine, SubagentMock) {
                 json!({"threadId":P,"input":[{"type":"text","text":"任务"}]}),
             ),
             run_id: Some(R.into()),
+            notify: None,
         },
     );
     let context = out

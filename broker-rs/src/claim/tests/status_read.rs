@@ -1021,6 +1021,7 @@ fn 设置期间缓冲的通知在回放时不重复推进版本() {
                 ),
             },
             run_id: Some("run-测试-000001".into()),
+            notify: None,
         },
     );
     m = next;

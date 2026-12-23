@@ -1,6 +1,7 @@
 import { childEntry, showChildThread, showSubagents } from "./subagents";
 import { sanitizeForTerminal } from "./terminal-text";
-import { CxbError, rpcFailure, type BrokerRpc, type RunResult, type RunModelSummary, type ThreadSummary, type TurnResult } from "./contracts";
+import { CxbError, rpcFailure, type BrokerRpc, type NotifyRecord, type RunResult, type RunModelSummary, type ThreadSummary, type TurnResult } from "./contracts";
+import type { NotifyOutputFields } from "./notify-target";
 import { readAllRuns, readRunLog, readThreadIndex, listThreadRuns, ownLogLines, type LogLine } from "./ledger";
 import { showTreeLog } from "./tree-log";
 import { modelLabel, rerouteLabel, runModelDisplay, threadModelDisplay, type ModelDisplay } from "./show-model";
@@ -41,6 +42,28 @@ function printLine(ctx: CommandContext, line: { ts: string; kind: string; text: 
 
 function modelNotice(ctx: CommandContext, model: ModelDisplay) {
   ctx.out.notice(clean(`模型：${modelLabel(model)}；请求强度：${model.reasoning ?? "-"}`));
+}
+
+function notifyFields(run: RunResult): NotifyOutputFields {
+  const record = run.notify;
+  if (!record) return {};
+  return { notify: record.state, ...(record.reason ? { notifyReason: record.reason } : {}) };
+}
+
+function notifyText(record: NotifyRecord): string {
+  if (record.state === "registered" && record.armed === false && record.reason === "wait 已接收") return "推送：未推送（wait 已接收）";
+  switch (record.state) {
+    case "off": return "推送：关闭";
+    case "unavailable": return `推送：不可用${record.reason ? `（${record.reason}）` : ""}`;
+    case "registered": return "推送：已登记";
+    case "sent": return `推送：已投出${record.lastEvent === "ended" ? "（结束）" : record.lastEvent === "pending" ? "（待答）" : ""}`;
+    case "failed": return `推送：失败${record.reason ? `（${record.reason}）` : ""}`;
+    case "dropped": return "推送：已丢弃（broker 重启）";
+  }
+}
+
+function notifyNotice(ctx: CommandContext, run: RunResult) {
+  if (run.notify) ctx.out.notice(clean(notifyText(run.notify)));
 }
 
 /** 所有 show 模式共享续跑的候选集合；正文仍按各模式原有来源读取。 */
@@ -165,20 +188,21 @@ async function localResult(ctx: CommandContext, ref: ThreadRef, connect: () => P
   }
   const last = resultTurn(run);
   resultNotice(ctx, run, ref.shortId ?? ref.threadId);
+  notifyNotice(ctx, run);
   if (run.state === "running" || run.state === "stopping" || resultPending(run)) {
     const stage = run.subagentJoin && run.finalTurnId === undefined && last?.ready === "ready" ? last : undefined;
     if (stage) { ctx.out.notice("阶段结果（运行尚未完成）"); ctx.out.result(stage.output); }
     ctx.out.notice(`结果尚未就绪，请用 cxb wait ${ref.shortId ?? ref.threadId}`);
     showUpstream(ctx, run, stage?.output);
     ctx.out.resultJson({ ok: true, command: "show", ...ref, ...model, mode: "result", runId: run.runId, state: run.state,
-      ...convergenceFields(run), ...onlineDiagnostic, ...(mcp ? { mcpStatus: mcp } : {}), ...selectedResultFields(run), ...upstreamFields(run), ...diagnosticFields(run), ...newInterruptFields(run), ...(stage ? { result: stage.output, stageResult: true } : {}),
+      ...convergenceFields(run), ...onlineDiagnostic, ...(mcp ? { mcpStatus: mcp } : {}), ...selectedResultFields(run), ...upstreamFields(run), ...diagnosticFields(run), ...newInterruptFields(run), ...notifyFields(run), ...(stage ? { result: stage.output, stageResult: true } : {}),
       stopOutcome: run.stopOutcome, childrenStop: run.childrenStop, backgroundCleanup: run.backgroundCleanup });
     return 5 as const;
   }
   ctx.out.result(last?.output ?? "");
   showUpstream(ctx, run, last?.output);
   ctx.out.resultJson({ ok: true, command: "show", ...ref, ...model, mode: "result", runId: run.runId, state: run.state,
-    status: run.status, ready: last?.ready ?? null, result: last?.output ?? "", outputSource: last?.outputSource ?? "none", ...convergenceFields(run), ...(mcp ? { mcpStatus: mcp } : {}), ...selectedResultFields(run), ...upstreamFields(run), ...diagnosticFields(run),
+    status: run.status, ready: last?.ready ?? null, result: last?.output ?? "", outputSource: last?.outputSource ?? "none", ...convergenceFields(run), ...(mcp ? { mcpStatus: mcp } : {}), ...selectedResultFields(run), ...upstreamFields(run), ...diagnosticFields(run), ...notifyFields(run),
     childrenStop: run.childrenStop, backgroundCleanup: run.backgroundCleanup, interruptReason: run.interruptReason, stopOutcome: run.stopOutcome, continuedFrom: run.continuedFrom, updatedAt: index.updatedAt });
   if (!last) {
     const failure = ref.shortId ? ownLogLines(readRunLog(ctx.workspace.workspaceDir, ref.shortId) ?? [])

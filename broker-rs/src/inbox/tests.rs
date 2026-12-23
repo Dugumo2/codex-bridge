@@ -579,6 +579,7 @@ fn 屏障清理排队后再次卸载不能退订随后审批恢复的订阅() {
                     params: Some(json!({"threadId":"t"})),
                 },
                 run_id: None,
+                notify: None,
             },
         );
         let barrier = sent
@@ -636,6 +637,7 @@ fn 审批恢复失败不退掉客户端自己的订阅() {
             Event::ClientRequest {
                 request,
                 run_id: None,
+                notify: None,
             },
         );
         let resume = sent

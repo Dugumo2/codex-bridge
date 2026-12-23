@@ -421,6 +421,7 @@ mod tests {
                     ),
                 },
                 run_id: Some("run-diagnostic".into()),
+                notify: None,
             },
         );
         let context = actions
@@ -531,6 +532,7 @@ mod tests {
                 method: "broker/runs/convergenceDiagnostics".into(),
                 params: Some(json!({"runId":"run-diagnostic"})),
             },
+            None,
             &mut actions,
         );
         assert_eq!(
@@ -725,6 +727,7 @@ mod tests {
                         params,
                     },
                     run_id: None,
+                    notify: None,
                 },
             );
             assert!(actions
@@ -745,6 +748,7 @@ mod tests {
                     params: Some(json!({"runId":"run-diagnostic","threadId":thread})),
                 },
                 run_id: None,
+                notify: None,
             },
         );
         actions

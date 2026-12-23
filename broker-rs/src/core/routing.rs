@@ -220,6 +220,28 @@ impl Core {
                         });
                     });
                 }
+                Action::Notify {
+                    run_id,
+                    seq,
+                    target,
+                    text,
+                } => {
+                    let mailbox = self.mailbox.clone();
+                    let task_run = run_id.clone();
+                    let task = tokio::spawn(async move {
+                        let outcome = crate::notify::deliver(&target.0, &text).await;
+                        let _ = mailbox.send(CoreMsg::NotifyDone {
+                            run_id: task_run,
+                            seq,
+                            outcome,
+                        });
+                    });
+                    if let Some((_, old)) =
+                        self.notify_tasks.insert(seq, (run_id, task.abort_handle()))
+                    {
+                        old.abort();
+                    }
+                }
                 Action::Warn(message) => tracing::warn!("{message}"),
                 Action::Debug(message) => tracing::debug!("{message}"),
             }
@@ -235,6 +257,40 @@ pub(super) fn forward_id() -> String {
         .as_millis();
     let suffix = RandomState::new().hash_one((millis, std::process::id())) % 36_u64.pow(6);
     format!("broker-{millis}-{:0>6}", base36(u128::from(suffix)))
+}
+
+/// 在构造客户端请求前摘除推送输入；返回错误时调用方按统一 invalid 回错，错误不带输入值。
+pub(super) fn extract_notify_input(
+    method: &str,
+    params: &mut Option<Value>,
+) -> Result<Option<crate::notify::NotifyInput>, ()> {
+    let Some(object) = params.as_mut().and_then(Value::as_object_mut) else {
+        return if method == "broker/notify/register" {
+            Err(())
+        } else {
+            Ok(None)
+        };
+    };
+    match method {
+        "broker/threads/detach" => match object.remove("notify") {
+            None => Ok(None),
+            Some(value) => crate::notify::parse_input(value).map(Some).map_err(|_| ()),
+        },
+        "broker/notify/register" => {
+            let endpoint = object.remove("endpoint");
+            let token = object.remove("token");
+            match (endpoint, token) {
+                (Some(endpoint), Some(token)) => crate::notify::parse_input(json!({
+                    "endpoint": endpoint,
+                    "token": token,
+                }))
+                .map(Some)
+                .map_err(|_| ()),
+                _ => Err(()),
+            }
+        }
+        _ => Ok(None),
+    }
 }
 
 pub(super) fn run_id_for(method: &str, params: &Option<Value>) -> Option<String> {
@@ -300,5 +356,58 @@ mod tests {
         assert!(u32::from_str_radix(parts[2], 16).is_ok());
         assert!(run_id_for("thread/start", &None).is_none());
         assert!(run_id_for("turn/start", &Some(json!({"threadId": 7}))).is_none());
+    }
+
+    #[test]
+    fn 推送输入在进入状态机前从请求参数摘除() {
+        const TOKEN: &str = "cxb-test-token-0123456789abcdef";
+        #[cfg(windows)]
+        let endpoint = r"\\.\pipe\LOCAL\cc-msg-0123456789abcdef0123456789abcdef";
+        #[cfg(unix)]
+        let endpoint = "/tmp/cc-msg-0123456789abcdef0123456789abcdef.sock";
+        let mut detach_params = Some(json!({
+            "threadId":"线程",
+            "runId":"run-1",
+            "policy":"auto",
+            "notify":{"endpoint":endpoint,"token":TOKEN},
+        }));
+        let input = extract_notify_input("broker/threads/detach", &mut detach_params)
+            .expect("detach 推送输入应解析")
+            .expect("detach 推送输入应存在");
+        let crate::notify::NotifyInput::Register(target) = input else {
+            panic!("端点令牌对应登记输入")
+        };
+        assert_eq!(target.endpoint, endpoint);
+        assert_eq!(target.token.expose(), TOKEN);
+        let remaining = serde_json::to_string(&detach_params).unwrap();
+        assert!(!remaining.contains(TOKEN));
+        assert!(!remaining.contains("cc-msg-"));
+        assert!(detach_params.as_ref().unwrap().get("notify").is_none());
+
+        let mut register_params = Some(json!({
+            "threadId":"线程",
+            "runId":"run-1",
+            "endpoint":endpoint,
+            "token":TOKEN,
+        }));
+        assert!(
+            extract_notify_input("broker/notify/register", &mut register_params)
+                .expect("wait 推送输入应解析")
+                .is_some()
+        );
+        let remaining = serde_json::to_string(&register_params).unwrap();
+        assert!(!remaining.contains(TOKEN));
+        assert!(!remaining.contains("cc-msg-"));
+
+        let mut invalid_params = Some(json!({
+            "threadId":"线程",
+            "runId":"run-1",
+            "endpoint":endpoint,
+            "token":9,
+        }));
+        assert!(extract_notify_input("broker/notify/register", &mut invalid_params).is_err());
+        let remaining = serde_json::to_string(&invalid_params).unwrap();
+        assert!(!remaining.contains(TOKEN));
+        assert!(!remaining.contains("cc-msg-"));
     }
 }

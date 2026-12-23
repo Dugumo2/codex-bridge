@@ -229,6 +229,7 @@ impl Sim {
         self.apply(Event::ClientRequest {
             request,
             run_id: run.map(str::to_owned),
+            notify: None,
         })
     }
 

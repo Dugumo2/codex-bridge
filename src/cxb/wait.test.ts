@@ -35,9 +35,9 @@ describe("单等待逐字基线 6619d6d", () => {
       const expected = scenario === "待答事项"
         ? { ok: false, status: "waiting", threadId: "thread-test", pending: [{ ...item(), params: {
           questions: [{ id: "q1", question: "请选择文件", isSecret: "***", options: [{ label: "甲", description: "甲文件" }] }],
-        } }] }
+        } }], notify: "off" }
         : { ok: scenario === "正常完成", command: "wait", waitFor: "thread", threadId: "thread-test", shortId: "abcd1234",
-          runId: "run-test", status, result: "中文结果", alreadyDone: true };
+          runId: "run-test", status, result: "中文结果", alreadyDone: true, notify: "off" };
       expect(output.stdout).toEqual(json ? JSON.stringify(expected) + "\n" : scenario === "待答事项"
         ? 'qu_test1234 提问：请选择文件（选项：甲）；回答：cxb reply qu_test1234 "你的回答"\ncxb wait abcd1234' : "中文结果");
       if (json) expect(JSON.parse(output.stdout)).toEqual(expected);
@@ -50,6 +50,7 @@ describe("单等待逐字基线 6619d6d", () => {
 const supersededNotice = "[cxb] 本次等待已被同一线程的新等待接替，已退出。\n";
 const supersededJson = { ok: false, command: "wait", waitFor: "thread", threadId: "thread-test", shortId: "abcd1234",
   event: "superseded", superseded: true };
+const registeredSupersededJson = { ...supersededJson, notify: "off" };
 const replaceWait = (c: ReturnType<typeof context>, threadId = "thread-test") =>
   c.fake.emit("broker/wait/superseded", { threadId });
 
@@ -162,7 +163,7 @@ describe("独占线程等待", () => {
         replaceWait(c);
         expect(await bounded(work, 2000)).toBe(10);
         await c.ctx.out.flush();
-        expect(output.stdout).toEqual(JSON.stringify(supersededJson) + "\n");
+        expect(output.stdout).toEqual(JSON.stringify(registeredSupersededJson) + "\n");
         expect(output.stderr).toEqual(supersededNotice);
         c.checkClean();
         expect(active.size).toBe(0);
@@ -186,7 +187,7 @@ describe("独占线程等待", () => {
     expect(await bounded(wait(c.ctx), 2000)).toBe(0);
     replaceWait(c);
     expect(c.json).toEqual([{ ok: true, command: "wait", waitFor: "thread", threadId: "thread-test", shortId: "abcd1234",
-      runId: "run-test", status: "completed", result: "中文结果", alreadyDone: true }]);
+      runId: "run-test", status: "completed", result: "中文结果", alreadyDone: true, notify: "off" }]);
     expect(c.notices).toEqual([]);
     c.checkClean();
   });

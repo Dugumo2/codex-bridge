@@ -177,6 +177,7 @@ fn stale_start_reply(late: bool) {
         Event::ClientRequest {
             request: request(2, 43, "turn/start", json!({"threadId":"线程"})),
             run_id: Some("run-new".into()),
+            notify: None,
         },
     );
     assert!(m.runs.runs.contains_key(RUN));
@@ -208,6 +209,7 @@ fn stale_start_reply(late: bool) {
         Event::ClientRequest {
             request: request(2, 44, "turn/start", json!({"threadId":"其他线程"})),
             run_id: Some("run-other".into()),
+            notify: None,
         },
     );
     assert!(
@@ -231,6 +233,7 @@ fn mi_旧轮迟到started不能确认新运行或改变新认领() {
         Event::ClientRequest {
             request: request(2, 43, "turn/start", json!({"threadId":"线程"})),
             run_id: Some("run-new".into()),
+            notify: None,
         },
     );
     let claim = m.claims["线程"].clone();

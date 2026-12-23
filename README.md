@@ -32,6 +32,7 @@ cxb runs a small broker per workspace that holds the connection to `codex app-se
 
 - **Run and review.** `cxb run` dispatches a task; `cxb review` runs a read-only review of a branch, uncommitted changes or a commit.
 - **Hosted runs.** `--detach` hands a run to the broker so it survives the caller; `cxb wait` picks it up later. Without `--detach`, disconnecting stops Codex right away, and the progress is kept for `--continue`.
+- **Wakes up Claude.** With `cxb config notify on`, the broker posts a short message to the Claude Code session that started a run when the run ends or needs an answer, so Claude does not have to keep a command waiting. See [Notifications](#notifications).
 - **An inbox for Codex's requests.** Questions, approvals, Guardian rejections and MCP forms are queued; `cxb inbox` lists them and `cxb reply` answers them.
 - **Sub-agent aware.** When a task uses sub-agents, cxb waits for them to settle and folds their results into the same run. `cxb wait --tree` and `cxb show --log --tree` show the tree, each sub-agent's result, and a merged timeline. Result coverage reports what was truncated, unavailable, or could not be attributed.
 - **Resume and continue.** `--resume` continues a thread with its previous model and reasoning effort. `--resume --continue` picks up a stopped run with a prompt built from the original request, finished steps and observed changes.
@@ -141,6 +142,21 @@ Run `cxb --help` or `cxb <command> --help` for every option. The generated `SKIL
 
 When a task uses sub-agents, cxb waits for them and summarizes their results in the same run. If sub-agents assign work directly to each other (`followup_task` or `send_message` between siblings), the turns this wakes cannot be attributed and are reported as `归属未确认` (attribution unconfirmed), so the summary may miss them. For complete results, ask in the prompt that sub-agents hand such work back to the parent thread (usually the root) and let it relay.
 
+### Notifications
+
+By default Claude waits for a hosted run with `cxb wait`. Turn notifications on to have the broker wake Claude up instead:
+
+```
+cxb config notify on
+```
+
+- Applies to `cxb run --detach`, to runs and reviews handed to the broker because Codex asked something, and to a `cxb wait` that gets cut off. Claude can finish its turn after starting the run.
+- One message is sent when the whole run ends, sub-agents included, and one when new questions or approvals arrive. It contains only the status and the command to run next, never Codex's output.
+- It uses Claude Code's [session inbox](https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket), on Windows, macOS and Linux, and only works for commands Claude Code runs itself. It needs Claude Code 2.1.224 or later (2.1.234 on Windows). Claude shows the message as coming from another session.
+- Whether a session accepts the message is up to its `crossSessionInbound` setting. Without that setting, a session that skips permission prompts may hold the message for your approval; the desktop app cannot show that prompt, so the message is dropped after five minutes by default.
+- The CLI passes the session's inbox address and token to the broker, which keeps them in memory only and never writes them to disk or logs.
+- `cxb show` tells whether the message was sent, not whether Claude received it. Failed messages are not retried, and a broker restart drops pending ones; use `cxb wait` or `cxb show` in that case.
+
 ## Configuration
 
 | Command | What it does |
@@ -158,6 +174,7 @@ When a task uses sub-agents, cxb waits for them and summarizes their results in 
 | `converge-timeout` | 3600 | Overall deadline for sub-agents to settle |
 | `stall-timeout` | 600 | Stop a run after this many seconds without progress (`0` turns it off) |
 | `upstream-error-policy` | `observe` | `stop-access` stops on HTTP 401, 402 or 403 |
+| `notify` | `off` | `on` lets the broker message the Claude Code session that started a run (see [Notifications](#notifications)) |
 | `mcp-disabled`, `mcp-when-never` | none, `keep` | MCP servers to turn off for cxb threads |
 | `memory` | `false` | Let Codex remember new threads |
 | `server` | `auto` | `auto` uses the desktop app's shared server when it is reachable, `shared` only uses it, `private` always starts a private one |

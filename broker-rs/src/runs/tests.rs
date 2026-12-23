@@ -1516,6 +1516,7 @@ fn 父线程新运行后子线程失联审查仍受保护并进入实际线程�
                 params: Some(json!({"threadId":"子线程"})),
             },
             run_id: None,
+            notify: None,
         },
     );
     let verification: Vec<_> = actions

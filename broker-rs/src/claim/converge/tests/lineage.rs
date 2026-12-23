@@ -185,6 +185,7 @@ async fn 恢复并真实淘汰后旧三子不污染新二子账本() {
                 params: Some(json!({"threadId":P,"input":[{"type":"text","text":"续做"}]})),
             },
             run_id: Some(R2.into()),
+            notify: None,
         },
     );
     let context = actions

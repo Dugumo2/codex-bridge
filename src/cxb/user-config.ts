@@ -15,7 +15,7 @@ export interface UserConfig {
 export const CONFIG_DEFAULTS: Readonly<Record<ConfigKey, string | number | boolean | null>> = Object.freeze({
   model: null, reasoning: null, sandbox: config.defaultSandbox, approval: config.defaultApprovalPolicy,
   timeout: config.defaultTimeout, "converge-timeout": 3600, "stall-timeout": 600, "upstream-error-policy": "observe",
-  memory: false, server: "auto", "broker-idle-timeout": 300, "mcp-disabled": null, "mcp-when-never": "keep",
+  memory: false, server: "auto", "broker-idle-timeout": 300, "mcp-disabled": null, "mcp-when-never": "keep", notify: "off",
 });
 
 function invalid(path: string): CxbError {

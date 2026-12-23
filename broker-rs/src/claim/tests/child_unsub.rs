@@ -31,6 +31,7 @@ fn setup() -> (Machine, SubagentMock) {
                 json!({"threadId":P,"input":[{"type":"text","text":"任务"}]}),
             ),
             run_id: Some(R.into()),
+            notify: None,
         },
     );
     let context = out
@@ -347,6 +348,7 @@ fn start_again(m: &mut Machine, run: &str, id: u64) -> Vec<Action> {
                 json!({"threadId":P,"input":[{"type":"text","text":"续做"}]}),
             ),
             run_id: Some(run.into()),
+            notify: None,
         },
     )
 }
@@ -758,6 +760,7 @@ fn 别的线程开运行不挂回本根的子线程() {
                 json!({"threadId":"别的线程","input":[]}),
             ),
             run_id: Some("别的运行".into()),
+            notify: None,
         },
     );
     assert!(!has_rpc(&a, "thread/resume", C));
@@ -1069,6 +1072,7 @@ fn 普通独立子线程退订同样登记_自身恢复成功与原父复用一�
         Event::ClientRequest {
             request: request(1, 2, "turn/start", json!({"threadId":C,"input":[]})),
             run_id: Some("子独立运行".into()),
+            notify: None,
         },
     );
     let own = rpc(&a, "thread/resume", C);
@@ -1189,6 +1193,7 @@ fn 续跑通过预检后仍受子线程开工屏障保护() {
                 json!({"threadId":P,"input":[],"cxbContinue":{"fromRunId":R}}),
             ),
             run_id: Some("续跑运行".into()),
+            notify: None,
         },
     );
     let mut all = a.clone();
@@ -1285,6 +1290,7 @@ fn 显式停止取消屏障并完成对账_迟到回包不能开轮() {
         Event::ClientRequest {
             request: request(1, 3, "broker/threads/stop", json!({"threadId":P})),
             run_id: None,
+            notify: None,
         },
     );
     assert!(m.relations.aux.child_barriers.is_empty());
@@ -1399,6 +1405,7 @@ fn 旧自身恢复成功不能覆盖后续退订和未加载确认() {
             Event::ClientRequest {
                 request: request(1, 2, "turn/start", json!({"threadId":C,"input":[]})),
                 run_id: Some("独立".into()),
+                notify: None,
             },
         );
         let own = rpc(&a, "thread/resume", C);
@@ -1538,6 +1545,7 @@ fn independent_child_before_unsubscribe() -> (Machine, SubagentMock, ClaimToken)
         Event::ClientRequest {
             request: request(1, 20, "turn/start", json!({"threadId":C,"input":[]})),
             run_id: Some("子线程独立运行".into()),
+            notify: None,
         },
     );
     let resumed = resume_ok(&mut m, &rpc(&a, "thread/resume", C));
@@ -1682,6 +1690,7 @@ fn 延后退订遇到新认领或关闭不遗留也不作用于新运行() {
                 Event::ClientRequest {
                     request: request(1, 22, "turn/start", json!({"threadId":C,"input":[]})),
                     run_id: Some("新的子独立运行".into()),
+                    notify: None,
                 },
             )
         };
@@ -1806,6 +1815,7 @@ fn closed后的有序只读可确认未加载_旧读不能越过新恢复() {
                 Event::ClientRequest {
                     request: request(1, 40, "turn/start", json!({"threadId":C,"input":[]})),
                     run_id: Some("独立冷恢复".into()),
+                    notify: None,
                 },
             );
             let current_resume = rpc(&a, "thread/resume", C);

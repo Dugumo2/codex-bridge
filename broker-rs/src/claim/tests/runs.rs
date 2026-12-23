@@ -108,6 +108,7 @@ fn 不带运行编号不创建运行或结算运行() {
         Event::ClientRequest {
             request: request(1, 1, "turn/start", json!({"threadId":"线程"})),
             run_id: None,
+            notify: None,
         },
     );
     reply(
@@ -463,6 +464,7 @@ fn 旧运行淘汰后迟到完成与条目不污染新运行() {
                 Event::ClientRequest {
                     request: request(2, 3, "turn/start", json!({"threadId":"线程"})),
                     run_id: Some("run-new".into()),
+                    notify: None,
                 },
             );
             let start = first_request(&actions);

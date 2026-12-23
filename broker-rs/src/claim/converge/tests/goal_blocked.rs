@@ -22,6 +22,7 @@ fn request_and_reply(
                 params: Some(params),
             },
             run_id: None,
+            notify: None,
         },
     );
     let Some(context) = out.into_iter().find_map(|a| match a {
@@ -134,6 +135,7 @@ fn run_after_blocked(clear: Clear, new_goal: NewGoal) -> (Machine, SubagentMock)
                 params: Some(json!({"threadId":P,"input":[{"type":"text","text":"任务"}]})),
             },
             run_id: Some(R.into()),
+            notify: None,
         },
     );
     let context = out

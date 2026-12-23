@@ -629,6 +629,7 @@ pub(super) fn start_run(m: &mut Machine, run: &str, turn: &str, id: u64) -> Vec<
                 params: Some(json!({"threadId":P,"input":[{"type":"text","text":"新任务"}]})),
             },
             run_id: Some(run.into()),
+            notify: None,
         },
     );
     let context = out
@@ -1276,6 +1277,7 @@ pub(super) fn detach(m: &mut Machine) -> Vec<Action> {
                 params: Some(json!({"threadId":P,"runId":R,"policy":"on-request"})),
             },
             run_id: None,
+            notify: None,
         },
     );
     assert!(
@@ -1363,6 +1365,7 @@ fn 撤权与换连接后开始记录不随之迁移_跟进不再配对() {
                             params: Some(json!({"threadId":P,"turnId":T})),
                         },
                         run_id: None,
+                        notify: None,
                     },
                 );
                 assert_eq!(
@@ -1527,6 +1530,7 @@ fn 共享服务器review溢出迁移到子线程_等定案的跟进要结算不�
                 params: Some(json!({"threadId":P,"delivery":"detached"})),
             },
             run_id: Some(R.into()),
+            notify: None,
         },
     );
     let context = out
@@ -1689,6 +1693,7 @@ fn 共享服务器定案为别人的轮后_同内容新跟进不认旧消费记�
                     params: Some(json!({"threadId":P,"input":[{"type":"text","text":"新任务"}]})),
                 },
                 run_id: Some(R2.into()),
+                notify: None,
             },
         );
         let context = out

@@ -643,6 +643,7 @@ fn 停止途中恢复才失败_由停止流程结束运行() {
     let start = Event::ClientRequest {
         request: request(1, 51, "turn/start", params),
         run_id: Some("子独立运行".into()),
+        notify: None,
     };
     let context = rpc(&apply(&mut m, start), "thread/resume", C);
     let (m, _) = step(m, Event::Disconnected { conn: 1 });

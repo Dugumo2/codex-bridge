@@ -85,6 +85,12 @@ pub enum CoreMsg {
         conn_epoch: u64,
         result: Result<crate::rollout::RolloutChunk, crate::rollout::RolloutError>,
     },
+    /// 主动推送投递完成；只携带固定失败分类。
+    NotifyDone {
+        run_id: String,
+        seq: u64,
+        outcome: Result<(), crate::notify::DeliverFailure>,
+    },
     /// 进程外部的正常关闭请求（Unix 信号；不参与客户端协议）。
     ShutdownRequested,
 }
@@ -152,6 +158,8 @@ pub struct Core {
     /// 外层 Job 的检测依据（[`crate::job::ParentJob`]），health 原样返回。
     parent_job_evidence: Value,
     progress_timers: HashMap<String, (u64, tokio::task::AbortHandle)>,
+    /// 在途推送任务；句柄只用于关闭期限兜底，投递结果仍以邮箱事件为准。
+    notify_tasks: HashMap<u64, (String, tokio::task::AbortHandle)>,
     /// 带键的可撤销计时（见 `claim::TimerKey`）：同键只保留一个，记登记时的 kind 以便到期时认领。
     keyed_timers: HashMap<claim::TimerKey, (TimerKind, tokio::task::AbortHandle)>,
     daily_timer: Option<tokio::task::AbortHandle>,
@@ -237,6 +245,7 @@ impl Core {
             survives_parent_job: false,
             parent_job_evidence: Value::Null,
             progress_timers: HashMap::new(),
+            notify_tasks: HashMap::new(),
             keyed_timers: HashMap::new(),
             daily_timer: None,
             runs_deadline: None,
@@ -356,6 +365,18 @@ impl Core {
                 }
             }
             CoreMsg::Conn(ev) => self.on_conn_event(ev),
+            CoreMsg::NotifyDone {
+                run_id,
+                seq,
+                outcome,
+            } => {
+                self.notify_tasks.remove(&seq);
+                self.dispatch(Event::NotifyDone {
+                    run_id,
+                    seq,
+                    outcome,
+                });
+            }
             CoreMsg::RolloutRead {
                 id,
                 thread,
@@ -504,7 +525,9 @@ impl Core {
                     error,
                 });
             }
-            Incoming::Invalid(v) => tracing::debug!(conn, message = %v, "忽略不合规范的消息"),
+            Incoming::Invalid(v) => {
+                tracing::debug!(conn, bytes = v.to_string().len(), "忽略不合规范的消息")
+            }
         }
     }
 
@@ -559,6 +582,24 @@ impl Core {
                 self.begin_shutdown(0);
             }
             _ => {
+                let mut params = params;
+                let notify = match routing::extract_notify_input(&method, &mut params) {
+                    Ok(notify) => notify,
+                    Err(()) => {
+                        self.send(
+                            conn,
+                            &proto::response_err(
+                                id,
+                                proto::error_object(
+                                    -32602,
+                                    "扩展请求参数不合法或超出大小上限",
+                                    None,
+                                ),
+                            ),
+                        );
+                        return;
+                    }
+                };
                 let run_id = routing::run_id_for(&method, &params);
                 self.dispatch(Event::ClientRequest {
                     request: ClientRequest {
@@ -568,6 +609,7 @@ impl Core {
                         params,
                     },
                     run_id,
+                    notify: notify.map(crate::notify::registry::NotifyInputValue),
                 });
             }
         }
@@ -937,9 +979,12 @@ impl Core {
         }
         self.dispatch(Event::Shutdown);
         self.late_app.clear();
-        if !self.app_disconnected && self.results_pending() {
+        let wait_for_results = !self.app_disconnected && self.results_pending();
+        if wait_for_results || !self.notify_tasks.is_empty() {
             let mailbox = self.mailbox.clone();
-            let deadline = Instant::now() + Duration::from_secs(3);
+            // 结果补读沿用 3 秒；有在途推送时按推送关闭预算最多等 5 秒。
+            let wait = if self.notify_tasks.is_empty() { 3 } else { 5 };
+            let deadline = Instant::now() + Duration::from_secs(wait);
             self.runs_deadline = Some(
                 tokio::spawn(async move {
                     tokio::time::sleep_until(deadline).await;
@@ -953,7 +998,8 @@ impl Core {
     }
 
     fn results_pending(&self) -> bool {
-        self.machine.result_reads_pending()
+        !self.notify_tasks.is_empty()
+            || self.machine.result_reads_pending()
             || self
                 .pending_app
                 .values()
@@ -966,6 +1012,16 @@ impl Core {
         }
         if let Some(timer) = self.runs_deadline.take() {
             timer.abort();
+        }
+        // 到期仍未完成的推送按固定分类结算一次；中止任务会随 future 丢弃目标与令牌。
+        let notify_tasks: Vec<_> = self.notify_tasks.drain().collect();
+        for (seq, (run_id, task)) in notify_tasks {
+            task.abort();
+            self.dispatch(Event::NotifyDone {
+                run_id,
+                seq,
+                outcome: Err(crate::notify::DeliverFailure::WriteTimeout),
+            });
         }
         self.dispatch(Event::RunsFinalize);
         self.pending_app

@@ -103,6 +103,7 @@ pub(crate) fn run(id: &str, thread: &str, started: u64) -> RunRecord {
         started_at: started,
         ended_at: Some(started + 1),
         meta: None,
+        notify: None,
         review_thread_id: None,
         review_short_id: None,
         input: "输入".into(),

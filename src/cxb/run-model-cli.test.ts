@@ -423,7 +423,7 @@ test("CLI joined 的 JSON 仍为请求值；detach 仍只返回句柄", async ()
   const detached = fixture();
   const handle = await detached.invoke(["--resume", "thread-test", "--detach"]);
   expect(handle.code).toBe(0);
-  expect(JSON.parse(handle.stdout)).toEqual({ threadId: "thread-test", shortId: "abcd1234", runId: "run-test", status: "running" });
+  expect(JSON.parse(handle.stdout)).toEqual({ threadId: "thread-test", shortId: "abcd1234", runId: "run-test", status: "running", notify: "off" });
 }, TEST_BUDGET);
 
 test("CLI review 不沿用模型、不登记请求模型或强度", async () => {

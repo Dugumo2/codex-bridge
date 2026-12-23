@@ -17,8 +17,25 @@ import { observeWaitTree } from "./wait-tree";
 import { readThreadResults } from "./thread-result-reader";
 import { treeResultText } from "./subagent-tree";
 import type { TreeSnapshot } from "./tree-contracts";
+import { NOTIFY_REASONS, resolveNotify, skippedNotifyFields, type NotifyOutputFields } from "./notify-target";
 
 const MAX_WAIT_MS = 86_400_000;
+
+/** wait 的登记是通知层 best-effort：旧 broker 或登记失败不影响等待本身，令牌只进这一次 RPC 参数。 */
+async function registerThreadNotify(ctx: CommandContext, rpc: BrokerRpc, threadId: string, runId: string, alreadyDone: boolean): Promise<NotifyOutputFields> {
+  const resolution = resolveNotify(ctx.userConfig?.values ?? {});
+  if (!("endpoint" in resolution)) return skippedNotifyFields(resolution);
+  if (alreadyDone) return { notify: "ended" };
+  try {
+    const reply = await rpc.request<{ notify?: unknown }>("broker/notify/register", {
+      threadId, runId, endpoint: resolution.endpoint, token: resolution.token,
+    }, { timeoutMs: 5000 });
+    if (reply.notify === "registered" || reply.notify === "ended" || reply.notify === "idle") return { notify: reply.notify };
+  } catch (error) {
+    if (error instanceof CxbError && error.code === "INTERRUPTED") throw error;
+  }
+  return { notify: "unavailable", notifyReason: NOTIFY_REASONS.brokerUnsupported };
+}
 
 async function waitInbox(ctx: CommandContext, rpc: BrokerRpc, deadline: number, id?: string) {
   for (;;) {
@@ -88,11 +105,12 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
     convergence.settle(known);
     ctx.out.notice("[cxb] 本次等待已被同一线程的新等待接替，已退出。");
     ctx.out.resultJson({ ok: false, command: "wait", waitFor: "thread", threadId: ref.threadId,
-      shortId: ref.shortId, event: "superseded", superseded: true, ...(incomplete || unknown ? coverageJson(known) : {}) });
+      shortId: ref.shortId, event: "superseded", superseded: true, ...(incomplete || unknown ? coverageJson(known) : {}), ...notifyFields });
     return EXIT.IDLE;
   };
   let snapshot: { thread: ThreadSummary; run: RunResult | null; pending: InboxItem[]; revision?: number } & import("./subagent-join-contracts").ConvergenceSummary & TreeSnapshot | undefined;
   let runId: string | null = null;
+  let notifyFields: NotifyOutputFields = {};
   const liveNotice = (line: string) => { if (!treeMode || !ctx.parsed.globals.json || ctx.parsed.globals.verbose) ctx.out.notice(line); };
   // 树观察器先订阅，保持通知输出顺序；补快照经收敛观察器取值，其中的覆盖结论与其它来源同一合成。
   const treeRpc: BrokerRpc = { ...rpc, request: (method, params, options) => convergence.rpc.request(method, params, options) };
@@ -154,7 +172,7 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
     const rendered = renderPending(items, { threadId: ref.threadId, shortId: label });
     ctx.out.result(rendered.text);
     for (const line of convergenceLines(known, items.length)) ctx.out.notice(line);
-    ctx.out.resultJson({ ...rendered.json as object, ...convergenceFields(known), ...fields,
+    ctx.out.resultJson({ ...rendered.json as object, ...convergenceFields(known), ...fields, ...notifyFields,
       ...(treeView ? { tree: treeView } : {}) });
     return EXIT.WAITING_RESPONSE;
   };
@@ -168,9 +186,11 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
     if (snapshot!.run) snapshot!.run = upstream.apply(snapshot!.run);
     else upstream.refresh();
     if (!runId) throw new CxbError("NOT_FOUND", "线程没有运行记录", { id });
+    const atSnapshot = snapshot!.run ?? readRunRecord(ctx.workspace.workspaceDir, runId);
+    const alreadyDone = atSnapshot?.state === "ended" || atSnapshot?.state === "lost";
+    notifyFields = await registerThreadNotify(ctx, rpc, ref.threadId, runId, alreadyDone);
     if (tree) {
-      const recorded = snapshot!.run ?? readRunRecord(ctx.workspace.workspaceDir, runId);
-      tree.initialize(runId, { ...snapshot, run: recorded }, recorded?.state === "ended" || recorded?.state === "lost");
+      tree.initialize(runId, { ...snapshot, run: atSnapshot }, alreadyDone);
     }
     // 快照、缓冲、实时三处事项统一只认目标运行（别的运行的事项不能让 wait 误退 5）。
     const initial = snapshot!.pending.filter((i) => i.kind !== "guardian" && i.runId === runId);
@@ -180,8 +200,6 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
     followChild(snapshot!.run?.runId === runId ? snapshot!.run?.reviewThreadId : null);
     for (const moved of moves) if (moved.runId === runId) followChild(moved.reviewThreadId);
     moves.length = 0;
-    const atSnapshot = snapshot!.run ?? readRunRecord(ctx.workspace.workspaceDir, runId);
-    const alreadyDone = atSnapshot?.state === "ended" || atSnapshot?.state === "lost";
     running = waitRun(upstream.rpc, { threadId: ref.threadId, runId, workspaceDir: ctx.workspace.workspaceDir,
       // 树模式由等待阶段的计时器裁决总期限；下层取整后至少晚一毫秒，避免 RPC 超时抢先归类为 6。
       timeoutMs: treeMode ? Math.max(0, Math.ceil(deadline - performance.now())) + 1 : Math.max(0, deadline - performance.now()), signal: controller.signal,
@@ -210,7 +228,7 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
       for (const line of incompleteLines(run)) ctx.out.notice(line);
       ctx.out.resultJson({ ok: false, command: "wait", waitFor: "thread", threadId: ref.threadId, shortId: ref.shortId,
         runId, state: run.state, status: run.status, stopOutcome: run.stopOutcome, interruptReason: run.interruptReason,
-        stopDiagnostics: null, ...convergenceFields(run), ...selectedResultFields(run), ...upstreamResultFields(run),
+        stopDiagnostics: null, ...convergenceFields(run), ...selectedResultFields(run), ...upstreamResultFields(run), ...notifyFields,
         ...(tree ? { tree: tree.current(run) } : {}) });
       return code;
     }
@@ -239,6 +257,7 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
       // 子代理停止报告与中断原因（subagentsUnfinished 等）原样带出；没有子代理时字段缺省，旧输出不变。
       ...(run.backgroundCleanup ? { backgroundCleanup: run.backgroundCleanup } : {}),
       ...(run.childrenStop ? { interruptReason: run.interruptReason, childrenStop: run.childrenStop } : {}),
+      ...notifyFields,
       ...(finalTree ? { tree: finalTree } : {}) });
     return code;
   } catch (error) {

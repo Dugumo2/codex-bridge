@@ -188,7 +188,7 @@ pub struct Runs {
     #[cfg(test)]
     pub hook_log: Vec<String>,
     active: HashMap<RunId, ActiveRun>,
-    updated: HashMap<RunId, u64>,
+    pub(crate) updated: HashMap<RunId, u64>,
     turn_runs: HashMap<String, std::collections::VecDeque<state::TurnLink>>,
     goals: HashMap<String, String>,
     reads: HashMap<u64, reads::PendingRead>,
@@ -365,6 +365,7 @@ impl Machine {
                 started_at: self.clock.now_ms,
                 ended_at: None,
                 meta,
+                notify: None,
                 review_thread_id: None,
                 review_short_id: None,
                 input: limit_text(&open.input),
@@ -1529,6 +1530,9 @@ impl Machine {
                 record.state = RunState::Lost;
                 record.stop_outcome = Some(StopOutcome::Unconfirmed);
             }
+            // 推送登记只存在内存；重启后仍 armed 的落盘状态必须改成 dropped。
+            let notify_dropped =
+                Self::notify_mark_dropped_on_restore(&mut record, self.clock.now_ms);
             record.input = limit_text(&record.input);
             for turn in &mut record.turns {
                 turn.output = limit_text(&turn.output);
@@ -1566,6 +1570,15 @@ impl Machine {
             );
             let changed = record != before;
             self.runs.runs.insert(id.clone(), record);
+            if notify_dropped {
+                self.runs.log(
+                    &id,
+                    self.clock.now_ms,
+                    "推送丢弃",
+                    "推送丢弃：broker 重启",
+                    actions,
+                );
+            }
             self.runs.trim_turns(&id);
             if changed || self.runs.runs[&id].turns.len() != before.turns.len() {
                 self.runs.put(&id, actions);

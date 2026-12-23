@@ -32,6 +32,7 @@ cxb 在每个工作区跑一个小 broker，由它保持和 `codex app-server` �
 
 - **派任务与审查。** `cxb run` 派发任务；`cxb review` 只读审查分支、未提交改动或某个提交。
 - **托管运行。** 加 `--detach` 把运行交给 broker，调用方退出也不受影响，之后用 `cxb wait` 接上。不加 `--detach` 时一断开 Codex 就停下，进度保留，可用 `--continue` 接着做。
+- **主动叫醒 Claude。** 执行 `cxb config notify on` 后，运行结束或需要回答时，broker 会给发起这次运行的 Claude Code 会话发一条短消息，Claude 不必一直挂着命令等。见[主动推送](#主动推送)。
 - **收件箱。** 提问、审批、Guardian 拒绝和 MCP 表单进收件箱，`cxb inbox` 查看，`cxb reply` 回答。
 - **认得子代理。** 任务用了子代理时，cxb 等它们收敛，再把结果汇总到同一次运行。`cxb wait --tree` 和 `cxb show --log --tree` 显示子代理树、各自结果和合并后的时间线；结果覆盖会列出被截断、读不到或无法确认归属的部分。
 - **续聊与续跑。** `--resume` 沿用线程原来的模型和推理强度继续；`--resume --continue` 用原始要求、已完成步骤和观察到的改动生成提示，接着做被停下的运行。
@@ -141,6 +142,21 @@ macOS 和 Linux：
 
 任务用了子代理时，cxb 会等它们结束，并把结果汇总到同一次运行。子代理之间直接互相派活（兄弟间的 `followup_task`、`send_message`）时，被唤醒的那几轮无法确认归属，标为「归属未确认」，汇总可能缺这部分内容。需要完整结果时，在提示词里要求子代理之间不直接派活，交回父线程（通常是根）转派。
 
+### 主动推送
+
+默认情况下，Claude 用 `cxb wait` 等托管的运行。打开推送后，改由 broker 来叫醒 Claude：
+
+```
+cxb config notify on
+```
+
+- 适用于 `cxb run --detach`、因 Codex 提问而交给 broker 的运行和审查，以及中途断开的 `cxb wait`。Claude 派完活就可以结束本轮。
+- 整次运行（包括子代理）结束时发一条，出现新的提问或审批时发一条。内容只有状态和下一步命令，不含 Codex 的输出。
+- 它使用 Claude Code 的[会话信箱](https://code.claude.com/docs/en/cross-session-messaging#the-sessions-inbox-socket)，Windows、macOS、Linux 都可以用，只对 Claude Code 自己执行的命令有效，需要 Claude Code 2.1.224 或更高版本（Windows 上为 2.1.234）。Claude 会把它显示为另一个会话发来的消息。
+- 会话收不收由它的 `crossSessionInbound` 设置决定。没有设置时，跳过权限提示的会话可能要等你批准才能收到；桌面版弹不出批准框，默认五分钟后丢弃。
+- CLI 把会话的信箱地址和令牌交给 broker，broker 只放在内存里，不写进磁盘或日志。
+- `cxb show` 会显示消息有没有发出，不代表 Claude 已经收到。发送失败不会重试，broker 重启后未发的消息会丢弃，这时用 `cxb wait` 或 `cxb show`。
+
 ## 配置
 
 | 命令 | 作用 |
@@ -158,6 +174,7 @@ macOS 和 Linux：
 | `converge-timeout` | 3600 | 等子代理收敛的总期限（秒） |
 | `stall-timeout` | 600 | 多少秒没有进展就停止运行（`0` 关闭） |
 | `upstream-error-policy` | `observe` | 设为 `stop-access` 时，遇到 HTTP 401、402、403 即停 |
+| `notify` | `off` | 设为 `on` 时，broker 会给发起运行的 Claude Code 会话发消息（见[主动推送](#主动推送)） |
 | `mcp-disabled`、`mcp-when-never` | 无、`keep` | 为 cxb 线程关闭哪些 MCP 服务 |
 | `memory` | `false` | 是否允许 Codex 记忆新线程 |
 | `server` | `auto` | `auto` 在桌面应用的共享服务器可达时接入，`shared` 只用共享服务器，`private` 总是自起私有服务器 |

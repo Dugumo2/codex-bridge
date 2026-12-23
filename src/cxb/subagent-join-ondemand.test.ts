@@ -300,6 +300,10 @@ function baselineStructuredLog(stdout: string): string {
     return JSON.stringify(json, (_, value) => typeof value === "string" ? restore(value) : value);
   }).join("\n");
 }
+/** 主动推送给 wait JSON 增加一个向后兼容字段；与不认识该字段的旧 CLI 逐字对照时只剔除这一处增量。 */
+function withoutNotifyAdditive(stdout: string): string {
+  return stdout.replaceAll(",\"notify\":\"off\"", "");
+}
 /** 仅为内联审查补上协议回包，复用原模拟器的轮次、停止及分页，不修改现有夹具。 */
 class BaselineHarness extends SubagentJoinHarness {
   override async open(options: { pageSize?: number } = {}) {
@@ -381,7 +385,7 @@ async function baselineSession(main: string, status: "completed" | "interrupted"
     return outputs.map(row => {
       // show 读取落盘记录；run/wait 读取线上快照。新增诊断也保留各自的实际字段顺序。
       const source = row.args[0] === "show" ? disk : run;
-      const stdout = main !== BASELINE_CLI ? row.stdout
+      const stdout = main !== BASELINE_CLI ? withoutNotifyAdditive(row.stdout)
         : baselineStructuredLog(status === "interrupted" ? baselineStopDiagnostics(row.stdout, row.args, source) : row.stdout);
       return { ...row, stdout: normalizeCli(stdout, h, source), stderr: normalizeCli(row.stderr, h, source) };
     });

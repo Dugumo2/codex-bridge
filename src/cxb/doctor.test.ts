@@ -56,7 +56,7 @@ test("所有诊断通过、完整健康信息、有效审批和只读方法", as
   deps.preflight = async (policy, _env, limit) => { approval = policy; expect(limit.timeoutMs).toBeLessThanOrEqual(10_000); expect(limit.signal.aborted).toBe(false); return { check: "mcpApprovalRisk", status: "ok", servers: [] }; };
   const result = await invoke();
   expect(result.code).toBe(0);
-  expect(JSON.parse(result.stdout).summary).toEqual({ pass: 11, warn: 0, fail: 0 });
+  expect(JSON.parse(result.stdout).summary).toEqual({ pass: 12, warn: 0, fail: 0 });
   expect(checkOf(result, "config")).toMatchObject({ idleTimeout: 123, source: "config" });
   expect(checkOf(result, "broker")).toMatchObject({ status: "pass", launched: false, storage: "ok", epoch: 1, uptimeMs: 100, claims: 0, pending: 0 });
   expect(checkOf(result, "broker").detail).toContain("运行中实例的空闲期限未知");
@@ -289,7 +289,7 @@ test("数据根在网络文件系统时说明不能多机共用，公开 JSON �
   const result = await invoke();
   expect(result.code).toBe(0);
   const object = JSON.parse(result.stdout);
-  expect(object.checks).toHaveLength(11);
+  expect(object.checks).toHaveLength(12);
   const workspace = checkOf(result, "workspace");
   expect(workspace.status).toBe("warn");
   expect(workspace.detail).toStartWith("数据根在网络文件系统上，不能多台主机同时使用同一数据根；");
@@ -340,7 +340,7 @@ test("模型分页取完，普通文本只列数量和默认，详细 JSON 带�
   expect(result.stdout).toContain("共 2 个模型；默认模型：模型甲"); expect(result.stdout).not.toContain("模型乙");
   const verbose = await invoke(["-v"]);
   expect(verbose.stdout).toContain("全部模型：模型甲、模型乙");
-  expect(verbose.stdout.trim().split("\n")).toHaveLength(12);
+  expect(verbose.stdout.trim().split("\n")).toHaveLength(13);
 });
 
 for (const target of ["account/read", "model/list", "features", "codex"]) test(`单项期限传到底层并按检查类型判定：${target}`, async () => {
@@ -467,8 +467,8 @@ test("上游伪造换行与秘密在文本和 JSON 中均脱敏为有界单行",
     if (flags.length) {
       const object = JSON.parse(result.stdout);
       for (const check of object.checks) { expect(check.detail).not.toMatch(/[\r\n\t]/); expect(check.detail.length).toBeLessThanOrEqual(300); }
-      expect(object.checks).toHaveLength(11);
-    } else expect(result.stdout.trim().split("\n")).toHaveLength(12);
+      expect(object.checks).toHaveLength(12);
+    } else expect(result.stdout.trim().split("\n")).toHaveLength(13);
   }
 });
 
@@ -652,3 +652,32 @@ for (const mode of ["both", "stdout-only"] as const) test(`诊断程序先退出
   await reapTestProcess(pid, 3000);
   children.delete(pid);
 }, 20_000);
+
+test("推送诊断只报告开关与变量存在性，不显示值", async () => {
+  const endpoint = process.platform === "win32" ? "\\\\.\\pipe\\cxb-doctor-fake-endpoint" : "/tmp/cxb-doctor-fake-endpoint.sock";
+  const token = "cxb-test-token-0123456789abcdef";
+  writeUserConfig(h.home, { notify: "on" });
+  const before = { socket: process.env.CLAUDE_CODE_MESSAGING_SOCKET, token: process.env.CLAUDE_CODE_MESSAGING_TOKEN };
+  process.env.CLAUDE_CODE_MESSAGING_SOCKET = endpoint;
+  process.env.CLAUDE_CODE_MESSAGING_TOKEN = token;
+  try {
+    const result = await invoke();
+    expect(result.code).toBe(0);
+    expect(checkOf(result, "notify")).toMatchObject({ status: "pass", switch: "on", socket: true, token: true });
+    expect(checkOf(result, "notify").detail).toContain("推送 开");
+    expect(checkOf(result, "notify").detail).toContain("CLAUDE_CODE_MESSAGING_SOCKET 在");
+    expect(checkOf(result, "notify").detail).toContain("CLAUDE_CODE_MESSAGING_TOKEN 在");
+    for (const output of [result.stdout, result.stderr]) {
+      expect(output).not.toContain(endpoint);
+      expect(output).not.toContain(token);
+    }
+    const plain = await invoke([]);
+    for (const output of [plain.stdout, plain.stderr]) {
+      expect(output).not.toContain(endpoint);
+      expect(output).not.toContain(token);
+    }
+  } finally {
+    if (before.socket === undefined) delete process.env.CLAUDE_CODE_MESSAGING_SOCKET; else process.env.CLAUDE_CODE_MESSAGING_SOCKET = before.socket;
+    if (before.token === undefined) delete process.env.CLAUDE_CODE_MESSAGING_TOKEN; else process.env.CLAUDE_CODE_MESSAGING_TOKEN = before.token;
+  }
+});

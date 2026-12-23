@@ -98,6 +98,10 @@ pub struct PendingDetach {
     pub request: ClientRequest,
     pub policy: crate::policy::Policy,
     pub approvals_reviewer: Option<String>,
+    /// 从请求参数摘出的推送输入；request.params 里不再保存地址或令牌。
+    pub notify: Option<crate::notify::registry::NotifyInputValue>,
+    /// 调用方会展示回包里的待答事项（退出 5）；主动 detach 不展示，这些事项改由推送告知。
+    pub pending_shown: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -561,6 +565,11 @@ pub enum TimerKind {
     DetachDeadline {
         generation: u64,
     },
+    /// 主动推送待答事项的 500ms 合并窗口。
+    NotifyBatch {
+        run: RunId,
+        generation: u64,
+    },
 }
 
 /// 可撤销计时的键。core 对带键的计时只保留一个：同键再次 `Schedule` 时撤销旧计时，
@@ -768,6 +777,13 @@ pub enum Action {
     },
     /// 读一次会话文件（只读、有界），结果以 [`Event::RolloutRead`] 回来。
     ReadRollout(crate::rollout::RolloutReadRequest),
+    /// 投出一条主动推送；目标只随动作进入执行器，结果以 [`Event::NotifyDone`] 回来。
+    Notify {
+        run_id: RunId,
+        seq: u64,
+        target: crate::notify::registry::NotifyTargetValue,
+        text: String,
+    },
     Warn(String),
     Debug(String),
 }
@@ -807,6 +823,8 @@ pub enum Event {
     ClientRequest {
         request: ClientRequest,
         run_id: Option<RunId>,
+        /// core 从请求参数摘出的推送输入；只存在于内存事件与状态机。
+        notify: Option<crate::notify::registry::NotifyInputValue>,
     },
     Reply {
         context: RequestContext,
@@ -877,6 +895,12 @@ pub enum Event {
     ObservationGap {
         thread: Option<String>,
     },
+    /// 主动推送投递完成；outcome 只含固定失败分类，不含地址、令牌或系统错误原文。
+    NotifyDone {
+        run_id: RunId,
+        seq: u64,
+        outcome: Result<(), crate::notify::DeliverFailure>,
+    },
 }
 
 /// core 在每次 step 前填写的墙钟毫秒与随机数；纯逻辑模块不自行读取时钟或随机源。
@@ -905,6 +929,8 @@ pub struct Machine {
     pub stops: crate::stop::Stops,
     pub runs: crate::runs::Runs,
     pub inbox: crate::inbox::Inbox,
+    /// 主动推送的内存登记表；永不写入存储。
+    pub notify_registry: crate::notify::registry::NotifyRegistry,
     pub clock: Clock,
     /// 声明了 capabilities.cxb 的连接：扩展字段与 `broker/*` 推送只发给它们。
     pub cxb_conns: HashSet<ConnId>,
@@ -1072,9 +1098,11 @@ pub fn step(mut state: Machine, event: Event) -> (Machine, Vec<Action>) {
                 state.late_reply(context, result, &mut actions);
             }
         }
-        Event::ClientRequest { request, run_id } => {
-            state.client_request(request, run_id, &mut actions)
-        }
+        Event::ClientRequest {
+            request,
+            run_id,
+            notify,
+        } => state.client_request(request, run_id, notify, &mut actions),
         Event::Reply { context, result } => {
             state.observe_app_response(&mut actions);
             state.discovery_upstream_replied(&context);
@@ -1164,6 +1192,11 @@ pub fn step(mut state: Machine, event: Event) -> (Machine, Vec<Action>) {
                 .filter(|t| state.claims.contains_key(*t) || state.records.contains_key(*t));
             state.invalidate_rollout_reads(thread)
         }
+        Event::NotifyDone {
+            run_id,
+            seq,
+            outcome,
+        } => state.notify_done(&run_id, seq, outcome, &mut actions),
     }
     if let Some(thread) = settled_goal {
         state.abandoned_root_goal_settled(&thread, &mut actions);
@@ -1359,6 +1392,7 @@ impl Machine {
         &mut self,
         request: ClientRequest,
         run_id: Option<RunId>,
+        notify: Option<crate::notify::registry::NotifyInputValue>,
         actions: &mut Vec<Action>,
     ) {
         if self.subagent_work_gate(&request, actions)
@@ -1469,8 +1503,9 @@ impl Machine {
             | "broker/threads/watch"
             | "broker/threads/list"
             | "broker/runs/convergenceDiagnostics"
-            | "broker/runs/modelSummaries" => {
-                self.ext_request(request, actions);
+            | "broker/runs/modelSummaries"
+            | "broker/notify/register" => {
+                self.ext_request(request, notify, actions);
                 return;
             }
             "broker/inbox/list" | "broker/inbox/resolve" | "broker/inbox/wait" => {
@@ -3604,6 +3639,7 @@ impl Machine {
         self.on_convergence_owner_disconnect(conn, actions);
         self.lifecycle_disconnect(conn);
         self.live_conns.remove(&conn);
+        self.notify_disconnect(conn);
         for record in self.records.values_mut() {
             record.raw_clients.remove(&conn);
             record.clients.remove(&conn);
@@ -3820,6 +3856,9 @@ impl Machine {
             TimerKind::Reclaim { generation } => self.reclaim_timer(token, generation, actions),
             TimerKind::DetachDeadline { generation } => {
                 self.detach_deadline(token, generation, actions)
+            }
+            TimerKind::NotifyBatch { run, generation } => {
+                self.notify_batch_due(&run, generation, actions)
             }
             TimerKind::Unsubscribe => self.unsubscribe_due(token, actions),
             TimerKind::SettlementRetry { attempt } => {

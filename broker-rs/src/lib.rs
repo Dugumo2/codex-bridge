@@ -14,6 +14,7 @@ pub mod ipc;
 pub mod job;
 pub mod launch;
 pub mod logging;
+pub mod notify;
 pub mod policy;
 pub mod proto;
 pub mod relations;

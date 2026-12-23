@@ -98,7 +98,7 @@ describe("broker-ext 独占线程等待", () => {
       expect(old.code).toBe(10);
       expect(old.stderr).toEqual(notice);
       expect(old.stdout).toEqual(json ? JSON.stringify({ ok: false, command: "wait", waitFor: "thread", threadId: subagentJoin!.SUBAGENT_JOIN_ROOT,
-        shortId: view.thread.shortId, event: "superseded", superseded: true }) + "\n" : "");
+        shortId: view.thread.shortId, event: "superseded", superseded: true, notify: "off" }) + "\n" : "");
       expect(a.records().filter(record => record.event === "superseded")).toHaveLength(1);
       expect(b.records().filter(record => record.event === "superseded")).toEqual([]);
       expect(b.proc.exitCode).toBeNull();

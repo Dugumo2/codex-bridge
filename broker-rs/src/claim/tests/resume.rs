@@ -131,6 +131,7 @@ fn begin(machine: &mut Machine) -> Vec<Action> {
                 json!({"threadId":"线程","input":[{"type":"text","text":"接着做"}],"cxbContinue":{"fromRunId":OLD}}),
             ),
             run_id: Some(NEW.into()),
+            notify: None,
         },
     )
 }
@@ -406,6 +407,7 @@ fn 参数校验不占名额且普通开工不走预检() {
             Event::ClientRequest {
                 request: request(1, 42, "turn/start", params),
                 run_id: Some(NEW.into()),
+                notify: None,
             },
         );
         assert_eq!(sends(&actions)[0].1["error"]["code"], -32602);
@@ -507,6 +509,7 @@ fn 并发续跑与预检名额上限() {
                 json!({"threadId":"线程","cxbContinue":{"fromRunId":OLD}}),
             ),
             run_id: Some("第二运行".into()),
+            notify: None,
         },
     );
     assert_eq!(reason(&actions).as_deref(), Some("threadBusy"));
@@ -522,6 +525,7 @@ fn 并发续跑与预检名额上限() {
                 json!({"threadId":"其他线程","cxbContinue":{"fromRunId":OLD}}),
             ),
             run_id: Some("第三运行".into()),
+            notify: None,
         },
     );
     assert_eq!(reason(&actions).as_deref(), Some("tooManyUnresolvedStarts"));
@@ -543,6 +547,7 @@ fn 取消出口迟到回包与通知隔离() {
             _ => Event::ClientRequest {
                 request: request(2, 88, "broker/threads/stop", json!({"threadId":"线程"})),
                 run_id: None,
+                notify: None,
             },
         };
         let actions = step_raw(&mut machine, event);
@@ -831,6 +836,7 @@ fn 最后复查拦截最新运行与在途目标变更() {
                         json!({"threadId":"线程","status":"paused"}),
                     ),
                     run_id: None,
+                    notify: None,
                 },
             );
         } else {
@@ -1016,6 +1022,7 @@ fn 目标读取结束换代禁用以及变化重读() {
                 json!({"threadId":"线程","cxbContinue":{"fromRunId":OLD,"resumeGoal":false}}),
             ),
             run_id: Some(NEW.into()),
+            notify: None,
         },
     );
     let (actions, _, _, _) = pump(&mut machine, initial);
@@ -1061,6 +1068,7 @@ fn 目标写入在途停止等待与未知到期补制动() {
         Event::ClientRequest {
             request: request(2, 88, "broker/threads/stop", json!({"threadId":"线程"})),
             run_id: None,
+            notify: None,
         },
     );
     assert!(!requests(&actions)
@@ -1111,6 +1119,7 @@ fn 预检停止必须重查原丢失或停止中运行() {
                     json!({"threadId":"线程","clear":true}),
                 ),
                 run_id: None,
+                notify: None,
             },
         );
         assert_eq!(reason(&actions).as_deref(), Some("continueCancelled"));
@@ -1218,6 +1227,7 @@ fn 共享定案先于回放且恰好一次并保留来源() {
                         json!({"threadId":"线程","turnId":"别人的轮"}),
                     ),
                     run_id: None,
+                    notify: None,
                 },
             );
             assert!(!sends(&duplicate)
@@ -1501,6 +1511,7 @@ fn 预检期间_joined_回_false_且不改变预检() {
                 json!({"threadId":"线程","turnId":"其他轮"}),
             ),
             run_id: None,
+            notify: None,
         },
     );
     let joined = actions.iter().find_map(|action| match action {
@@ -1609,6 +1620,7 @@ fn ordinary_run(machine: &mut Machine, run: &str, turn_id: &str) {
         Event::ClientRequest {
             request: request(2, 103, "turn/start", json!({"threadId":"线程","input":[]})),
             run_id: Some(run.into()),
+            notify: None,
         },
     );
     let mut context = first_request(&actions);
@@ -1782,6 +1794,7 @@ fn 续跑取消后迟到恢复成功_后继运行不受影响且各自收尾() {
         Event::ClientRequest {
             request: request(2, 103, "turn/start", json!({"threadId":"线程","input":[]})),
             run_id: Some("run-后继".into()),
+            notify: None,
         },
     );
     let barrier = first_request(&started);
@@ -1841,6 +1854,7 @@ fn 预检登记不变量覆盖读恢复复核和所有取消入口() {
                 3 => Event::ClientRequest {
                     request: request(2, 105, "broker/threads/stop", json!({"threadId":"线程"})),
                     run_id: None,
+                    notify: None,
                 },
                 _ => Event::Reply {
                     context: contexts[0].clone(),

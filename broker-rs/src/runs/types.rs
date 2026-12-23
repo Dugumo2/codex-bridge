@@ -385,6 +385,52 @@ pub struct Progress {
     pub incomplete: bool,
 }
 
+/// 主动推送的用户可见状态。状态与原因可持久化，地址与令牌永不进入本类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotifyState {
+    Off,
+    Unavailable,
+    Registered,
+    Sent,
+    Failed,
+    Dropped,
+}
+
+/// 推送登记来源。detach 与退出 5 交接共用同一 RPC，broker 按交接时是否已有待人请求区分。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotifyVia {
+    Detach,
+    Handover,
+    Wait,
+}
+
+/// 最近一次投出对应的事件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotifyEvent {
+    Pending,
+    Ended,
+}
+
+/// 运行记录里的推送状态；只存状态、固定原因与元数据，不存地址或令牌。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifyRecord {
+    pub state: NotifyState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<NotifyVia>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub armed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event: Option<NotifyEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
+}
+
 /// 运行记录：runs/<runId>.json 的 payload。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -447,6 +493,8 @@ pub struct RunRecord {
     pub started_at: u64,
     pub ended_at: Option<u64>,
     pub meta: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<NotifyRecord>,
     pub review_thread_id: Option<String>,
     /// review 子线程自己的 shortId，重建索引时用来恢复子线程的索引项。
     pub review_short_id: Option<ShortId>,

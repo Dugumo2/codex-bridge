@@ -3,11 +3,15 @@ use super::{
     Action, Claim, ClaimToken, ClientRequest, ConnId, HeldNotification, HeldRequest, Machine,
     Owner, PendingDetach, State, StopReason, TimerKey, TimerKind,
 };
+use crate::notify::registry::NotifyInputValue;
 use crate::{
     inbox::InboxOrigin,
     policy::{self, Policy},
     proto,
-    runs::{RunLookup, RunMeta, RunNotice, SummaryOwner, SummaryState, ThreadSummary},
+    runs::{
+        NotifyVia, RunLookup, RunMeta, RunNotice, RunState, SummaryOwner, SummaryState,
+        ThreadSummary,
+    },
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -199,7 +203,12 @@ impl Machine {
         params
     }
 
-    pub(crate) fn ext_request(&mut self, request: ClientRequest, actions: &mut Vec<Action>) {
+    pub(crate) fn ext_request(
+        &mut self,
+        request: ClientRequest,
+        notify: Option<NotifyInputValue>,
+        actions: &mut Vec<Action>,
+    ) {
         if self.closing
             && matches!(
                 request.method.as_str(),
@@ -312,7 +321,11 @@ impl Machine {
             return;
         };
         if request.method == "broker/threads/detach" {
-            self.detach_request(&request, thread, &params, actions);
+            self.detach_request(&request, thread, &params, notify, actions);
+            return;
+        }
+        if request.method == "broker/notify/register" {
+            self.notify_register_request(&request, thread, &params, notify, actions);
             return;
         }
         if request.method == "broker/threads/purge" {
@@ -477,11 +490,81 @@ impl Machine {
         }
     }
 
+    /// `cxb wait` 的推送登记；guard 固定为发起登记的连接。
+    fn notify_register_request(
+        &mut self,
+        request: &ClientRequest,
+        thread: &str,
+        params: &Value,
+        notify: Option<NotifyInputValue>,
+        actions: &mut Vec<Action>,
+    ) {
+        let Some(run) = params
+            .get("runId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            invalid(request, actions);
+            return;
+        };
+        let Some(input) = notify else {
+            invalid(request, actions);
+            return;
+        };
+        match self.run_lookup(run) {
+            RunLookup::Unknown => {
+                fail(request, "unknownRun", actions);
+                return;
+            }
+            RunLookup::Retired { thread_id } => {
+                if thread_id != thread {
+                    fail(request, "runMismatch", actions);
+                    return;
+                }
+                let mut result = json!({"notify":"ended"});
+                if let Some(snapshot) = self.run_snapshot(run) {
+                    result["result"] = snapshot;
+                }
+                ok(request, result, actions);
+                return;
+            }
+            RunLookup::Live => {
+                let Some(record) = self.runs.runs.get(run) else {
+                    fail(request, "unknownRun", actions);
+                    return;
+                };
+                if record.thread_id != thread && record.review_thread_id.as_deref() != Some(thread)
+                {
+                    fail(request, "runMismatch", actions);
+                    return;
+                }
+                if matches!(record.state, RunState::Ended | RunState::Lost) {
+                    let mut result = json!({"notify":"ended"});
+                    if let Some(snapshot) = self.run_snapshot(run) {
+                        result["result"] = snapshot;
+                    }
+                    ok(request, result, actions);
+                    return;
+                }
+            }
+        }
+        let echo = self.notify_apply_input(
+            run,
+            input.0,
+            Some(request.conn),
+            NotifyVia::Wait,
+            true,
+            actions,
+        );
+        ok(request, json!({"notify":echo}), actions);
+    }
+
     fn detach_request(
         &mut self,
         request: &ClientRequest,
         thread: &str,
         params: &Value,
+        notify: Option<NotifyInputValue>,
         actions: &mut Vec<Action>,
     ) {
         let Some(run) = params
@@ -508,6 +591,7 @@ impl Machine {
                 return;
             }
         };
+        let pending_shown = params.get("pendingShown") == Some(&Value::Bool(true));
         match self.run_lookup(run) {
             RunLookup::Unknown => {
                 fail(request, "unknownRun", actions);
@@ -517,7 +601,7 @@ impl Machine {
                 if thread_id != thread {
                     fail(request, "runMismatch", actions);
                 } else {
-                    self.detach_ended(request, thread, run, actions);
+                    self.detach_ended(request, thread, run, notify, actions);
                 }
                 return;
             }
@@ -537,7 +621,7 @@ impl Machine {
             .iter()
             .find(|(_, claim)| claim.run_id.as_deref() == Some(run))
         else {
-            self.detach_ended(request, thread, run, actions);
+            self.detach_ended(request, thread, run, notify, actions);
             return;
         };
         let execution_thread = execution_thread.clone();
@@ -547,11 +631,22 @@ impl Machine {
             return;
         }
         if matches!(claim.owner(), Some(Owner::Broker { .. })) {
-            ok(
-                request,
-                json!({"outcome":"alreadyDetached","turnId":claim.turn_id(),"pending":self.inbox_pending_run_items(run)}),
-                actions,
-            );
+            let turn_id = claim.turn_id().map(str::to_owned);
+            let pending_items = self.inbox_pending_run_items(run);
+            let via = if pending_items.is_empty() {
+                NotifyVia::Detach
+            } else {
+                NotifyVia::Handover
+            };
+            let echo = notify.map(|input| {
+                self.notify_apply_input(run, input.0, None, via, pending_shown, actions)
+            });
+            let mut result =
+                json!({"outcome":"alreadyDetached","turnId":turn_id,"pending":pending_items});
+            if let Some(echo) = echo {
+                result["notify"] = json!(echo);
+            }
+            ok(request, result, actions);
             return;
         }
         if claim.owner() != Some(&Owner::Client(request.conn)) || claim.owner_gone {
@@ -566,6 +661,8 @@ impl Machine {
             request: request.clone(),
             policy,
             approvals_reviewer: reviewer,
+            notify,
+            pending_shown,
         };
         if claim.settling() {
             let token = self.token(thread).expect("交接认领存在");
@@ -589,8 +686,11 @@ impl Machine {
         request: &ClientRequest,
         thread: &str,
         run: &str,
+        notify: Option<NotifyInputValue>,
         actions: &mut Vec<Action>,
     ) {
+        // 输入在这里被消费即丢弃；运行已结束时不登记目标，也不把状态输入写回终态记录。
+        drop(notify);
         let snapshot = self.run_snapshot(run);
         let turn = self
             .runs
@@ -598,13 +698,20 @@ impl Machine {
             .get(run)
             .and_then(|r| r.turns.last())
             .map(|t| t.turn_id.as_str());
-        let mut result = json!({"outcome":"runEnded","turnId":turn,"pending":self.inbox_pending_aggregate(thread)});
+        let mut result = json!({"outcome":"runEnded","notify":"ended","turnId":turn,"pending":self.inbox_pending_aggregate(thread)});
         if let Some(snapshot) = snapshot {
             result["result"] = snapshot;
         }
         ok(request, result, actions);
     }
     fn detach_apply(&mut self, thread: &str, pending: PendingDetach, actions: &mut Vec<Action>) {
+        let PendingDetach {
+            request,
+            policy,
+            approvals_reviewer,
+            notify,
+            pending_shown,
+        } = pending;
         let claim = self.claims.get_mut(thread).expect("交接认领存在");
         let origin = InboxOrigin {
             thread_id: thread.into(),
@@ -613,8 +720,8 @@ impl Machine {
             turn_id: claim.turn_id().map(str::to_owned),
         };
         *owner_mut(claim).expect("交接 owner 存在") = Owner::Broker {
-            policy: pending.policy,
-            approvals_reviewer: pending.approvals_reviewer,
+            policy,
+            approvals_reviewer,
             owned_at: self.clock.mono_ms,
             last_watcher_at: self.clock.mono_ms,
         };
@@ -627,12 +734,11 @@ impl Machine {
             .pending
             .iter()
             .filter(|(_, p)| {
-                p.thread_id == thread
-                    && p.claim_id == origin.claim_id
-                    && p.target == pending.request.conn
+                p.thread_id == thread && p.claim_id == origin.claim_id && p.target == request.conn
             })
             .map(|(id, _)| id.clone())
             .collect();
+        let had_held_requests = !ids.is_empty();
         for id in ids {
             let forward = self.take_forward(&id, actions).expect("交接转发存在");
             let mut origin = origin.clone();
@@ -660,11 +766,22 @@ impl Machine {
             Some(run) => self.inbox_pending_run_items(run),
             None => self.inbox_pending(thread),
         };
-        ok(
-            &pending.request,
-            json!({"outcome":"detached","turnId":origin.turn_id,"pending":items}),
-            actions,
-        );
+        let via = if had_held_requests {
+            NotifyVia::Handover
+        } else {
+            NotifyVia::Detach
+        };
+        let echo = match (&origin.run_id, notify) {
+            (Some(run), Some(input)) => {
+                Some(self.notify_apply_input(run, input.0, None, via, pending_shown, actions))
+            }
+            _ => None,
+        };
+        let mut result = json!({"outcome":"detached","turnId":origin.turn_id,"pending":items});
+        if let Some(echo) = echo {
+            result["notify"] = json!(echo);
+        }
+        ok(&request, result, actions);
         self.reclaim_check(thread, actions);
     }
     pub(crate) fn hosted_server_request(
@@ -757,6 +874,8 @@ impl Machine {
                     for id in threads {
                         self.inbox_run_ended(&id, run.clone(), actions);
                     }
+                    // 终态推送只在收敛完成并生成运行结束通知后触发；父轮先行结束不会到这里。
+                    self.notify_run_ended(&run_id, actions);
                     ("broker/run/ended", json!({"threadId":thread_id,"run":run}))
                 }
             };
@@ -884,13 +1003,17 @@ impl Machine {
             return;
         };
         self.cancel_detach_timer(thread, actions);
+        let PendingDetach {
+            request, notify, ..
+        } = pending;
         if self.closing {
-            fail(&pending.request, "shuttingDown", actions);
+            fail(&request, "shuttingDown", actions);
         } else {
             self.detach_ended(
-                &pending.request,
+                &request,
                 thread,
                 claim.run_id.as_deref().unwrap_or(""),
+                notify,
                 actions,
             );
         }
@@ -1234,6 +1357,7 @@ mod ext_tests {
                     params: Some(params),
                 },
                 run_id: None,
+                notify: None,
             },
         );
         *m = next;
@@ -1343,6 +1467,7 @@ mod ext_tests {
                 params: Some(json!({"threadId":"线程"})),
             },
             run_id: None,
+            notify: None,
         };
         let (m, actions) = step(m, request("thread/resume"));
         let forwarded = actions

@@ -28,6 +28,7 @@ fn client(conn: u64, id: u64, method: &str, params: Value) -> Event {
             params: Some(params),
         },
         run_id: None,
+        notify: None,
     }
 }
 

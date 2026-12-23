@@ -1040,6 +1040,7 @@ fn lineage_safety_合法交接保留未绑定资格且首轮晚到仍正确绑�
                         params: Some(json!({"threadId":P,"runId":R,"policy":"on-request"})),
                     },
                     run_id: None,
+                    notify: None,
                 },
             );
         } else {
