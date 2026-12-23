@@ -9,6 +9,13 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      repeat_file:
+        description: 只反复跑这个测试文件（留空则跑全量检查）
+        default: ""
+      repeat_name:
+        description: 用例名（正则）
+        default: ""
 
 # 同一引用只保留最新运行，避免旧提交继续占用运行时间。
 concurrency:
@@ -24,6 +31,7 @@ permissions:
 jobs:
   windows:
     name: Windows 验证
+    if: ${{ !inputs.repeat_file }}
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -113,6 +121,7 @@ jobs:
 
   macos:
     name: macOS 验证
+    if: ${{ !inputs.repeat_file }}
     runs-on: macos-latest
     timeout-minutes: 60
     env:
@@ -184,6 +193,7 @@ jobs:
 
   linux:
     name: Linux ${{ matrix.arch }} 验证
+    if: ${{ !inputs.repeat_file }}
     strategy:
       fail-fast: false
       matrix:
@@ -262,6 +272,59 @@ jobs:
           while IFS= read -r file; do tests+=("$file"); done < <(find src -path src/cxb -prune -o -type f -name '*.test.ts' -print | sort)
           if [ "${#tests[@]}" -eq 0 ]; then echo "未找到 src/cxb 之外的 Bun 测试文件" >&2; exit 1; fi
           bun test "${tests[@]}"
+
+  # 手动触发：在各 Linux 机器上反复跑一条偶尔失败的用例，直到失败或到时间，用来找原因。
+  repeat:
+    name: 反复跑 ${{ matrix.runner }} ${{ matrix.copy }}
+    if: ${{ inputs.repeat_file }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-latest]
+        copy: [1, 2, 3]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: never
+      CXB_BROKER_BIN: ${{ github.workspace }}/broker-rs/target/debug/cxb-broker
+      REPEAT_FILE: ${{ inputs.repeat_file }}
+      REPEAT_NAME: ${{ inputs.repeat_name }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: 安装 Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: 编译调试版 broker
+        working-directory: broker-rs
+        run: cargo build
+
+      - name: 安装 TypeScript 依赖
+        run: bun install --frozen-lockfile
+
+      - name: 反复跑到失败或满 6 分钟
+        run: |
+          logs="${{ runner.temp }}/repeat"; mkdir -p "$logs"; end=$((SECONDS + 360))
+          worker() {
+            n=0
+            while [ "$SECONDS" -lt "$end" ] && [ ! -e "$logs/failed" ]; do
+              n=$((n + 1))
+              if ! bun test "$REPEAT_FILE" -t "$REPEAT_NAME" > "$logs/$1.log" 2>&1; then
+                if mkdir "$logs/failed" 2>/dev/null; then cat "$logs/$1.log"; fi
+              fi
+            done
+            echo "第 $1 路跑了 $n 次"
+          }
+          for k in $(seq 1 $(($(nproc) * 2))); do worker "$k" & done
+          wait
+          [ ! -e "$logs/failed" ]
 
   public-text:
     name: 公开文字检查
