@@ -18,6 +18,12 @@ runs:
         curl -fsSL --retry 3 -o "$temp/$asset.zip" "https://github.com/oven-sh/bun/releases/download/bun-v$version/$asset.zip"
         actual=$(openssl dgst -sha256 -r "$temp/$asset.zip" | cut -d' ' -f1)
         if [ "$actual" != "$expected" ]; then echo "Bun $version 校验和不匹配：$actual" >&2; exit 1; fi
-        unzip -q -o "$temp/$asset.zip" -d "$temp/bun"
+        mkdir -p "$temp/bun"
+        # Windows 运行器的 Git Bash 没有 unzip，用系统自带的 tar 解压 zip。
+        if [ "$RUNNER_OS" = Windows ]; then
+          "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$RUNNER_TEMP/$asset.zip" -C "$RUNNER_TEMP/bun"
+        else
+          unzip -q -o "$temp/$asset.zip" -d "$temp/bun"
+        fi
         "$temp/bun/$asset/$exe" --version
         echo "$RUNNER_TEMP/bun/$asset" >> "$GITHUB_PATH"

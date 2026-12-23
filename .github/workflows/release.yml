@@ -122,6 +122,7 @@ jobs:
     name: 试装 ${{ matrix.package }}
     needs: package
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { package: windows-x64, runner: windows-latest }
