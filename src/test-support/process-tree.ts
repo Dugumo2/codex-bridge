@@ -105,14 +105,14 @@ function ps(args: string[]): string {
   return result.stdout;
 }
 
-/** 解析 Unix `pid=,ppid=,pgid=,comm=` 快照；最后的进程名列可以含空格。 */
+/** 解析 Unix `pid=,ppid=,pgid=,comm=` 快照；最后的进程名列可以含空格，也可以为空。 */
 export function parseUnixProcessSnapshot(output: string, selfPid = process.pid): ProcessEntry[] {
   const entries: ProcessEntry[] = [];
   for (const line of output.split(/\r?\n/)) {
     if (!line.trim()) continue;
-    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)(?:\s+(.*?))?\s*$/.exec(line);
     if (!match) throw new Error(`进程快照行无法解析：${line}`);
-    entries.push({ pid: Number(match[1]), parent: Number(match[2]), group: Number(match[3]), name: match[4] });
+    entries.push({ pid: Number(match[1]), parent: Number(match[2]), group: Number(match[3]), name: match[4] ?? "" });
   }
   return checkSnapshot(entries, selfPid);
 }

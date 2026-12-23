@@ -15,6 +15,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# 不缓存 Cargo 产物：恢复和保存缓存花的时间比省下的还多。
+
 # 公开仓库按最小权限运行：只读代码，不授予写权限，也不使用任何密钥。
 permissions:
   contents: read
@@ -45,17 +47,6 @@ jobs:
           persist-credentials: false
           # 部分用例要从历史提交导出冻结版 CLI 做逐字对比，需要完整历史。
           fetch-depth: 0
-
-      - name: 缓存 Cargo 依赖与构建产物
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            broker-rs/target
-          key: ${{ runner.os }}-cargo-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('broker-rs/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-${{ env.RUST_TOOLCHAIN }}-
 
       - name: 配置 Rust 工具链
         run: |
@@ -154,17 +145,6 @@ jobs:
           # 部分用例要从历史提交导出冻结版 CLI 做逐字对比，需要完整历史。
           fetch-depth: 0
 
-      - name: 缓存 Cargo 依赖与构建产物
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            broker-rs/target
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('broker-rs/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-cargo-${{ env.RUST_TOOLCHAIN }}-
-
       - name: 配置 Rust 工具链
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -c clippy --no-self-update
@@ -178,6 +158,93 @@ jobs:
           case "$(uname -m)" in
             arm64) asset=bun-darwin-aarch64; expected=b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10 ;;
             x86_64) asset=bun-darwin-x64; expected=a4972e778cce4b6a194d7d289f326aa61576d71d80b7a53e9da2f3739566e5fd ;;
+            *) echo "不支持的架构：$(uname -m)" >&2; exit 1 ;;
+          esac
+          zip="$RUNNER_TEMP/$asset.zip"
+          curl -fsSL -o "$zip" "https://github.com/oven-sh/bun/releases/download/bun-v$version/$asset.zip"
+          actual=$(shasum -a 256 "$zip" | cut -d' ' -f1)
+          if [ "$actual" != "$expected" ]; then echo "Bun $version 校验和不匹配：$actual" >&2; exit 1; fi
+          dest="$RUNNER_TEMP/bun-$version"
+          mkdir -p "$dest"
+          unzip -q -o "$zip" -d "$dest"
+          test -x "$dest/$asset/bun" || { echo "Bun 解包结果缺少 bun" >&2; exit 1; }
+          echo "$dest/$asset" >> "$GITHUB_PATH"
+          "$dest/$asset/bun" --version
+
+      # 格式与类型检查与平台无关，只在 Windows 作业里跑。
+      - name: 运行 Rust 静态检查
+        working-directory: broker-rs
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: 编译调试版 broker
+        working-directory: broker-rs
+        run: cargo build
+
+      - name: 运行 Rust 测试（单元与集成）
+        working-directory: broker-rs
+        run: cargo test
+
+      - name: 安装 TypeScript 依赖
+        run: bun install --frozen-lockfile
+
+      - name: 运行 src/cxb 分片测试
+        env:
+          CXB_BROKER_BIN: ${{ github.workspace }}/broker-rs/target/debug/cxb-broker
+        run: bun run test:shards --log-dir "${{ runner.temp }}/shard-logs"
+
+      # 分片日志留在运行器上、跑完即丢；失败时把失败用例前的输出打到 CI 日志里，便于定位断言与报错。
+      - name: 分片测试失败时打印失败用例日志
+        if: failure()
+        run: |
+          found=0
+          while IFS= read -r log; do
+            found=1
+            if grep -q -E '\(fail\)|Unhandled error' "$log"; then
+              echo "===== $(basename "$log") ====="
+              grep -n -E -B 80 -A 5 -m 5 '\(fail\)|Unhandled error' "$log" || true
+            fi
+          done < <(find "${{ runner.temp }}/shard-logs" -type f -name 'shard-*.log' 2>/dev/null)
+          if [ "$found" -eq 0 ]; then echo "没有找到分片日志"; fi
+
+      - name: 运行 src/cxb 之外的 Bun 测试
+        run: |
+          tests=()
+          while IFS= read -r file; do tests+=("$file"); done < <(find src -path src/cxb -prune -o -type f -name '*.test.ts' -print | sort)
+          if [ "${#tests[@]}" -eq 0 ]; then echo "未找到 src/cxb 之外的 Bun 测试文件" >&2; exit 1; fi
+          bun test "${tests[@]}"
+
+  linux:
+    name: Linux 验证
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+      # 与 Windows 作业同一 Rust 版本；目标三元组随运行器架构。
+      RUST_TOOLCHAIN: "1.98.1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          # 部分用例要从历史提交导出冻结版 CLI 做逐字对比，需要完整历史。
+          fetch-depth: 0
+
+      - name: 配置 Rust 工具链
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -c clippy --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+          rustc -V
+          cargo -V
+
+      - name: 安装 Bun 1.4.5
+        run: |
+          version=1.4.5
+          case "$(uname -m)" in
+            x86_64) asset=bun-linux-x64; expected=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb ;;
+            aarch64) asset=bun-linux-aarch64; expected=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84 ;;
             *) echo "不支持的架构：$(uname -m)" >&2; exit 1 ;;
           esac
           zip="$RUNNER_TEMP/$asset.zip"

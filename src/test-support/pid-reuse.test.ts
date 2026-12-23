@@ -290,9 +290,9 @@ describe("按进程号回收前核实身份", () => {
   test("身份判断：CXB_BROKER_BIN 指定的 broker 算测试进程", () => {
     const saved = process.env.CXB_BROKER_BIN;
     const windows = process.platform === "win32";
-    const brokerPath = windows ? "Z:\\build\\cxb-broker.exe" : "/tmp/build/cxb-broker";
+    const brokerPath = windows ? "Z:\\build\\cxb-broker.exe" : "/opt/build/cxb-broker";
     const configuredPath = windows ? "Z:\\Build\\CXB-Broker.exe" : brokerPath;
-    const otherPath = windows ? "Z:\\other\\cxb-broker.exe" : "/tmp/other/cxb-broker";
+    const otherPath = windows ? "Z:\\other\\cxb-broker.exe" : "/opt/other/cxb-broker";
     const identity: ProcessIdentity = { name: brokerExeName(), exePath: brokerPath, commandLine: "", startedAtMs: Date.now() + 1000 };
     try {
       process.env.CXB_BROKER_BIN = configuredPath;

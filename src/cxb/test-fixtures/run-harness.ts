@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,6 +42,7 @@ export class RunHarness {
   disposers: Array<() => unknown | Promise<unknown>> = [];
   watcher: FSWatcher;
   broker?: ChildProcess;
+  scenarioSeq = 0;
   constructor() {
     this.dir = mkdtempSync(join(tmpdir(), "cxb-run-harness-"));
     const root = join(this.dir, "工作区");
@@ -79,7 +80,11 @@ export class RunHarness {
   async start(scenario: object = {}): Promise<BrokerConnection> {
     const script = join(import.meta.dir, "run-app-server.ts").replace(/\\/g, "/");
     writeMockCodexScript(this.dir, `import ${JSON.stringify(script)};\n`);
-    this.env.RUN_FIXTURE_OPTIONS = JSON.stringify(scenario);
+    const scenarioFile = join(this.dir, `scenario-${++this.scenarioSeq}.json`);
+    writeFileSync(`${scenarioFile}.tmp`, JSON.stringify(scenario));
+    renameSync(`${scenarioFile}.tmp`, scenarioFile);
+    delete this.env.RUN_FIXTURE_OPTIONS;
+    this.env.RUN_FIXTURE_OPTIONS_FILE = scenarioFile;
     this.broker = this.spawn([BROKER_BIN, "serve", "--endpoint", this.workspace.endpoint, "--cwd", this.workspace.root, "--idle-timeout", "60000"]).child;
     const connection = await this.connect();
     const state = await connection.rpc.request<{ pid: number }>("fixture/state");

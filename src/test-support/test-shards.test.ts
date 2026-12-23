@@ -207,10 +207,12 @@ describe("测试分片：进程树跟踪", () => {
     expect(() => checkSnapshot([], 6)).toThrow("不完整");
   });
 
-  test("Unix 快照的进程名可以含空格", () => {
-    expect(parseUnixProcessSnapshot("  12     1    12 Keychain Circle \n  13    12    12 bun\n", 13)).toEqual([
+  test("Unix 快照的进程名可以含空格或为空", () => {
+    expect(parseUnixProcessSnapshot("  12     1    12 Keychain Circle \n  13    12    12 bun\n  14  1  14 \n  15  1  15\n", 13)).toEqual([
       { pid: 12, parent: 1, group: 12, name: "Keychain Circle" },
       { pid: 13, parent: 12, group: 12, name: "bun" },
+      { pid: 14, parent: 1, group: 14, name: "" },
+      { pid: 15, parent: 1, group: 15, name: "" },
     ]);
   });
 

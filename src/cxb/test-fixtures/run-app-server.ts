@@ -1,4 +1,4 @@
-import { writeFileSync, renameSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { fixtureSender, longResumeTurns } from "../../test-support/resume-history";
 import { createSubagentMock } from "../../test-support/subagent-mock";
 import { createStatusHistory } from "../../test-support/status-history";
@@ -7,7 +7,8 @@ import { createStatusHistory } from "../../test-support/status-history";
 const pidFile = process.env.RUN_FIXTURE_PID!;
 writeFileSync(`${pidFile}.tmp`, String(process.pid));
 renameSync(`${pidFile}.tmp`, pidFile);
-const scenario = JSON.parse(process.env.RUN_FIXTURE_OPTIONS ?? "{}");
+const scenarioFile = process.env.RUN_FIXTURE_OPTIONS_FILE;
+const scenario = JSON.parse(process.env.RUN_FIXTURE_OPTIONS ?? (scenarioFile ? readFileSync(scenarioFile, "utf8") : "{}"));
 const calls: Array<{ method: string; params: any }> = [];
 const threads = new Map<string, { turns: any[]; goal: any }>();
 const reads: Array<{ id: unknown; threadId: string; turnId?: string }> = [];

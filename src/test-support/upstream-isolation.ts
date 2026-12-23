@@ -2,7 +2,7 @@
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
 import type { Subprocess } from "bun";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import { FAKE_KEY } from "./upstream-model-server";
@@ -48,9 +48,32 @@ export function createUpstreamIsolation(baseUrl: string) {
   return { root, cwd, env, baseUrl };
 }
 
+function linuxNativeCodex(binary: string): string | undefined {
+  if (process.arch !== "x64" && process.arch !== "arm64") return undefined;
+  let script: string;
+  try { script = realpathSync(binary); }
+  catch { return undefined; }
+  if (!script.endsWith(`${sep}bin${sep}codex.js`)) return undefined;
+  const arm64 = process.arch === "arm64";
+  const packageName = arm64 ? "codex-linux-arm64" : "codex-linux-x64";
+  const triple = arm64 ? "aarch64-unknown-linux-musl" : "x86_64-unknown-linux-musl";
+  const nativeParts = join("vendor", triple, "bin", "codex");
+  try {
+    const packageFile = createRequire(script).resolve(`@openai/${packageName}/package.json`);
+    const native = join(dirname(packageFile), nativeParts);
+    if (existsSync(native)) return native;
+  } catch {}
+  const fallback = join(dirname(script), "..", nativeParts);
+  return existsSync(fallback) ? fallback : undefined;
+}
+
 /** 从指定 npm 入口解析其原生二进制，避免 cmd／Node 包装层持有 stdio 句柄。 */
 export function codexCommand(args: string[], binary = CODEX_CMD): string[] {
   if (!existsSync(binary)) throw new Error(`本机 Codex 入口不存在：${binary}`);
+  if (process.platform === "linux") {
+    const native = linuxNativeCodex(binary);
+    if (native) return [native, ...args];
+  }
   if (!binary.toLowerCase().endsWith(".cmd")) return [binary, ...args];
   const script = join(dirname(binary), "node_modules", "@openai", "codex", "bin", "codex.js");
   if (!existsSync(script) || process.platform !== "win32") throw new Error("无法定位指定 npm Codex 入口");
