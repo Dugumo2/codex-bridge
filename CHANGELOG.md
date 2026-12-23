@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 A Chinese version is available in [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## [0.6.3] - 2026-12-23
+
+This release fixes how the broker handles failed resumes of sub-agent threads: they no longer cause turns to be rejected that could have started, and the broker no longer starts a turn while it cannot receive a sub-agent thread's events.
+
+### Fixed
+
+- Before a turn starts on a parent thread, the broker resubscribes to the sub-agent threads it unsubscribed from earlier. If another client's resume of the same sub-agent thread fails at that point, the parent's turn is no longer rejected; the broker checks the thread and, if it is still running, resubscribes itself.
+- When a resume of a sub-agent thread fails partway, the thread may already be running in Codex even though a query still reports it as not loaded. The broker now also checks Codex's list of running threads: it resubscribes if the thread is running and continues only if it is really unloaded. If the check itself fails, the turn is rejected with an error and can be retried. Previously the parent's turn could start while the broker received no events for that sub-agent thread.
+- When a turn has to wait for several sub-agent threads to be resubscribed and another client unsubscribes one that was already done, the broker resubscribes to it before starting the turn.
+- When a turn is started directly on a sub-agent thread and the resume before it fails because of a configuration key Codex does not recognize, the broker removes the key and tries once more, as it does for other threads.
+- A resume that first times out and then returns an error counts as one failure, so the broker no longer starts rejecting turns for a few seconds earlier than it should.
+- If the thread ID and the file path in a resume request refer to different threads, the broker no longer treats the requested sub-agent thread as resumed. If the sub-agent thread that was actually resumed was waiting to be retried after earlier failures, it no longer has to wait.
+
+### Known limitations
+
+- If all 4 attempts to release a thread fail or time out, the broker stops trying. The thread may then stay loaded until it is used and released again, or until the broker exits.
+- The broker does not unsubscribe from a thread created with `thread/fork` if no turn is started on it.
+- When a client resumes a thread by file path without a thread ID, the broker learns which thread it is only from the result, and may still unsubscribe from it before then.
+- The broker keeps at most 200 threads waiting to be unsubscribed and 200 threads in use by clients, and drops the oldest beyond that. A dropped thread may never be unsubscribed; a dropped sub-agent thread may also be unsubscribed while a client is still using it.
+- Once the broker has seen more than 1024 threads while running, checking whether two older sub-agent threads have been unloaded at the same time may invalidate each other's check, so the broker keeps querying Codex.
+
 ## [0.6.2] - 2026-12-22
 
 This release improves how the broker releases threads: it unsubscribes from a thread only once nobody is using it, and retries if that fails.
@@ -205,6 +226,8 @@ First public release.
 - `bun run test:shards` runs the CLI test suite in 3 parallel shards.
 - Test temporary directories follow `TEMP` and `TMP`. The install script builds inside the repository by default.
 
+[0.6.3]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.2...v0.6.3
+[0.6.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.5.1...v0.5.2
