@@ -76,8 +76,8 @@ test("MCP 配置名单、有效关闭名单与无效名字分开显示，关闭�
     project: { command: "项目服务" }, reenabled: { enabled: true }, disabled: { enabled: false }, "with.dot": {}, kept: {},
   } } } : original(method, params);
   deps.preflight = async () => ({ check: "mcpApprovalRisk", status: "warn", servers: [
-    { name: "project", source: "config.toml", effectiveMode: "未配置", risk: true, suggestion: "请加 --approval auto" },
-    { name: "with.dot", source: "config.toml", effectiveMode: "未配置", risk: true, suggestion: "请加 --approval auto" },
+    { name: "project", source: "config.toml", effectiveMode: "unset", risk: true, suggestion: "请加 --approval auto" },
+    { name: "with.dot", source: "config.toml", effectiveMode: "unset", risk: true, suggestion: "请加 --approval auto" },
   ] });
   const result = await invoke();
   const check = checkOf(result, "mcpApprovalRisk");
@@ -115,7 +115,7 @@ test("唯一风险服务预计关闭后，MCP 诊断恢复通过", async () => {
   const original = rpc.handle;
   rpc.handle = (method, params) => method === "config/read" ? { config: { mcp_servers: { project: {} } } } : original(method, params);
   deps.preflight = async () => ({ check: "mcpApprovalRisk", status: "warn", servers: [
-    { name: "project", source: "config.toml", effectiveMode: "未配置", risk: true, suggestion: "请加 --approval auto" },
+    { name: "project", source: "config.toml", effectiveMode: "unset", risk: true, suggestion: "请加 --approval auto" },
   ] });
   const check = checkOf(await invoke(), "mcpApprovalRisk");
   expect(check).toMatchObject({ status: "pass", mcpEffectiveDisabled: ["project"], servers: [] });
@@ -147,7 +147,7 @@ for (const scenario of ["broker 未运行", "读取失败", "不支持方法", "
   };
   if (scenario === "请求超时") { deps.itemMs = 300; deps.probeWritable = () => {}; }
   deps.preflight = async () => ({ check: "mcpApprovalRisk", status: "warn", servers: [
-    { name: "project", source: "config.toml", effectiveMode: "未配置", risk: true, suggestion: "请加 --approval auto" },
+    { name: "project", source: "config.toml", effectiveMode: "unset", risk: true, suggestion: "请加 --approval auto" },
   ] });
   const result = await invoke();
   expect(result.code).toBe(0);
@@ -200,7 +200,7 @@ for (const scenario of ["未知配置键", "存储降级", "明确未登录", "�
   if (scenario === "存储降级") { rpc.handle = (m, p) => m === "broker/health" ? { ...(original(m, p) as object), storage: "degraded" } : original(m, p); name = "broker"; }
   if (scenario === "明确未登录") rpc.handle = (m, p) => m === "account/read" ? { account: null, requiresOpenaiAuth: true } : original(m, p);
   if (scenario === "账号失败" || scenario === "模型失败") { name = scenario === "账号失败" ? "account" : "models"; rpc.handle = (m, p) => { if (m === (name === "account" ? "account/read" : "model/list")) throw new CxbError("CODEX_FAILED", "请求失败"); return original(m, p); }; }
-  if (scenario === "风险MCP" || scenario === "预检不可用") { name = "mcpApprovalRisk"; deps.preflight = async () => ({ check: "mcpApprovalRisk", status: scenario === "风险MCP" ? "warn" : "unavailable", servers: [{ name: "搜索", source: "config.toml", effectiveMode: "未配置", risk: true, suggestion: "请加 --approval auto" }] }); }
+  if (scenario === "风险MCP" || scenario === "预检不可用") { name = "mcpApprovalRisk"; deps.preflight = async () => ({ check: "mcpApprovalRisk", status: scenario === "风险MCP" ? "warn" : "unavailable", servers: [{ name: "搜索", source: "config.toml", effectiveMode: "unset", risk: true, suggestion: "请加 --approval auto" }] }); }
   if (scenario === "提问开关不存在" || scenario === "features失败") { name = "askUserInput"; const run = deps.runProcess!; deps.runProcess = async (bin, args, limit) => { if (args[0] === "features") { if (scenario === "features失败") throw new Error("失败"); return "其他开关 true"; } return run(bin, args, limit); }; }
   const result = await invoke();
   expect(result.code).toBe(0); expect(checkOf(result, name).status).toBe("warn");

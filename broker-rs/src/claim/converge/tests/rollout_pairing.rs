@@ -2922,7 +2922,7 @@ fn 归属误报行数(all: &[Action]) -> usize {
             Action::Store(crate::store::StoreOp::AppendLog { lines, .. }) => lines
                 .iter()
                 .filter(|line| {
-                    line.contains("归属冲突")
+                    line.contains("attributionConflict")
                         || line.contains("coverageIssue")
                         || line.contains("覆盖")
                 })

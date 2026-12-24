@@ -416,14 +416,14 @@ export const COMMANDS: Readonly<Record<CommandName, CommandSpec>> = {
   },
   wait: {
     description: tr("等待待答事项或整次运行结束", "Wait for a pending item or for a whole run to end"), usage: [tr(
-      "cxb wait [线程ID] [--tree] [--timeout <秒>] [选项]",
-      "cxb wait [thread-id] [--tree] [--timeout <seconds>] [options]")], globals: [...COMMON, "timeout"],
+      "cxb wait [线程ID|事项ID] [--tree] [--timeout <秒>] [选项]",
+      "cxb wait [thread-id|item-id] [--tree] [--timeout <seconds>] [options]")], globals: [...COMMON, "timeout"],
     options: [flag("tree", ["--tree"], tr(
       "等待整次运行时显示子代理树的进度，结束时附每个子代理的结果摘要；须带线程 ID。",
       "While waiting for a whole run, show the progress of the sub-agent tree, and each sub-agent's result summary at the end; needs a thread ID."))],
     rules: [tr(
-      "不带 ID 等待本工作区新事项；带 ID 等待整次运行结束。",
-      "Without an ID, waits for a new item in this workspace; with an ID, waits for the whole run to end."), tr(
+      "不带 ID 等待本工作区新事项；带线程 ID 等待整次运行结束；带事项 ID 等待它被回答、过期或撤销。",
+      "Without an ID, waits for a new item in this workspace; with a thread ID, for the whole run to end; with an item ID, until it is answered, expires or is withdrawn."), tr(
       "默认等待 3600 秒，不允许 --timeout 0。",
       "Waits 3600 seconds by default; --timeout 0 is not allowed."),
       tr(

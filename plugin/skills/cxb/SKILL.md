@@ -34,7 +34,7 @@ Defaults for a new thread: the model and effort come from the persistent default
 | Situation | Options | Notes |
 |---|---|---|
 | Questions, reading code | `cxb run -s read-only "…"` | Does not change files |
-| Searching, looking things up, MCP tools | add `--approval auto` | Under never, the server rejects MCP outright (exit 7) |
+| Searching, looking things up, MCP tools | add `--approval auto` | Under never, the server rejects MCP calls that need approval (exit 7) |
 | Hard problems, judging plans, complex implementation | add `-r high` (or `xhigh`) | Keep the default for simple work |
 | Small, well-defined change | `cxb run -f brief.md` | |
 | Implementation across files | `cxb run --approval auto -r high -f brief.md` | |

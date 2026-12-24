@@ -161,7 +161,7 @@ test("安装脚本和注册的技能跟着界面语言走，cxb 的 language 设
   expect(english.stdout.replaceAll(prefix, "").replaceAll(skills, "")).not.toMatch(/\p{Script=Han}/u);
   expect(skill()).toBe(source("plugin/skills/cxb/SKILL.md"));
   mkdirSync(data, { recursive: true });
-  writeFileSync(join(data, "config.json"), '{\n  "language": "zh"\n}\n');
+  writeFileSync(join(data, "config.json"), '{"other":{"language":"en"},"language" : "zh"}');
   expect((await installFromWeb(OLD, { LC_ALL: "en_US.UTF-8" })).stdout).toContain(`安装完成：${prefix}`);
   expect(skill()).toBe(source("plugin/SKILL.zh-CN.md"));
 }, LIMIT);

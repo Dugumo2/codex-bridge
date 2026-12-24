@@ -7,6 +7,11 @@ import { CxbError, rpcData, type LifecycleInfo } from "./contracts";
 
 const COMMITTING = new Set(["committing", "upstreamDone", "draining"]);
 
+/** JSON 里的状态代号，两种界面语言下一致。 */
+export function lifecycleStatus(info: Pick<LifecycleInfo, "kind" | "phase">): string {
+  return `${info.kind}${COMMITTING.has(info.phase) ? "Committing" : "Pending"}`;
+}
+
 /** 状态栏文字：归档待核实、删除待核实，或上游已完成、本地仍在提交时的「归档提交中」「删除提交中」。 */
 export function lifecycleLabel(info: Pick<LifecycleInfo, "kind" | "phase">): string {
   return `${info.kind === "delete" ? tr("删除", "deletion") : tr("归档", "archiving")}${COMMITTING.has(info.phase) ? tr("提交中", " being committed") : tr("待核实", " to be verified")}`;

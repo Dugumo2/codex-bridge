@@ -154,7 +154,7 @@ fn tree_log_发现中间态与候选分类不写缺口_恢复完整后结束零�
     m.refresh_classification("run-a", "child", "Discovery", &mut actions);
     assert!(!m.manage_context("run-a").unwrap().discovery.complete);
     m.log_member_change("run-a", "child", MemberChange::Discovery, &mut actions);
-    assert!(logs(&actions).iter().any(|l| l.2 == "候选分类"));
+    assert!(logs(&actions).iter().any(|l| l.2 == "candidateClassified"));
     assert!(logs(&actions)
         .iter()
         .all(|l| l.3.get("coverageIssue").is_none()));

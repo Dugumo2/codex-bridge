@@ -16,7 +16,7 @@ cxb 现在除了中文，也能用英文。
 ### 变更
 
 - 系统语言不是中文时，原来的中文输出会变成英文；想继续用中文，运行 `cxb config language zh`。
-- JSON 输出里，`cxb run` 的 `modelSource`、`reasoningSource`，以及 `cxb show --log`、`--tail`、`--follow`、`--tree` 的事件名 `kind`，从中文改成了固定代号，如 `thread`、`turnStarted`。拿旧值做比较的脚本需要跟着改。以前版本写的日志照常可读，里面已有的文字仍是中文。
+- JSON 输出里这几处从中文改成了固定代号：`cxb run` 的 `modelSource`、`reasoningSource`（如 `thread`），`cxb show` 日志事件名 `kind`（如 `turnStarted`），`cxb ls` 里正在归档或删除的线程的 `status`（如 `archivePending`），`cxb doctor` 里 MCP 服务的 `mode`（如 `unset`）。拿旧值做比较的脚本需要跟着改。以前版本写的日志照常可读，里面已有的文字仍是中文。
 - Claude Code 插件里的技能改为英文版；安装脚本按语言注册中文版或英文版。
 
 ## [0.8.2] - 2026-12-24

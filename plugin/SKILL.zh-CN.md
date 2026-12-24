@@ -34,7 +34,7 @@ cxb 的输出只有中文和英文，本文引用的提示是中文版的原话�
 | 场景 | 参数组合 | 要点 |
 |---|---|---|
 | 问答、读代码调研 | `cxb run -s read-only "…"` | 不改文件 |
-| 要搜索、查资料、用 MCP 工具 | 加 `--approval auto` | never 下 MCP 会被服务端直接拒绝（退出 7） |
+| 要搜索、查资料、用 MCP 工具 | 加 `--approval auto` | never 下需要审批的 MCP 调用会被服务端拒绝（退出 7） |
 | 难题、方案判断、复杂实现 | 加 `-r high`（或 `xhigh`） | 简单活保持默认 |
 | 小而确定的改动 | `cxb run -f brief.md` | |
 | 跨文件实现 | `cxb run --approval auto -r high -f brief.md` | |

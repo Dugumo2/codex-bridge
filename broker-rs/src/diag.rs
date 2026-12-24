@@ -1,6 +1,6 @@
 //! 诊断代运行：不初始化 broker 日志、数据根或进程级 Job。
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, Language};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,9 @@ pub struct DiagArgs {
     /// 结果文件的绝对路径，父目录必须已存在。
     #[arg(long, value_parser = status_path)]
     pub status_file: PathBuf,
+    /// 失败原因用的语言，由命令行按界面语言传入。
+    #[arg(long, value_enum, default_value_t = Language::Zh)]
+    pub language: Language,
     /// 要执行的程序及其参数，必须置于 -- 后，程序必须为绝对路径。
     #[arg(last = true, required = true, num_args = 1..)]
     pub command: Vec<OsString>,

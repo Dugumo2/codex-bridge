@@ -1773,7 +1773,7 @@ impl Machine {
                 None,
                 Some(&key.item_id),
                 self.clock.now_ms,
-                tr("归属冲突", "attribution conflict"),
+                "attributionConflict",
                 rejection.reason(),
                 false,
                 false,
@@ -1912,7 +1912,7 @@ impl Machine {
                 Some(turn),
                 None,
                 self.clock.now_ms,
-                tr("归属冲突", "attribution conflict"),
+                "attributionConflict",
                 &reason,
                 false,
                 false,
@@ -1964,7 +1964,7 @@ impl Machine {
             Some(turn),
             None,
             self.clock.now_ms,
-            tr("纳入运行", "added to the run"),
+            "addedToRun",
             tr("已确认活动绑定", "activity binding confirmed"),
             false,
             false,
@@ -3223,7 +3223,7 @@ mod tree_log_tests {
             let (prefix, payload_text) = lines[0].1[0]
                 .split_once("\t@cxb2 ")
                 .expect("严格结构化日志边界");
-            assert!(prefix.contains(" candidate 归属冲突 "));
+            assert!(prefix.contains(" candidate attributionConflict "));
             let payload: Value = serde_json::from_str(payload_text).unwrap();
             assert_eq!(payload["threadId"], "child");
             assert_eq!(payload["parentThreadId"], "root");

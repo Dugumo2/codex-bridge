@@ -280,6 +280,7 @@ mod tests {
                 std::ffi::OsString::from_vec(vec![b'a', 0, b'b'])
             };
             let args = DiagArgs {
+                language: crate::i18n::Language::Zh,
                 timeout_ms: 100,
                 status_file: std::path::PathBuf::from("/tmp/status.json"),
                 command: vec![program, arg],

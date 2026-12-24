@@ -22,7 +22,8 @@ function configuredLanguage(env: NodeJS.ProcessEnv): unknown {
   const home = env[process.platform === "win32" ? "USERPROFILE" : "HOME"];
   const root = env.CXB_HOME || (home ? join(home, ".codex-bridge") : "");
   if (!root) return undefined;
-  try { return (JSON.parse(readFileSync(join(root, "config.json"), "utf8")) as { language?: unknown } | null)?.language; }
+  // 直接拼接：join 会先按字面折叠 `..`，数据根里有符号链接时会指到别的目录。
+  try { return (JSON.parse(readFileSync(`${root}/config.json`, "utf8")) as { language?: unknown } | null)?.language; }
   catch { return undefined; }
 }
 

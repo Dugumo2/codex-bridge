@@ -507,6 +507,7 @@ async fn 空字符在操作系统创建前被拒且写_failed() {
                 if in_program { "\0" } else { "" }
             ));
             let args = cxb_broker::cli::diag::DiagArgs {
+                language: cxb_broker::i18n::Language::Zh,
                 timeout_ms: 100,
                 status_file: harness.status(),
                 command: vec![

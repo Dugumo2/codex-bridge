@@ -2,7 +2,7 @@ import fs, { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSy
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { tr } from "../i18n";
+import { language, tr } from "../i18n";
 import { config } from "../config";
 import type { AccountRead } from "../types";
 import { BrokerNotRunning, connectBroker, resolveBrokerBin, safeSummary } from "./broker-conn";
@@ -145,7 +145,7 @@ export async function runDiagnosticProcess(bin: string, args: string[], limit: D
   const left = () => Math.max(0, deadline - performance.now());
   const statusFile = broker ? join(tmpdir(), `cxb-diag-${randomUUID()}.json`) : null;
   const argv = broker
-    ? [broker, "diag-exec", "--timeout-ms", String(Math.floor(limit.timeoutMs - DIAG_RESERVE_MS - FINAL_WAIT_MS)), "--status-file", statusFile!, "--", bin, ...args]
+    ? [broker, "diag-exec", "--timeout-ms", String(Math.floor(limit.timeoutMs - DIAG_RESERVE_MS - FINAL_WAIT_MS)), "--status-file", statusFile!, "--language", language(), "--", bin, ...args]
     : [bin, ...args];
   let child: ReturnType<typeof Bun.spawn>;
   try { child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true }); }

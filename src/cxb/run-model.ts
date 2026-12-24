@@ -43,7 +43,7 @@ export function selectRunModel(options: {
   const supported = entry?.supportedReasoningEfforts;
   const known = !!supported?.length;
   const includes = (effort: string) => supported?.some((item) => item.reasoningEffort === effort);
-  if (model && !entry) out.notice(tr(`无法从模型目录确认 ${model}，按原样提交`, `${model} is not in the model catalog; sent as is`));
+  if (model && !entry) out.notice(tr(`无法从模型目录确认 ${model}，按原样提交`, `Cannot confirm ${model} in the model catalog; sent as is`));
   let reasoning: string | undefined;
   let reasoningSource: SelectionSource = "auto";
   if (explicit.has("reasoning")) {

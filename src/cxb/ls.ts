@@ -4,7 +4,7 @@ import { CxbError, type BrokerRpc, type LifecycleInfo, type RunResult, type RunM
 import { readAllRuns, readLifecycle, readPendingInbox, readThreadIndex, type ThreadIndexEntry } from "./ledger";
 import { modelLabel, threadModelDisplay, type ModelDisplay } from "./show-model";
 import { backgroundLines, derivedOnly, stopReportLines } from "./subagents";
-import { lifecycleLabel } from "./lifecycle";
+import { lifecycleLabel, lifecycleStatus } from "./lifecycle";
 import type { CommandContext, CommandHandler } from "./main";
 import { commandSession } from "./command-session";
 import { convergenceFields, resultReady, resultTurn, selectedResultFields } from "./run-result";
@@ -52,7 +52,7 @@ function statusLabel(item: ListItem): string {
   if (item.upstreamError) notes.push(tr(
     `上游 ${item.upstreamError.httpStatusCode ?? item.upstreamError.category}×${item.upstreamError.count}`,
     `upstream ${item.upstreamError.httpStatusCode ?? item.upstreamError.category}×${item.upstreamError.count}`));
-  return `${item.status}${notes.length ? tr(`（${notes.join("；")}）`, ` (${notes.join("; ")})`) : ""}`;
+  return `${item.lifecycle ? lifecycleLabel(item.lifecycle) : item.status}${notes.length ? tr(`（${notes.join("；")}）`, ` (${notes.join("; ")})`) : ""}`;
 }
 
 type LocalThread = Pick<ThreadSummary, "threadId" | "shortId" | "lastRunId" | "updatedAt" | "model" | "preview" | "meta">
@@ -63,7 +63,7 @@ function localItems(threads: LocalThread[], runs: RunResult[]): ListItem[] {
   return threads.map((thread) => {
     // 待核实的归档或删除优先显示（门禁挡着，线程不能照常使用）；只剩记录的线程没有运行可读。
     const run = thread.lastRunId ? byId.get(thread.lastRunId) : null;
-    const status = thread.lifecycle ? lifecycleLabel(thread.lifecycle) : thread.state && thread.state !== "idle" ? thread.state
+    const status = thread.lifecycle ? lifecycleStatus(thread.lifecycle) : thread.state && thread.state !== "idle" ? thread.state
       : run?.state === "running" || run?.state === "stopping" || run?.state === "lost" ? run.state : run?.status ?? "idle";
     const selected = run ? resultTurn(run) : undefined;
     return { ...thread, ...threadModelDisplay(thread.threadId, thread.model, []),

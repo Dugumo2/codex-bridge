@@ -9,6 +9,7 @@ import { bounded } from "./wait-run";
 export interface McpApprovalRisk {
   name: string;
   source: string;
+  /** Codex 的审批模式，或 toolOverrides（单个工具另设了需要审批）、unset、unknown。 */
   effectiveMode: string;
   risk: boolean;
   suggestion: string;
@@ -66,7 +67,7 @@ export async function approvalPreflight(policy: ApprovalPolicyName, env: NodeJS.
       });
       const risk = policy === "never" && (mode !== "approve" || explicitRisk);
       const knownMode = typeof mode === "string" && ["approve", "auto", "prompt", "writes"].includes(mode);
-      servers.push({ name, source, effectiveMode: explicitRisk ? tr("工具覆盖需要审批", "tool overrides need approval") : knownMode ? mode as string : mode === undefined ? tr("未配置", "not configured") : tr("未知模式", "unknown mode"),
+      servers.push({ name, source, effectiveMode: explicitRisk ? "toolOverrides" : knownMode ? mode as string : mode === undefined ? "unset" : "unknown",
         risk, suggestion: risk ? tr("需要搜索/MCP 时请加 --approval auto", "add --approval auto if you need search or MCP") : tr("无需调整", "nothing to change") });
     }
     return { check: "mcpApprovalRisk", status: servers.some((server) => server.risk) ? "warn" : "ok", servers };

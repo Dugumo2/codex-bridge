@@ -240,17 +240,12 @@ export function itemSummary(item: InboxItem): string {
     }
     case "question": {
       const questions = Array.isArray(params.questions) ? params.questions : [];
-      return tr(
-        `提问：${questions.map((value) => {
+      const rendered = questions.map((value) => {
         const question = object(value);
-        const options = Array.isArray(question.options) ? question.options : [];
-        return `${questionSummary(line(question.question))}${options.length ? `（选项：${options.map((option) => line(object(option).label)).join(" / ")}）` : ""}`;
-      }).join("；") || "等待回答"}`,
-        `Question: ${questions.map((value) => {
-        const question = object(value);
-        const options = Array.isArray(question.options) ? question.options : [];
-        return `${questionSummary(line(question.question))}${options.length ? ` (options: ${options.map((option) => line(object(option).label)).join(" / ")})` : ""}`;
-      }).join("; ") || "waiting for an answer"}`);
+        const labels = (Array.isArray(question.options) ? question.options : []).map((option) => line(object(option).label)).join(" / ");
+        return `${questionSummary(line(question.question))}${labels ? tr(`（选项：${labels}）`, ` (options: ${labels})`) : ""}`;
+      }).join(tr("；", "; ")) || tr("等待回答", "waiting for an answer");
+      return tr(`提问：${rendered}`, `Question: ${rendered}`);
     }
     case "mcp":
       return tr(
@@ -273,9 +268,10 @@ export const renderPending: RenderPending = (items, ctx) => {
     const params = object(item.params);
     const answer = item.kind === "question" ? tr('"你的回答"', "\"your answer\"")
       : item.kind === "mcp" && params.mode !== "url" ? tr("-（从标准输入提供表单 JSON）", "- (pass the form JSON on stdin)") : tr("yes（接受）或 no（拒绝）", "yes (accept) or no (decline)");
+    const summary = `${line(item.id)} ${itemSummary(item)}`;
     return tr(
-      `${line(item.id)} ${itemSummary(item)}；回答：cxb reply ${line(item.id)} ${answer}${item.kind === "guardian" ? `；同意后用 cxb run --resume ${line(ctx.shortId)} \"继续\" 开启下一轮` : ""}`,
-      `${line(item.id)} ${itemSummary(item)}; answer with: cxb reply ${line(item.id)} ${answer}${item.kind === "guardian" ? `; after accepting, start the next turn with cxb run --resume ${line(ctx.shortId)} "continue"` : ""}`);
+      `${summary}；回答：cxb reply ${line(item.id)} ${answer}${item.kind === "guardian" ? `；同意后用 cxb run --resume ${line(ctx.shortId)} \"继续\" 开启下一轮` : ""}`,
+      `${summary}; answer with: cxb reply ${line(item.id)} ${answer}${item.kind === "guardian" ? `; after accepting, start the next turn with cxb run --resume ${line(ctx.shortId)} "continue"` : ""}`);
   });
   lines.push(`cxb wait ${line(ctx.shortId)}`);
   return { text: lines.join("\n"), json: { ok: false, status: "waiting", threadId: ctx.threadId, pending } };

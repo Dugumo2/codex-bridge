@@ -18,7 +18,7 @@ cxb now speaks English as well as Chinese.
 ### Changed
 
 - On systems that are not set to Chinese, output that used to be Chinese is now English. Run `cxb config language zh` to keep Chinese.
-- In JSON output, `modelSource` and `reasoningSource` of `cxb run`, and the event names in `kind` of `cxb show --log`, `--tail`, `--follow` and `--tree`, are now fixed codes such as `thread` and `turnStarted` instead of Chinese text. Scripts that compare the old values need to be updated. Logs written by earlier versions can still be read; text already in them stays Chinese.
+- In JSON output, these values are now fixed codes instead of Chinese text: `modelSource` and `reasoningSource` of `cxb run` (such as `thread`), the log event names in `kind` of `cxb show` (such as `turnStarted`), the `status` of threads being archived or deleted in `cxb ls` (such as `archivePending`), and the `mode` of MCP servers in `cxb doctor` (such as `unset`). Scripts that compare the old values need to be updated. Logs written by earlier versions can still be read; text already in them stays Chinese.
 - The skill in the Claude Code plugin is now in English. The installer registers the Chinese or English one to match the language.
 
 ## [0.8.2] - 2026-12-24

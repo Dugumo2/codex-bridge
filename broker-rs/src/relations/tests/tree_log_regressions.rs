@@ -313,7 +313,7 @@ fn 跟进通知拒绝按候选运行记冲突且不接纳活动() {
             );
             let conflicts: Vec<_> = log_rows(&actions)
                 .into_iter()
-                .filter(|r| r["kind"] == "归属冲突")
+                .filter(|r| r["kind"] == "attributionConflict")
                 .collect();
             assert_eq!(conflicts.len(), 1, "{tool}，独立认领={independent}");
             let row = &conflicts[0];

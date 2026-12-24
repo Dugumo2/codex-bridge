@@ -22,6 +22,7 @@ function Get-InstallerLanguage {
     $dataRoot = if ($env:CXB_HOME) { $env:CXB_HOME } else { Join-Path $env:USERPROFILE ".codex-bridge" }
     $locale = ""
     try { $locale = [string]([System.IO.File]::ReadAllText((Join-Path $dataRoot "config.json")) | ConvertFrom-Json -AsHashtable)["language"] } catch { }
+    if ($locale -notin @("zh", "en")) { $locale = "" }
     foreach ($candidate in @($env:LC_ALL, $env:LC_MESSAGES, $env:LANG)) { if (-not $locale) { $locale = $candidate } }
     if (-not $locale -or $locale -match '^(C|POSIX)($|\.)') { $locale = (Get-Culture).Name }
     if ($locale -match '^zh($|[-_.])') { "zh" } else { "en" }

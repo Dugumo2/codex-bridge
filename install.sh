@@ -13,14 +13,17 @@ release_base=${CXB_RELEASE_BASE_URL:-https://github.com/Dugumo2/codex-bridge/rel
 
 # 输出语言与 cxb 的判断顺序一致：cxb 的 language 设置、环境变量、系统语言；是中文用中文，其余用英文。
 detect_lang() {
-    local locale
-    locale=$(sed -n 's/.*"language": *"\([a-z]*\)".*/\1/p' "${CXB_HOME:-${HOME:-}/.codex-bridge}/config.json" 2>/dev/null) || true
+    local locale=""
+    if command -v bun >/dev/null 2>&1; then
+        locale=$(bun -e 'try { const { language } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); if (["zh", "en"].includes(language)) console.log(language); } catch {}' \
+            "${CXB_HOME:-${HOME:-}/.codex-bridge}/config.json" 2>/dev/null </dev/null) || true
+    fi
     [[ -n $locale ]] || locale=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
     case $locale in
         "" | C | C.* | POSIX) locale=$(defaults read -g AppleLocale 2>/dev/null) || true ;;
     esac
     case $locale in
-        zh | zh[-_.]*) printf 'zh' ;;
+        [zZ][hH] | [zZ][hH][-_.]*) printf 'zh' ;;
         *) printf 'en' ;;
     esac
 }

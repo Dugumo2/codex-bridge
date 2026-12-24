@@ -283,7 +283,10 @@ fn v2子代理向上发消息不记归属冲突而向下跟进非直接子仍拒
             .find(|op| op.key.item_id == item)
             .expect("前置：向上消息确实进入跟进判定");
         assert!(op.rejected_receivers.contains_key(P), "{item} 不授予管理权");
-        assert!(log_lines_with(&actions, "归属冲突").is_empty(), "{item}");
+        assert!(
+            log_lines_with(&actions, "attributionConflict").is_empty(),
+            "{item}"
+        );
         assert!(
             log_lines_with(&actions, "discoveryIncomplete").is_empty(),
             "{item}"
@@ -298,7 +301,7 @@ fn v2子代理向上发消息不记归属冲突而向下跟进非直接子仍拒
     // 父线程直接跟进孙代理不是向上，C 的直接父校验仍要拒绝并记冲突。
     let (a, b) = SubagentMock::v2_activity("interacted", P, T, "越级跟进", GRANDCHILD);
     let actions = run(&mut m, &mut mock, vec![a, b]);
-    let conflicts = log_lines_with(&actions, "归属冲突");
+    let conflicts = log_lines_with(&actions, "attributionConflict");
     assert_eq!(conflicts.len(), 1);
     assert!(conflicts[0].contains("未核实为本父线程的子代理"));
 }
@@ -338,7 +341,10 @@ fn v2兄弟与隔房子代理互发不记归属冲突且不授管理权() {
             op.rejected_receivers[target].reason().contains("平级"),
             "{item}"
         );
-        assert!(log_lines_with(&actions, "归属冲突").is_empty(), "{item}");
+        assert!(
+            log_lines_with(&actions, "attributionConflict").is_empty(),
+            "{item}"
+        );
         assert!(
             log_lines_with(&actions, "discoveryIncomplete").is_empty(),
             "{item}"
@@ -349,7 +355,7 @@ fn v2兄弟与隔房子代理互发不记归属冲突且不授管理权() {
     // 关系不明的线程不是平级，仍要记冲突。
     let (a, b) = SubagentMock::v2_activity("interacted", C, "子轮", "互发未知", "未知线程");
     let actions = run(&mut m, &mut mock, vec![a, b]);
-    assert_eq!(log_lines_with(&actions, "归属冲突").len(), 1);
+    assert_eq!(log_lines_with(&actions, "attributionConflict").len(), 1);
 
     // 隔代下级也不是平级：跨过直接子代理跟进仍要拒绝并记冲突。
     const GRAND_NEPHEW: &str = "侄孙线程";
@@ -367,7 +373,7 @@ fn v2兄弟与隔房子代理互发不记归属冲突且不授管理权() {
         GRAND_NEPHEW,
     );
     let actions = run(&mut m, &mut mock, vec![a, b]);
-    let conflicts = log_lines_with(&actions, "归属冲突");
+    let conflicts = log_lines_with(&actions, "attributionConflict");
     assert_eq!(conflicts.len(), 1);
     assert!(conflicts[0].contains("未核实为本父线程的子代理"));
 }

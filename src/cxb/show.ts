@@ -4,6 +4,7 @@ import { sanitizeForTerminal } from "./terminal-text";
 import { CxbError, rpcFailure, type BrokerRpc, type NotifyRecord, type RunResult, type RunModelSummary, type ThreadSummary, type TurnResult } from "./contracts";
 import type { NotifyOutputFields } from "./notify-target";
 import { readAllRuns, readRunLog, readThreadIndex, listThreadRuns, ownLogLines, type LogLine } from "./ledger";
+import { eventLabel } from "./log-events";
 import { showTreeLog } from "./tree-log";
 import { modelLabel, rerouteLabel, runModelDisplay, threadModelDisplay, type ModelDisplay } from "./show-model";
 import { lifecycleHint, lifecycleLabel } from "./lifecycle";
@@ -413,13 +414,13 @@ async function showLog(ctx: CommandContext, ref: ThreadRef, connect: () => Promi
 }
 
 interface Snapshot extends ConvergenceSummary { thread: ThreadSummary; run: RunResult | null; revision?: number }
-const PROGRESS_LABELS: Record<string, string> = { "turn/started": tr("轮次开始", "Turn started"), "turn/completed": tr("轮次完成", "Turn completed"), "item/started": tr("条目开始", "Item started"), "item/completed": tr("条目完成", "Item completed") };
+const PROGRESS_EVENTS: Record<string, string> = { "turn/started": "turnStarted", "turn/completed": "turnCompleted", "item/started": "itemStarted", "item/completed": "itemCompleted" };
 /** 上游进展通知 → 显示行；只认 `source` 线程上的（null 表示还不知道该认哪个线程，一律丢弃）。 */
 function renderNotification(method: string, raw: unknown, source: string | null) {
   const p = raw as { threadId?: string; turn?: { id?: string }; item?: { type?: string; id?: string; text?: string } } | null;
-  const label = PROGRESS_LABELS[method];
-  if (!label || !source || p?.threadId !== source) return null;
-  return { ts: new Date().toISOString(), kind: method, text: clean(`${label} ${p.turn?.id ?? p.item?.type ?? ""} ${p.item?.id ?? ""} ${p.item?.text ?? ""}`.trim()) };
+  const event = PROGRESS_EVENTS[method];
+  if (!event || !source || p?.threadId !== source) return null;
+  return { ts: new Date().toISOString(), kind: method, text: clean(`${eventLabel(event)} ${p.turn?.id ?? p.item?.type ?? ""} ${p.item?.id ?? ""} ${p.item?.text ?? ""}`.trim()) };
 }
 
 /** 本地日志里属于运行 runId 的行（行内带运行编号；迁走的 review 与父线程上的新运行交错写同一文件也分得开）。 */

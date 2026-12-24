@@ -157,8 +157,8 @@ describe("ls、show 的归档与删除待核实", () => {
     const t = context(dir, ["ls", "--local", "--json"]);
     expect(await ls(t.ctx)).toBe(0);
     const items = Object.fromEntries(t.json[0].items.map((item: any) => [item.threadId, item]));
-    expect(items["thread-test"]).toMatchObject({ status: "归档待核实", lifecycle: { kind: "archive" } });
-    expect(items["thread-gone"]).toMatchObject({ shortId: "dead0001", status: "删除提交中", lastRunId: null, lifecycle: { kind: "delete" } });
+    expect(items["thread-test"]).toMatchObject({ status: "archivePending", lifecycle: { kind: "archive" } });
+    expect(items["thread-gone"]).toMatchObject({ shortId: "dead0001", status: "deleteCommitting", lastRunId: null, lifecycle: { kind: "delete" } });
   });
   test("broker 列表带 lifecycle 时显示状态，不读运行记录", async () => {
     ledger(dir, []);
@@ -168,7 +168,7 @@ describe("ls、show 的归档与删除待核实", () => {
       ? { threads: [summary({ threadId: "thread-gone", shortId: "dead0001", lastRunId: "run-已删除", lifecycle } as any)] }
       : { data: [], nextCursor: null };
     expect(await ls(t.ctx)).toBe(0);
-    expect(t.json[0].items[0]).toMatchObject({ status: "删除待核实", lifecycle });
+    expect(t.json[0].items[0]).toMatchObject({ status: "deletePending", lifecycle });
   });
   test("lifecycle.json 损坏时 ls --local 报本地错误（退出 1），不当作没有待核实", async () => {
     ledger(dir);

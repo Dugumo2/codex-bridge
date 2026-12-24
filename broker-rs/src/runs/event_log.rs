@@ -184,6 +184,11 @@ impl Runs {
         summary_seq: Option<u64>,
         actions: &mut Vec<Action>,
     ) {
+        // 日志按空格切分，CLI 按代号查显示名；译文只能放在 content 里。
+        debug_assert!(
+            event.bytes().all(|b| b.is_ascii_alphanumeric()),
+            "事件名必须是代号：{event}"
+        );
         if self.phase != Phase::Open {
             return;
         }
