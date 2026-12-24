@@ -34,7 +34,7 @@ describe("show 旧跟随对结构化树日志的兼容", () => {
       : method === "broker/runs/modelSummaries" ? { runs: [] } : { thread: summary(), run: runResult() };
     try {
       expect(await bounded(show(t.ctx), 2000, "初始跟随没有结束")).toBe(0);
-      expect(t.json.slice(0, -1)).toEqual([{ ts, kind: "条目完成", text: "条目完成 根一" }, { ts, kind: "条目完成", text: "条目完成 review二" }]);
+      expect(t.json.slice(0, -1)).toEqual([{ ts, kind: "itemCompleted", text: "条目完成 根一" }, { ts, kind: "itemCompleted", text: "条目完成 review二" }]);
       expect(t.json.at(-1)).toMatchObject({ terminal: true, status: "completed" });
       expect(t.fake.subscriptions + t.any.size + t.cleanup.size).toBe(0);
     } finally { for (const cleanup of [...t.cleanup]) await cleanup(); }
@@ -56,7 +56,7 @@ describe("show 旧跟随对结构化树日志的兼容", () => {
     };
     try {
       expect(await bounded(show(t.ctx), 2000, "review 补发没有结束")).toBe(0);
-      expect(t.json.slice(0, -1)).toEqual([{ ts, kind: "条目完成", text: "条目完成 共同摘要" }, { ts, kind: "条目完成", text: "条目完成 共同摘要" }]);
+      expect(t.json.slice(0, -1)).toEqual([{ ts, kind: "itemCompleted", text: "条目完成 共同摘要" }, { ts, kind: "itemCompleted", text: "条目完成 共同摘要" }]);
       expect(t.fake.subscriptions + t.any.size + t.cleanup.size).toBe(0);
     } finally { for (const cleanup of [...t.cleanup]) await cleanup(); }
   });
@@ -148,7 +148,7 @@ describe("show 本地读取", () => {
     expect(await show(t.ctx)).toBe(0);
     expect(t.json[0]).toMatchObject({ mode: "tail", next: null, command: "show" });
     expect(t.json[0].items.map((l: any) => l.text)).toEqual(["条目完成 危险", "轮次完成 turn-test"]);
-    expect(t.json[0].items[0].kind).toBe("条目完成");
+    expect(t.json[0].items[0].kind).toBe("itemCompleted");
     expect(t.connects).toBe(1);
   });
   test("log 按运行分段、保留状态，full 加条目及脱敏元数据", async () => {
@@ -157,7 +157,7 @@ describe("show 本地读取", () => {
     const normal = context(dir, ["show", "abcd", "--log", "--json"]);
     expect(await show(normal.ctx)).toBe(0);
     expect(normal.json[0].runs.map((r: any) => r.runId)).toEqual(["run-test", "run-two"]);
-    expect(normal.json[0].runs[0].items.map((l: any) => l.kind)).toEqual(["运行开始", "轮次完成", "运行结束"]);
+    expect(normal.json[0].runs[0].items.map((l: any) => l.kind)).toEqual(["runStarted", "turnCompleted", "runEnded"]);
     const full = context(dir, ["show", "abcd", "--log", "--full", "--json"]);
     await show(full.ctx);
     expect(full.json[0].runs[0].items).toHaveLength(4);
@@ -176,7 +176,7 @@ describe("show 本地读取", () => {
     expect(second).toEqual(["运行开始 run-two", "条目完成 S甲", "丢行 丢了 3 行", "运行结束 run-two"]);
     const normal = context(dir, ["show", "abcd", "--log", "--json"]);
     await show(normal.ctx);
-    expect(normal.json[0].runs[0].items.map((line: any) => line.kind)).toEqual(["运行开始", "丢行", "空转刹车暂停目标", "运行结束"]);
+    expect(normal.json[0].runs[0].items.map((line: any) => line.kind)).toEqual(["runStarted", "droppedLines", "loopGuardPausedGoal", "runEnded"]);
     writeFileSync(join(dir, "runs", "abcd1234.log"), "2026-10-06T00:00:00.000Z 运行开始 run-test\n");
     await expect(show(context(dir, ["show", "abcd", "--log"]).ctx)).rejects.toMatchObject({ exitCode: 1 });
   });

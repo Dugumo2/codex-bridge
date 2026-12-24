@@ -2,6 +2,7 @@
 // 参数解析（args.ts）与 config 命令共用这一份。
 
 import { config, EFFORT_PATTERN } from "../config";
+import { LANGUAGES } from "../i18n";
 import { CxbError } from "./contracts";
 import { parseMcpNames } from "./mcp-select";
 
@@ -82,6 +83,8 @@ export const CONFIG_SCHEMA = Object.freeze({
   "auto-archive": spec("off 或 30–3650 天整数",
     (value) => value === "off" || typeof value === "number" && Number.isSafeInteger(value) && value >= 30 && value <= 3650,
     (value) => value === "off" ? value : Number(value), (value) => /^(off|\d+)$/.test(value)),
+  // 由 i18n.ts 在启动时读取；没设时看环境变量与系统语言。
+  language: enumeration(LANGUAGES),
 });
 
 export type ConfigKey = keyof typeof CONFIG_SCHEMA;

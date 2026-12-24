@@ -51,7 +51,7 @@ function notifyFields(run: RunResult): NotifyOutputFields {
 }
 
 function notifyText(record: NotifyRecord): string {
-  if (record.state === "registered" && record.armed === false && record.reason === "wait 已接收") return "推送：未推送（wait 已接收）";
+  if (record.state === "registered" && record.armed === false) return "推送：未推送（wait 已接收）";
   switch (record.state) {
     case "off": return "推送：关闭";
     case "unavailable": return `推送：不可用${record.reason ? `（${record.reason}）` : ""}`;
@@ -206,7 +206,7 @@ async function localResult(ctx: CommandContext, ref: ThreadRef, connect: () => P
     childrenStop: run.childrenStop, backgroundCleanup: run.backgroundCleanup, interruptReason: run.interruptReason, stopOutcome: run.stopOutcome, continuedFrom: run.continuedFrom, updatedAt: index.updatedAt });
   if (!last) {
     const failure = ref.shortId ? ownLogLines(readRunLog(ctx.workspace.workspaceDir, ref.shortId) ?? [])
-      .filter((line) => line.runId === run.runId && line.event === "启动失败").at(-1) : null;
+      .filter((line) => line.runId === run.runId && line.event === "startFailed").at(-1) : null;
     if (run.subagentJoin) ctx.out.notice("最终结果不可用（unavailable）");
     else ctx.out.notice(failure ? String(redactParams(failure.text)) : "运行启动失败，没有生成轮次");
   }
@@ -319,8 +319,8 @@ async function serverResult(ctx: CommandContext, rpc: BrokerRpc, ref: ThreadRef,
 }
 
 /** 不带 --full 时显示的事件（不含逐条目进展）。 */
-const SUMMARY_EVENTS = new Set(["运行开始", "运行结束", "轮次开始", "轮次完成", "停止发起", "停止确认", "空转刹车", "空转刹车暂停目标",
-  "启动失败", "交接撤销", "丢行"]);
+const SUMMARY_EVENTS = new Set(["runStarted", "runEnded", "turnStarted", "turnCompleted", "stopRequested", "stopConfirmed",
+  "loopGuard", "loopGuardPausedGoal", "startFailed", "handoverRevoked", "droppedLines"]);
 
 /** 属于 runId 的行，外加夹在它首末行之间的丢行标记（丢掉的行可能属于它）。 */
 function linesOfRun(all: LogLine[], runId: string): LogLine[] {

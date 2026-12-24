@@ -621,7 +621,7 @@ impl Machine {
             Some(turn),
             None,
             self.clock.now_ms,
-            "停止后补停",
+            "lateTurnStop",
             &text,
             false,
             actions,

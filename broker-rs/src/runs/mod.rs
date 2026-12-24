@@ -386,7 +386,7 @@ impl Machine {
         self.runs.put(&run_id, actions);
         self.runs.put_threads(actions);
         self.runs
-            .log(&run_id, self.clock.now_ms, "运行开始", &run_id, actions);
+            .log(&run_id, self.clock.now_ms, "runStarted", &run_id, actions);
         self.runs.evict();
     }
 
@@ -561,7 +561,7 @@ impl Machine {
                 Some(turn),
                 None,
                 self.clock.now_ms,
-                "轮次开始",
+                "turnStarted",
                 turn,
                 false,
                 actions,
@@ -701,9 +701,9 @@ impl Machine {
                 changed = true;
             }
             let event = if completed {
-                "条目完成"
+                "itemCompleted"
             } else {
-                "条目开始"
+                "itemStarted"
             };
             self.runs.log_owned(
                 &run,
@@ -895,7 +895,7 @@ impl Machine {
             Some(id),
             None,
             self.clock.now_ms,
-            "轮次完成",
+            "turnCompleted",
             id,
             false,
             actions,
@@ -938,7 +938,7 @@ impl Machine {
         self.runs.log(
             run,
             self.clock.now_ms,
-            "启动失败",
+            "startFailed",
             error
                 .get("message")
                 .and_then(Value::as_str)
@@ -1073,8 +1073,13 @@ impl Machine {
         }
         self.runs.updated.insert(run.into(), self.clock.now_ms);
         self.runs.put(run, actions);
-        self.runs
-            .log(run, self.clock.now_ms, "停止发起", "等待停止证据", actions);
+        self.runs.log(
+            run,
+            self.clock.now_ms,
+            "stopRequested",
+            "等待停止证据",
+            actions,
+        );
     }
 
     /// 空转刹车触发（在发起停止之前调用）：记下触发详情，同一运行只记第一次。
@@ -1102,7 +1107,7 @@ impl Machine {
         self.runs.updated.insert(run.into(), self.clock.now_ms);
         self.runs.put(run, actions);
         self.runs
-            .log(run, self.clock.now_ms, "空转刹车", &detail, actions);
+            .log(run, self.clock.now_ms, "loopGuard", &detail, actions);
     }
 
     /// 共享模式刹车的暂停回包：运行可能已经结束，照样更新记录；已确认暂停的不再被迟到失败改写。
@@ -1133,7 +1138,7 @@ impl Machine {
         self.runs.log(
             run,
             self.clock.now_ms,
-            "空转刹车暂停目标",
+            "loopGuardPausedGoal",
             &format!("{outcome:?}"),
             actions,
         );
@@ -1189,7 +1194,7 @@ impl Machine {
         self.runs.log(
             run,
             self.clock.now_ms,
-            "停止确认",
+            "stopConfirmed",
             "唯一停止判定通过",
             actions,
         );
@@ -1305,7 +1310,7 @@ impl Machine {
         self.runs.put(run, actions);
         self.runs.touch(run, self.clock.now_ms, actions);
         self.runs
-            .log(run, self.clock.now_ms, "运行结束", run, actions);
+            .log(run, self.clock.now_ms, "runEnded", run, actions);
         let complete = self
             .manage_context(run)
             .is_none_or(|c| c.discovery.complete);
@@ -1574,7 +1579,7 @@ impl Machine {
                 self.runs.log(
                     &id,
                     self.clock.now_ms,
-                    "推送丢弃",
+                    "notifyDropped",
                     "推送丢弃：broker 重启",
                     actions,
                 );
@@ -1823,7 +1828,7 @@ impl Machine {
             commit.report.children.trigger, commit.report.children.phase
         );
         self.runs
-            .log(&run, self.clock.now_ms, "运行结束", &detail, actions);
+            .log(&run, self.clock.now_ms, "runEnded", &detail, actions);
         // 树停止报告是本次定案的发现结果，不读取可能已被清理变化撤销的实时覆盖。
         self.log_final_discovery(&run, commit.report.children.discovery.complete, actions);
         self.runs.evict();

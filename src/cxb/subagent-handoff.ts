@@ -3,7 +3,7 @@ import { opendir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { compareRunCreation, readRunRecord, readChildRecords, readThreadIndex, type ThreadIndexEntry } from "./ledger";
-import { readThreadResults } from "./thread-result-reader";
+import { readThreadResults, RESULT_DEADLINE, RESULT_DEADLINE_OR_CANCELLED, RESULT_TURN_NOT_FOUND } from "./thread-result-reader";
 import type { TreeNode, TreeNodeResult } from "./tree-contracts";
 
 /** 配额按 UTF-8 字节计算；完整身份放不下时整项省略，不能截成错误的寻址值。 */
@@ -118,7 +118,7 @@ function renderMember(run: RunResult, child: ChildRecord, index: ThreadIndexEntr
   const clipped = clip(body, HANDOFF_LIMITS.resultBytes);
   const truncated = !!result?.truncated || clipped !== body;
   const available = result && (result.availability === "available" || result.availability === "truncated") && !!body;
-  const reason = result?.reason?.replaceAll("本次运行的绑定轮次", "来源运行的受管轮") ?? (available ? "无" : "正文不可用或没有可读取正文");
+  const reason = (result?.reason === RESULT_TURN_NOT_FOUND ? "服务器分页中未找到来源运行的受管轮" : result?.reason) ?? (available ? "无" : "正文不可用或没有可读取正文");
   const fields = [
     `层级：${hierarchy.kind === "direct" ? "直接子代理" : hierarchy.kind === "descendant" ? "更深后代" : "层级未知，不能直接唤醒，需先核实"}`,
     ...(hierarchy.kind === "descendant" ? [
@@ -204,7 +204,7 @@ export async function collectSubagentHandoff(options: HandoffOptions): Promise<s
   const results = await readThreadResults(options.rpc, nodes, { deadline: options.deadline, signal: options.signal });
   checkBoundary(options);
   // 定时器可能按毫秒取整略早触发；读取器已报告命令期限时仍必须停止开工。
-  if (commandBoundsRead && [...results.values()].some((result) => result.reason?.includes("期限已到"))) {
+  if (commandBoundsRead && [...results.values()].some((result) => result.reason === RESULT_DEADLINE || result.reason === RESULT_DEADLINE_OR_CANCELLED)) {
     throw new CxbError("TIMEOUT", "命令总期限已到");
   }
   const heading = `【来源运行 ${value(from.runId)} 的子代理记录（cxb 于 ${new Date().toISOString()} 观测，可能已变化）】`;

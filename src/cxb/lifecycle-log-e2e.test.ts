@@ -184,8 +184,8 @@ describe("日志与生命周期真实入口", () => {
     const out = json(shown.stdout);
     expect(out.runs.length).toBeGreaterThanOrEqual(2);
     for (const run of out.runs) {
-      for (const item of run.items) expect(item.kind === "丢行" || item.ts).toBeTruthy();
-      expect(run.items.some((item: any) => item.kind === "丢行") || run.items.length > 0).toBe(true);
+      for (const item of run.items) expect(item.kind === "droppedLines" || item.ts).toBeTruthy();
+      expect(run.items.some((item: any) => item.kind === "droppedLines") || run.items.length > 0).toBe(true);
     }
     const follow = await cxb("complete", "show", "--follow", "--json", first.shortId);
     expectOk(follow);

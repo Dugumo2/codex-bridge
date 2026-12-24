@@ -2,7 +2,7 @@ import { sanitizeForTerminal } from "./terminal-text";
 import { CxbError, EXIT, type InboxItem, type ThreadSummary } from "./contracts";
 import { commandSession } from "./command-session";
 import type { CommandHandler } from "./main";
-import { redactParams, renderPending } from "./server-requests";
+import { itemSummary, redactParams, renderPending } from "./server-requests";
 
 export function object(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -24,7 +24,7 @@ export function presentItem(item: InboxItem, shortId: string) {
   const questions = Array.isArray(params.questions) ? params.questions.map(object) : [];
   const rendered = renderPending([{ ...item, params }], { threadId: item.threadId, shortId });
   const action = rendered.text.split("\n").slice(0, -1).join(" ");
-  const summary = action.slice(safeLine(item.id).length + 1).split("；回答：")[0];
+  const summary = safeLine(itemSummary({ ...item, params }));
   return {
     action: safeLine(action),
     json: {

@@ -602,7 +602,7 @@ fn lineage_safety_未知候选空活动账仍在原期限异常终止并保留�
     assert!(
         final_actions.iter().any(|action| matches!(action,
             Action::Store(crate::store::StoreOp::AppendLog { lines, .. })
-                if lines.iter().any(|line| line.contains("记录缺口")
+                if lines.iter().any(|line| line.contains("recordGap")
                     && line.contains("\"coverageIssue\":\"discoveryIncomplete\""))
         )),
         "发现无法核实时，树停止定案必须保存真实日志缺口"

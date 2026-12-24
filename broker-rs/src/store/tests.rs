@@ -562,7 +562,7 @@ fn 日志部分追加重试不重复_超过十_mib_轮转一份() {
 #[tokio::test]
 async fn 摘要部分写失败重试一次取回且最终放弃有文件登记() {
     let temp = Temp::new();
-    let line = "2026-11-20T00:00:00.000Z run-a 条目完成 \t@cxb2 {\"attribution\":\"unconfirmed\",\"summary\":\"原摘要\"}\n";
+    let line = "2026-11-20T00:00:00.000Z run-a itemCompleted \t@cxb2 {\"attribution\":\"unconfirmed\",\"summary\":\"原摘要\"}\n";
     {
         let mut disk = temp.disk();
         disk.fail_after_log_bytes = Some(5);
@@ -601,7 +601,7 @@ fn 轮转前后逐行保留时间戳运行编号与事件格式() {
     let temp = Temp::new();
     let mut disk = temp.disk();
     let line = format!(
-        "2026-10-07T00:00:00.000Z run-abc-123abc 条目完成 {}\n",
+        "2026-10-07T00:00:00.000Z run-abc-123abc itemCompleted {}\n",
         "甲".repeat(240)
     );
     let block = line.repeat(1024);
@@ -616,7 +616,11 @@ fn 轮转前后逐行保留时间戳运行编号与事件格式() {
             let fields: Vec<_> = value.splitn(4, ' ').collect();
             assert_eq!(
                 &fields[..3],
-                &["2026-10-07T00:00:00.000Z", "run-abc-123abc", "条目完成"]
+                &[
+                    "2026-10-07T00:00:00.000Z",
+                    "run-abc-123abc",
+                    "itemCompleted"
+                ]
             );
             assert_eq!(fields[3].chars().count(), 240);
         }

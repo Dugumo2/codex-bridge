@@ -254,9 +254,9 @@ fn summaries(
             let (text, truncated) = clean(text, 240);
             out.push(Summary {
                 event: if method == "turn/started" {
-                    "轮次开始"
+                    "turnStarted"
                 } else {
-                    "轮次完成"
+                    "turnCompleted"
                 }
                 .into(),
                 text,
@@ -271,9 +271,9 @@ fn summaries(
             {
                 out.push(Summary {
                     event: if method == "item/started" {
-                        "条目开始"
+                        "itemStarted"
                     } else {
-                        "条目完成"
+                        "itemCompleted"
                     }
                     .into(),
                     text: item.summary,
@@ -322,7 +322,7 @@ fn summaries(
             240,
         );
         out.push(Summary {
-            event: "子线程错误".into(),
+            event: "childError".into(),
             text,
             truncated: truncated || error.truncated,
             item: None,
@@ -444,7 +444,7 @@ impl Machine {
             Some(&key.parent_turn_id),
             Some(&key.item_id),
             self.clock.now_ms,
-            "跟进归属",
+            "followupAttribution",
             text,
             false,
             false,
@@ -944,7 +944,7 @@ impl Machine {
                 None,
                 None,
                 self.clock.now_ms,
-                "成员状态变化",
+                "memberChanged",
                 &format!("{:?}", member.activity),
                 false,
                 false,
@@ -977,7 +977,7 @@ impl Machine {
             None,
             None,
             self.clock.now_ms,
-            "记录缺口",
+            "recordGap",
             "运行定案时子代理发现范围仍不完整",
             false,
             false,

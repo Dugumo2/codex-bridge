@@ -7,7 +7,7 @@ import type { ThreadRef } from "./thread-ref";
 import type { LogCoverage, LogCoverageIssue, TreeLogEvent } from "./tree-log-types";
 
 const clean = (text: string) => sanitizeForTerminal(text).replace(/[\r\n\u2028\u2029]/g, " ");
-const itemKinds = new Set(["条目开始", "条目完成"]);
+const itemKinds = new Set(["itemStarted", "itemCompleted"]);
 
 /** 仅使用事件自身的根身份，绝不按当前血缘把独立运行的日志并进来。 */
 export function treeTimeline(rootThreadId: string, lines: LogLine[], records: RunResult[],
@@ -29,7 +29,7 @@ export function treeTimeline(rootThreadId: string, lines: LogLine[], records: Ru
     if (source && seen.has(source.eventId)) continue;
     if (source) seen.add(source.eventId);
     const scope = { ...(line.runId ? { runId: line.runId } : {}), ...(source ? { threadId: source.threadId } : {}) };
-    if (line.event === "丢行") add({ code: "droppedLines", ...scope });
+    if (line.event === "droppedLines") add({ code: "droppedLines", ...scope });
     if (!source && line.runId !== null) add({ code: "legacySourceUnknown", ...scope });
     if (line.runId && !runIds.has(line.runId)) add({ code: "metadataUnavailable", runId: line.runId });
     if (source?.coverageIssue) add({ code: source.coverageIssue, ...scope });
@@ -75,7 +75,7 @@ export function treeTimeline(rootThreadId: string, lines: LogLine[], records: Ru
 
 // 跟进归属和覆盖日志（归属未确认）各自是一条完整说明，折叠会丢掉原文里的轮号或条数。
 const foldable = (item: TreeLogEvent) =>
-  item.attribution === "unconfirmed" && item.kind !== "跟进归属" && item.kind !== "归属未确认";
+  item.attribution === "unconfirmed" && item.kind !== "followupAttribution" && item.kind !== "attributionUnconfirmed";
 
 export function treeLogLine(item: TreeLogEvent, labels: ReadonlyMap<string, string>, count?: number): string {
   const label = (id: string, shortId?: string | null) => threadLabel(id, shortId ?? labels.get(id));

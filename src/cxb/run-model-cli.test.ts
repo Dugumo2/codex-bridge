@@ -114,7 +114,7 @@ test("CLI 坏文件：可识别的无关线程损坏不阻断沿用，严格账�
   const f = fixture();
   const result = await f.invoke();
   expect(result.code).toBe(0);
-  expectRequest(f, result.stdout, "astra", "high", "沿用线程", "沿用线程");
+  expectRequest(f, result.stdout, "astra", "high", "thread", "thread");
   expect(result.stderr).toContain("run-bad.json 无法解析，已跳过");
   expect(() => readAllRuns(h.workspace.workspaceDir)).toThrow("无法解析");
   expect(() => readRunRecord(h.workspace.workspaceDir, "run-bad")).toThrow("无法解析");
@@ -145,7 +145,7 @@ for (const [label, content] of [
     const f = fixture();
     const result = await f.invoke(["--resume", "thread-test", "-m", "sol", "-r", "medium"]);
     expect(result.code, result.stderr).toBe(0);
-    expectRequest(f, result.stdout, "sol", "medium", "-m 指定", "-r 指定");
+    expectRequest(f, result.stdout, "sol", "medium", "flag", "flag");
     expect(result.stderr).toContain("已跳过");
   }, TEST_BUDGET);
 }
@@ -156,7 +156,7 @@ test("CLI 坏文件：在线同 runId 摘要补全损坏历史后允许沿用", 
   const f = fixture({ runs: [qualified({ runId: "run-bad", creationOrder: { epoch: 2, sequence: 1 }, meta: { source: "run", model: "sol", effort: "medium" } })] });
   const result = await f.invoke();
   expect(result.code).toBe(0);
-  expectRequest(f, result.stdout, "sol", "medium", "沿用线程", "沿用线程");
+  expectRequest(f, result.stdout, "sol", "medium", "thread", "thread");
   expect(result.stderr).toContain("已跳过");
 }, TEST_BUDGET);
 
@@ -185,7 +185,7 @@ for (const continuing of [false, true]) test(`CLI 沿用：${continuing ? "--con
   const f = fixture({ runs: [previous], latest: previous });
   const result = await f.invoke(["--resume", "thread-test", ...(continuing ? ["--continue"] : [])], { model: "sol", reasoning: "medium" });
   expect(result.code, result.stderr).toBe(0);
-  expectRequest(f, result.stdout, "astra", "high", "沿用线程", "沿用线程");
+  expectRequest(f, result.stdout, "astra", "high", "thread", "thread");
   expect(f.fake.calls.filter((call) => call.method === "broker/runs/modelSummaries")).toHaveLength(1);
   if (continuing) expect(f.fake.calls.some((call) => call.method === "thread/resume")).toBe(false);
   else expect(f.fake.calls.find((call) => call.method === "thread/resume")?.params).toMatchObject({ model: "astra", config: { model_reasoning_effort: "high" } });
@@ -196,7 +196,7 @@ test("CLI 沿用：无 config 不跟随 pickBestModel 升级链", async () => {
   const f = fixture({ models: [catalog[0]!, { ...catalog[1]!, upgrade: "sol-next" }, { ...catalog[1]!, id: "sol-next", isDefault: false }] });
   const result = await f.invoke();
   expect(result.code).toBe(0);
-  expectRequest(f, result.stdout, "astra", "high", "沿用线程", "沿用线程");
+  expectRequest(f, result.stdout, "astra", "high", "thread", "thread");
 }, TEST_BUDGET);
 
 for (const [label, patch] of invalidCases) test(`CLI 历史回溯：最近${label}取更早合格运行`, async () => {
@@ -206,7 +206,7 @@ for (const [label, patch] of invalidCases) test(`CLI 历史回溯：最近${labe
   const f = fixture({ runs: [recent], latest: recent });
   const result = await f.invoke();
   expect(result.code).toBe(0);
-  expectRequest(f, result.stdout, "astra", "high", "沿用线程", "沿用线程");
+  expectRequest(f, result.stdout, "astra", "high", "thread", "thread");
 }, TEST_BUDGET);
 
 for (const state of ["中断", "失联"] as const) test(`CLI 历史回溯：确认后${state}仍合格`, async () => {
@@ -215,7 +215,7 @@ for (const state of ["中断", "失联"] as const) test(`CLI 历史回溯：确�
   const f = fixture();
   const result = await f.invoke();
   expect(result.code).toBe(0);
-  expectRequest(f, result.stdout, "astra", "high", "沿用线程", "沿用线程");
+  expectRequest(f, result.stdout, "astra", "high", "thread", "thread");
 }, TEST_BUDGET);
 
 test("CLI 历史回溯：淘汰内存、重启、索引缺失或重建均不影响磁盘 A", async () => {
@@ -230,7 +230,7 @@ test("CLI 历史回溯：淘汰内存、重启、索引缺失或重建均不影�
     const f = fixture({ runs: [], latest: null });
     const result = await f.invoke();
     expect(result.code).toBe(0);
-    expectRequest(f, result.stdout, "astra", "high", "沿用线程", "沿用线程");
+    expectRequest(f, result.stdout, "astra", "high", "thread", "thread");
   }
 }, TEST_BUDGET);
 
@@ -238,7 +238,7 @@ test("CLI broker 不认识线程时摘要为空，仍可沿用上游记录", asy
   const f = fixture({ runs: [], upstream: { model: "astra", reasoningEffort: "high" } });
   const result = await f.invoke();
   expect(result.code).toBe(0);
-  expectRequest(f, result.stdout, "astra", "high", "沿用上游记录", "沿用上游记录");
+  expectRequest(f, result.stdout, "astra", "high", "upstreamRecord", "upstreamRecord");
   expect(result.stderr).toContain("没有合格的 cxb 模型记录，沿用上游记录");
 }, TEST_BUDGET);
 test("CLI 历史快照的连接失败不能伪装成没有历史", async () => {
@@ -257,7 +257,7 @@ test("CLI 在线未落盘状态覆盖同 runId 磁盘旧状态，并合并全部
   const f = fixture({ runs: [confirmed, invalid], latest: invalid });
   const result = await f.invoke();
   expect(result.code).toBe(0);
-  expectRequest(f, result.stdout, "astra", "high", "沿用线程", "沿用线程");
+  expectRequest(f, result.stdout, "astra", "high", "thread", "thread");
   // 在线反证也须覆盖旧磁盘，不能只将合格在线项追加后再取最新。
   expect(latestModelRun("thread-test", [confirmed], [old])).toBeUndefined();
 }, TEST_BUDGET);
@@ -272,7 +272,7 @@ test("CLI 父线程、子代理与 review 子线程独立选取各自 run", asyn
     const f = fixture({ threadId });
     const result = await f.invoke();
     expect(result.code).toBe(0);
-    expectRequest(f, result.stdout, `${threadId}-model`, "high", "沿用线程", "沿用线程");
+    expectRequest(f, result.stdout, `${threadId}-model`, "high", "thread", "thread");
   }
   expect(latestModelRun("从未独立运行的子线程", readAllRuns(h.workspace.workspaceDir))).toBeUndefined();
 }, TEST_BUDGET);
@@ -295,7 +295,7 @@ test("CLI 无合格记录沿用 thread/read 并在无 -v 时提示", async () =>
   const f = fixture({ upstream: { model: "astra", reasoningEffort: "high" } });
   const result = await f.invoke();
   expect(result.code).toBe(0);
-  expectRequest(f, result.stdout, "astra", "high", "沿用上游记录", "沿用上游记录");
+  expectRequest(f, result.stdout, "astra", "high", "upstreamRecord", "upstreamRecord");
   expect(result.stderr).toContain("没有合格的 cxb 模型记录，沿用上游记录");
   expect(f.fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(1);
 }, TEST_BUDGET);
@@ -306,7 +306,7 @@ for (const missing of ["无值", "失败"] as const) test(`CLI 上游${missing}�
     const result = await f.invoke(undefined, config);
     expect(result.code).toBe(0);
     expectRequest(f, result.stdout, config.model ?? "sol", config.reasoning ?? "medium",
-      config.model ? "config 默认" : "自动选择", config.reasoning ? "config 默认" : "自动选择");
+      config.model ? "config" : "auto", config.reasoning ? "config" : "auto");
     expect(result.stderr).toContain("无法确定线程原模型");
   }
 }, TEST_BUDGET);
@@ -316,7 +316,7 @@ for (const failed of [false, true]) test(`CLI 共享模式${failed ? "读取失�
   const f = fixture({ shared: true, upstream: failed ? wireError(-32603, "读取失败") : { model: "sol", reasoningEffort: "medium" } });
   const result = await f.invoke();
   expect(result.code).toBe(0);
-  expectRequest(f, result.stdout, "astra", "high", "沿用线程", "沿用线程");
+  expectRequest(f, result.stdout, "astra", "high", "thread", "thread");
   expect(result.stderr).toContain(failed ? "未能与上游核对" : "沿用 cxb 最近记录 astra/high，上游当前配置为 sol/medium");
   expect(f.fake.calls.filter((call) => call.method === "thread/read")).toHaveLength(1);
 }, TEST_BUDGET);
@@ -342,16 +342,16 @@ test("CLI 共享显式换模型不误报沿用旧模型，同模型沿用强度�
 }, TEST_BUDGET);
 
 for (const [name, args, config, effort, source] of [
-  ["换模型自动", ["-m", "sol"], {}, "medium", "自动选择"],
-  ["换模型 config", ["-m", "sol"], { reasoning: "low" }, "low", "config 默认"],
-  ["显式强度", ["-m", "sol", "-r", "high"], { reasoning: "low" }, "high", "-r 指定"],
+  ["换模型自动", ["-m", "sol"], {}, "medium", "auto"],
+  ["换模型 config", ["-m", "sol"], { reasoning: "low" }, "low", "config"],
+  ["显式强度", ["-m", "sol", "-r", "high"], { reasoning: "low" }, "high", "flag"],
 ] as const) test(`CLI parsed.explicit：${name}`, async () => {
   save(qualified());
   const f = fixture();
   const result = await f.invoke(["--resume", "thread-test", ...args], config);
   expect(result.code).toBe(0);
-  expectRequest(f, result.stdout, "sol", effort, "-m 指定", source);
-  if (source === "-r 指定") expect(result.stderr).toContain("目录未列出强度 high，按原样提交");
+  expectRequest(f, result.stdout, "sol", effort, "flag", source);
+  if (source === "flag") expect(result.stderr).toContain("目录未列出强度 high，按原样提交");
 }, TEST_BUDGET);
 
 const unknownCatalogs: Array<[string, Model[] | Error]> = [["目录失败", new Error("目录失败")], ["模型不在目录", []],
@@ -372,7 +372,7 @@ test("CLI notice：目录失败、未知模型与无法核实强度在无 -v 时
   const f = fixture({ models: new Error("目录失败") });
   const result = await f.invoke();
   expect(result.code).toBe(0);
-  expectRequest(f, result.stdout, "astra", "high", "沿用线程", "沿用线程");
+  expectRequest(f, result.stdout, "astra", "high", "thread", "thread");
   for (const text of ["无法读取模型目录", "无法从模型目录确认 astra", "无法从目录核实强度，沿用 high"]) expect(result.stderr).toContain(text);
   expect(result.stderr).not.toContain("模型：");
 }, TEST_BUDGET);
@@ -382,7 +382,7 @@ test("CLI notice：沿用与 config 强度不支持时替换为自动选择", as
   const f = fixture();
   const result = await f.invoke(undefined, { reasoning: "low" });
   expect(result.code).toBe(0);
-  expectRequest(f, result.stdout, "astra", "xhigh", "沿用线程", "自动选择");
+  expectRequest(f, result.stdout, "astra", "xhigh", "thread", "auto");
   expect(result.stderr).toContain("目录未列出原强度 minimal");
   expect(result.stderr).toContain("目录未列出 config 强度 low");
 }, TEST_BUDGET);
@@ -392,7 +392,7 @@ test("CLI 未发送值 annotate 与 JSON 为 null，续跑同模型保留当前�
   const f = fixture({ models: [] });
   const result = await f.invoke();
   expect(result.code).toBe(0);
-  expectRequest(f, result.stdout, "astra", null, "沿用线程", "上游当前设置");
+  expectRequest(f, result.stdout, "astra", null, "thread", "upstreamCurrent");
   expect(requestValues(f).turn).not.toHaveProperty("effort");
   expect(result.stderr).toContain("推理强度沿用上游当前设置（未核实）");
 }, TEST_BUDGET);
@@ -403,7 +403,7 @@ test("CLI 新开线程不沿用已有历史，默认与空目录行为保持", a
     const f = fixture({ models: empty ? [] : catalog });
     const result = await f.invoke([]);
     expect(result.code).toBe(0);
-    expectRequest(f, result.stdout, empty ? null : "sol", empty ? null : "medium", "自动选择", empty ? "服务器默认" : "自动选择");
+    expectRequest(f, result.stdout, empty ? null : "sol", empty ? null : "medium", "auto", empty ? "serverDefault" : "auto");
     expect(f.fake.calls.some((call) => call.method === "thread/read" || call.method === "broker/runs/modelSummaries")).toBe(false);
     if (empty) {
       expect(result.stderr).toContain("推理强度由服务器默认决定");
@@ -418,7 +418,7 @@ test("CLI joined 的 JSON 仍为请求值；detach 仍只返回句柄", async ()
   const f = fixture({ shared: true, joined: true });
   const result = await f.invoke();
   expect(result.code).toBe(0);
-  expectRequest(f, result.stdout, "astra", "high", "沿用线程", "沿用线程");
+  expectRequest(f, result.stdout, "astra", "high", "thread", "thread");
   expect(JSON.parse(result.stdout).joined).toBe(true);
   const detached = fixture();
   const handle = await detached.invoke(["--resume", "thread-test", "--detach"]);
@@ -448,7 +448,7 @@ test("CLI 改道只影响显示，不改变下一次沿用值", async () => {
   const f = fixture();
   const result = await f.invoke();
   expect(result.code).toBe(0);
-  expectRequest(f, result.stdout, "astra", "high", "沿用线程", "沿用线程");
+  expectRequest(f, result.stdout, "astra", "high", "thread", "thread");
 }, TEST_BUDGET);
 
 for (const method of ["thread/read", "model/list"]) test(`CLI ${method} 超时不能被降级逻辑吞掉`, async () => {
@@ -476,12 +476,12 @@ test("真 broker：新开请求登记与不同启动回包下的 JSON、续跑�
   const first = await h.invoke(createRunHandler(fakeServerRequests()), ["run", "新要求", "-m", "astra", "-r", "high", "--json"], driver);
   expect(first.code).toBe(0);
   const payload = JSON.parse(first.stdout);
-  expect(payload).toMatchObject({ model: "astra", reasoning: "high", modelSource: "-m 指定", reasoningSource: "-r 指定" });
+  expect(payload).toMatchObject({ model: "astra", reasoning: "high", modelSource: "flag", reasoningSource: "flag" });
   const run = await observer.rpc.request<{ run: RunResult }>("broker/threads/watch", { threadId: payload.thread.id });
   expect(run.run.meta).toMatchObject({ source: "run", model: "astra", effort: "high" });
   const second = await h.invoke(createRunHandler(fakeServerRequests()), ["run", "继续", "--resume", payload.thread.id, "--json"]);
   expect(second.code, second.stderr).toBe(0);
-  expect(JSON.parse(second.stdout)).toMatchObject({ model: "astra", reasoning: "high", modelSource: "沿用线程", reasoningSource: "沿用线程" });
+  expect(JSON.parse(second.stdout)).toMatchObject({ model: "astra", reasoning: "high", modelSource: "thread", reasoningSource: "thread" });
   const { calls } = await observer.rpc.request<any>("fixture/state");
   expect(calls.filter((call: any) => call.method === "turn/start").map((call: any) => [call.params.model, call.params.effort]))
     .toEqual([["astra", "high"], ["astra", "high"]]);

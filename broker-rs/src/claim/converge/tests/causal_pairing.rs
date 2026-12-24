@@ -509,7 +509,7 @@ pub(super) fn expire_gate_unconfirmed_for(
                 assert_eq!(row["threadId"], parent, "标记必须落在调用所在父线程");
                 assert_eq!(row["turnId"], turn, "标记必须带调用所在父轮");
                 assert!(row.get("coverageIssue").is_none(), "未确认不是记录缺口");
-                assert_ne!(header.split_whitespace().nth(2), Some("记录缺口"));
+                assert_ne!(header.split_whitespace().nth(2), Some("recordGap"));
             }
         }
     }
@@ -526,7 +526,7 @@ pub(super) fn assert_no_alarm(actions: &[Action]) {
                     if let Some((header, payload)) = line.split_once("\t@cxb2 ") {
                         let row: serde_json::Value = serde_json::from_str(payload).unwrap();
                         if row["attribution"] == "unconfirmed" {
-                            assert_ne!(header.split_whitespace().nth(2), Some("记录缺口"));
+                            assert_ne!(header.split_whitespace().nth(2), Some("recordGap"));
                             assert!(row.get("coverageIssue").is_none());
                             continue;
                         }

@@ -1767,7 +1767,7 @@ fn 完成并核对文件摘要(m: &mut Machine, mock: &mut SubagentMock, all: &m
     暂存到期(m, all);
     assert!(all.iter().any(|a| matches!(a,
         Action::Store(crate::store::StoreOp::AppendLog { lines, .. })
-            if lines.iter().any(|line| line.contains("\"attribution\":\"unconfirmed\"") && line.contains(FILE_TURN) && line.contains("轮次开始")))),
+            if lines.iter().any(|line| line.contains("\"attribution\":\"unconfirmed\"") && line.contains(FILE_TURN) && line.contains("turnStarted")))),
         "目标轮原摘要可取回");
 }
 
@@ -2258,9 +2258,9 @@ fn 兄弟唤醒两轮(快照位置: usize) {
             (fields[2], payload)
         })
         .collect();
-    assert!(rows.iter().any(|(k, _)| *k == "运行开始"));
-    assert!(rows.iter().any(|(k, _)| *k == "运行结束"));
-    assert_eq!(rows.iter().filter(|(k, _)| *k == "记录缺口").count(), 0);
+    assert!(rows.iter().any(|(k, _)| *k == "runStarted"));
+    assert!(rows.iter().any(|(k, _)| *k == "runEnded"));
+    assert_eq!(rows.iter().filter(|(k, _)| *k == "recordGap").count(), 0);
     for (turn, answer) in [("第二轮", "答复-跟进一"), ("第三轮", "答复-跟进二")] {
         assert!(m.binding("乙", turn).is_none());
         let saved: Vec<_> = rows
@@ -2276,9 +2276,9 @@ fn 兄弟唤醒两轮(快照位置: usize) {
                 .map(|(k, p)| (*k, p["summary"].as_str().unwrap()))
                 .collect::<Vec<_>>(),
             [
-                ("轮次开始", turn),
-                ("条目完成", answer),
-                ("轮次完成", "completed")
+                ("turnStarted", turn),
+                ("itemCompleted", answer),
+                ("turnCompleted", "completed")
             ]
         );
     }

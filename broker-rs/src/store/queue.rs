@@ -612,7 +612,8 @@ fn worker_with_interval(disk: &mut Disk, shared: &Shared, cleanup_interval: Dura
                             .and_then(|(_, line)| line.split_once(' ').map(|(ts, _)| ts))
                             .unwrap_or(&log.dropped_at);
                         bytes.extend_from_slice(
-                            format!("{timestamp} - 丢行 丢了 {} 行\n", log.dropped).as_bytes(),
+                            format!("{timestamp} - droppedLines 丢了 {} 行\n", log.dropped)
+                                .as_bytes(),
                         );
                     }
                     for (_, line) in &log.lines {

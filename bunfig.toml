@@ -1,0 +1,3 @@
+[test]
+# 用例按中文断言，不受运行机器的系统语言影响；英文输出由专门的用例另起进程检查。
+preload = ["./src/test-support/language.ts"]

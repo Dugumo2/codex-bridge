@@ -1401,7 +1401,7 @@ fn unconfirmed_rows(actions: &[Action], item: &str) -> Vec<(String, serde_json::
             let row: serde_json::Value = serde_json::from_str(payload).unwrap();
             if row["itemId"] == item && row["attribution"] == "unconfirmed" {
                 assert!(row.get("coverageIssue").is_none(), "不能触发记录缺口");
-                assert_ne!(header.split_whitespace().nth(2), Some("记录缺口"));
+                assert_ne!(header.split_whitespace().nth(2), Some("recordGap"));
                 let run = header
                     .split_whitespace()
                     .nth(1)
@@ -1624,7 +1624,7 @@ fn 运行号为空命中淘汰标记只告警不写未确认行() {
             let row: serde_json::Value = serde_json::from_str(payload).unwrap();
             if row["itemId"] == "无主迟到" {
                 assert!(row.get("coverageIssue").is_none(), "不能触发记录缺口");
-                assert_ne!(header.split_whitespace().nth(2), Some("记录缺口"));
+                assert_ne!(header.split_whitespace().nth(2), Some("recordGap"));
             }
         }
     }

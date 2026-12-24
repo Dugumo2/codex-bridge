@@ -125,7 +125,7 @@ describe("树日志解析与静态保留窗口", () => {
   test("文件级丢行标记始终保留，包括运行首尾之外", () => {
     write(`${ts} - 丢行 丢了 3 行\n` + line() + `${ts} - 丢行 丢了 4 行\n`);
     const result = treeTimeline("thread-test", readRunLog(dir, "abcd1234")!, [runResult()]);
-    expect(result.items.map((row) => row.kind)).toEqual(["丢行", "轮次开始", "丢行"]);
+    expect(result.items.map((row) => row.kind)).toEqual(["droppedLines", "turnStarted", "droppedLines"]);
     expect(result.coverage.issues).toEqual([{ code: "droppedLines" }]);
     expect(result.items[0]).toMatchObject({ sourceRole: "log", runId: null, threadId: null });
   });
@@ -281,7 +281,7 @@ describe("show 静态树日志离线接口", () => {
       const t = context(dir, ["show", "abcd", mode, "--json"]);
       expect(await bounded(show(t.ctx), 1000, "旧裸标志日志读取未完成")).toBe(0);
       const items = mode === "--log" ? t.json[0].runs[0].items : t.json[0].items;
-      expect(items).toEqual([{ ts, kind: "轮次开始", text: `轮次开始 ${content}` }]);
+      expect(items).toEqual([{ ts, kind: "turnStarted", text: `轮次开始 ${content}` }]);
       const tree = context(dir, ["show", "abcd", mode, "--tree", "--json"]);
       expect(await bounded(show(tree.ctx), 1000, "旧裸标志树日志读取未完成")).toBe(0);
       expect(tree.json[0].coverage.issues).toEqual([{ code: "legacySourceUnknown", runId: "run-test" }]);
@@ -449,7 +449,7 @@ describe("show 静态树日志离线接口", () => {
     for (const full of [false, true]) {
       const t = context(dir, ["show", "abcd", "--log", "--json", ...(full ? ["--full"] : [])]);
       await show(t.ctx);
-      expect(t.json[0].runs[0].items).toEqual([{ ts, kind: "轮次开始", text: "轮次开始 根" }]);
+      expect(t.json[0].runs[0].items).toEqual([{ ts, kind: "turnStarted", text: "轮次开始 根" }]);
     }
   });
 });

@@ -6,9 +6,24 @@ import { CxbError, type BrokerRpc, type RunModelSummary } from "./contracts";
 import { latestModelRun, readModelRuns } from "./ledger";
 import type { Output } from "./output";
 
+/** 模型与强度的来源代号：JSON 原样输出，两种界面语言下一致；给人看时用 sourceLabel。 */
+export type SelectionSource = "flag" | "thread" | "upstreamRecord" | "config" | "auto" | "serverDefault" | "upstreamCurrent";
+
+function sourceLabel(source: SelectionSource, flag: "-m" | "-r"): string {
+  switch (source) {
+    case "flag": return `${flag} 指定`;
+    case "thread": return "沿用线程";
+    case "upstreamRecord": return "沿用上游记录";
+    case "config": return "config 默认";
+    case "auto": return "自动选择";
+    case "serverDefault": return "服务器默认";
+    case "upstreamCurrent": return "上游当前设置";
+  }
+}
+
 export interface ThreadModel { model?: string | null; reasoningEffort?: string | null }
-export interface InheritedModel { model: string; effort?: string | null; source: "沿用线程" | "沿用上游记录" }
-export interface ModelSelection { model?: string; reasoning?: string; modelSource: string; reasoningSource: string }
+export interface InheritedModel { model: string; effort?: string | null; source: "thread" | "upstreamRecord" }
+export interface ModelSelection { model?: string; reasoning?: string; modelSource: SelectionSource; reasoningSource: SelectionSource }
 
 /** 纯决策表；目录未知时不以省略 effort 的方式把旧模型强度带给新模型。 */
 export function selectRunModel(options: {
@@ -22,17 +37,17 @@ export function selectRunModel(options: {
     throw new CxbError("USAGE", "推理强度无效", { cause });
   }
   const model = (explicit.has("model") ? configuredModel : undefined) ?? inherited?.model ?? configuredModel ?? pickBestModel(models ?? []);
-  const modelSource = explicit.has("model") ? "-m 指定" : inherited ? inherited.source : configuredModel ? "config 默认" : "自动选择";
+  const modelSource = explicit.has("model") ? "flag" : inherited ? inherited.source : configuredModel ? "config" : "auto";
   const entry = models?.find((item) => item.id === model);
   const supported = entry?.supportedReasoningEfforts;
   const known = !!supported?.length;
   const includes = (effort: string) => supported?.some((item) => item.reasoningEffort === effort);
   if (model && !entry) out.notice(`无法从模型目录确认 ${model}，按原样提交`);
   let reasoning: string | undefined;
-  let reasoningSource = "自动选择";
+  let reasoningSource: SelectionSource = "auto";
   if (explicit.has("reasoning")) {
     reasoning = configuredEffort;
-    reasoningSource = "-r 指定";
+    reasoningSource = "flag";
     if (reasoning && known && !includes(reasoning)) out.notice(`${model} 目录未列出强度 ${reasoning}，按原样提交`);
   } else {
     if (model === inherited?.model && inherited?.effort) {
@@ -45,7 +60,7 @@ export function selectRunModel(options: {
     if (!reasoning && configuredEffort) {
       if (!known || includes(configuredEffort)) {
         reasoning = configuredEffort;
-        reasoningSource = "config 默认";
+        reasoningSource = "config";
         if (!known) out.notice(`无法从目录核实强度，使用 config 默认 ${reasoning}`);
       } else out.notice(`${model} 目录未列出 config 强度 ${configuredEffort}，改为自动选择`);
     }
@@ -56,10 +71,10 @@ export function selectRunModel(options: {
     }
     if (!reasoning) {
       if (!resume) {
-        reasoningSource = "服务器默认";
+        reasoningSource = "serverDefault";
         out.notice("推理强度由服务器默认决定");
-      } else if (model && inherited?.source === "沿用线程" && model === inherited.model) {
-        reasoningSource = "上游当前设置";
+      } else if (model && inherited?.source === "thread" && model === inherited.model) {
+        reasoningSource = "upstreamCurrent";
         out.notice("推理强度沿用上游当前设置（未核实）");
       } else throw new CxbError("LOCAL_ERROR", `无法确定 ${model ?? "所选模型"} 支持的推理强度，请用 -r 指定`);
     }
@@ -85,12 +100,12 @@ export async function resolveRunModel(options: {
       throw new CxbError("LOCAL_ERROR", "存在可能属于目标线程的损坏运行记录，无法可靠确定沿用值，请用 -m 和 -r 显式指定");
     }
     const run = latestModelRun(threadId, disk.runs, online);
-    if (run) inherited = { model: run.meta!.model!, effort: run.meta!.effort, source: "沿用线程" };
+    if (run) inherited = { model: run.meta!.model!, effort: run.meta!.effort, source: "thread" };
     if (!inherited) {
       let upstream: ThreadModel | undefined;
       try { upstream = await options.readThread(); } catch (error) { options.rethrow(error); }
       if (upstream?.model) {
-        inherited = { model: upstream.model, effort: upstream.reasoningEffort, source: "沿用上游记录" };
+        inherited = { model: upstream.model, effort: upstream.reasoningEffort, source: "upstreamRecord" };
         out.notice("没有合格的 cxb 模型记录，沿用上游记录");
       } else out.notice("无法确定线程原模型，退回显式参数、config 默认或自动选择");
     }
@@ -102,8 +117,8 @@ export async function resolveRunModel(options: {
   }
   const selection = selectRunModel({ ...options, resume: !!threadId, inherited, models });
   // 只有本次确实沿用 cxb 值才核对；显式换模型不能提示成「沿用」旧模型。
-  if (options.shared && inherited?.source === "沿用线程"
-    && (selection.modelSource === "沿用线程" || selection.reasoningSource === "沿用线程")) {
+  if (options.shared && inherited?.source === "thread"
+    && (selection.modelSource === "thread" || selection.reasoningSource === "thread")) {
     let upstream: ThreadModel | undefined;
     try { upstream = await options.readThread(); } catch (error) { options.rethrow(error); }
     if (!upstream?.model) out.notice("未能与上游核对线程当前模型与强度");
@@ -111,6 +126,6 @@ export async function resolveRunModel(options: {
       out.notice(`沿用 cxb 最近记录 ${inherited.model}/${inherited.effort ?? "未登记"}，上游当前配置为 ${upstream.model}/${upstream.reasoningEffort ?? "未登记"}`);
     }
   }
-  out.progress(`模型：${selection.model ?? "服务器自动选择"}（${selection.modelSource}）；推理强度：${selection.reasoning ?? "未发送"}（${selection.reasoningSource}）`);
+  out.progress(`模型：${selection.model ?? "服务器自动选择"}（${sourceLabel(selection.modelSource, "-m")}）；推理强度：${selection.reasoning ?? "未发送"}（${sourceLabel(selection.reasoningSource, "-r")}）`);
   return selection;
 }

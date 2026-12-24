@@ -132,7 +132,7 @@ fn tree_log_实际tab边界与正文标志不会混淆() {
     m.runs.log(
         "run-a",
         1000,
-        "轮次开始",
+        "turnStarted",
         "@cxb2 正文\t控制字符\n仍是摘要",
         &mut actions,
     );
@@ -143,7 +143,7 @@ fn tree_log_实际tab边界与正文标志不会混淆() {
         panic!("应写入日志");
     };
     assert_eq!(lines[0].chars().filter(|c| *c == '\t').count(), 1);
-    assert!(lines[0].contains(" 轮次开始 \t@cxb2 {"));
+    assert!(lines[0].contains(" turnStarted \t@cxb2 {"));
 }
 
 #[test]
@@ -166,7 +166,7 @@ fn tree_log_发现中间态与候选分类不写缺口_恢复完整后结束零�
         .complete = true;
     m.run_released("run-a", crate::runs::ReleaseKind::Natural, &mut actions);
     assert_eq!(m.runs.runs["run-a"].state, RunState::Ended);
-    assert!(logs(&actions).iter().all(|l| l.2 != "记录缺口"));
+    assert!(logs(&actions).iter().all(|l| l.2 != "recordGap"));
 }
 
 #[test]
@@ -198,7 +198,7 @@ fn 无候选且发现失败只写运行级缺口() {
             .filter(|l| l.3["coverageIssue"] == "discoveryIncomplete")
             .collect();
         assert_eq!(gaps.len(), 1, "每次定案只记录一次真实缺口，关闭={shutdown}");
-        assert_eq!(gaps[0].2, "记录缺口");
+        assert_eq!(gaps[0].2, "recordGap");
         assert_eq!(gaps[0].3["threadId"], "root");
         assert!(gaps[0].3["turnId"].is_null());
         assert!(logs(&actions).iter().all(|l| l.3["threadId"] != "未知"));
@@ -211,7 +211,7 @@ fn tree_log_根子孙同文件身份与同正文独立事件以及review来源()
     bind(&mut m, "run-a", "child", "ct", "root");
     bind(&mut m, "run-a", "grandchild", "gt", "child");
     let mut a = vec![];
-    m.runs.log("run-a", 1000, "运行开始", "开始", &mut a);
+    m.runs.log("run-a", 1000, "runStarted", "开始", &mut a);
     m.log_bound_child_event(
         "run-a",
         "child",
@@ -235,7 +235,7 @@ fn tree_log_根子孙同文件身份与同正文独立事件以及review来源()
         Some("rt"),
         Some("ri"),
         1000,
-        "条目完成",
+        "itemCompleted",
         "审查",
         false,
         &mut a,
@@ -328,7 +328,10 @@ fn tree_log_完成首次接纳且父轮预算空转进度不因日志改变() {
         Some(json!({"threadId":"child","turn":{"id":"ct","status":"completed","items":[]}}));
     assert!(m.dispatch_child_diagnostic("child", "turn/completed", &params, false, &mut a));
     assert!(m.dispatch_child_diagnostic("child", "turn/completed", &params, false, &mut a));
-    assert_eq!(logs(&a).iter().filter(|l| l.2 == "轮次完成").count(), 1);
+    assert_eq!(
+        logs(&a).iter().filter(|l| l.2 == "turnCompleted").count(),
+        1
+    );
     let after = &m.runs.runs["run-a"];
     assert_eq!(after.state, RunState::Running);
     assert_eq!(after.turns, before.turns);
@@ -559,7 +562,7 @@ fn 历史线程无论证据状态都按未确认保存() {
         m.settle_event_log_step(&mut a);
         let rows = logs(&a);
         assert_eq!(rows.len(), 1, "{kind:?}/{outcome:?}/被拒{rejected}");
-        assert!(rows.iter().all(|l| l.2 == "条目完成"
+        assert!(rows.iter().all(|l| l.2 == "itemCompleted"
             && l.3["attribution"] == "unconfirmed"
             && l.3["summary"] == "同毫秒同正文"
             && l.3.get("late").is_none()));
@@ -657,12 +660,12 @@ fn 暂存(m: &mut Machine, turn: &str, actions: &mut Vec<Action>) {
 
 fn 核对保存(actions: &[Action], turn: &str) {
     let rows = logs(actions);
-    assert!(rows.iter().all(|l| l.2 != "记录缺口"));
+    assert!(rows.iter().all(|l| l.2 != "recordGap"));
     let selected: Vec<_> = rows.iter().filter(|l| l.3["turnId"] == turn).collect();
     assert_eq!(selected.len(), 1);
     let row = selected[0];
     assert_eq!(row.1, "run-a");
-    assert_eq!(row.2, "条目完成");
+    assert_eq!(row.2, "itemCompleted");
     for (key, value) in [
         ("summary", "同毫秒同正文"),
         ("itemId", "same-item"),
@@ -831,7 +834,7 @@ fn 候选结束遇到已登记的绑定按已确认补写() {
         .filter(|l| l.3["turnId"] == "目标")
         .collect();
     assert_eq!(saved.len(), 1);
-    assert_eq!(saved[0].2, "条目完成");
+    assert_eq!(saved[0].2, "itemCompleted");
     assert_eq!(saved[0].3["summary"], "同毫秒同正文");
     assert!(saved[0].3.get("attribution").is_none());
     assert_eq!(m.runs.event_log.bytes, 0);
@@ -865,7 +868,7 @@ fn 证据过期后按接纳顺序取回两条摘要() {
     m.clock.mono_ms += PENDING_MS;
     m.settle_event_log_step(&mut actions);
     let rows = logs(&actions);
-    assert!(rows.iter().all(|l| l.2 != "记录缺口"));
+    assert!(rows.iter().all(|l| l.2 != "recordGap"));
     let saved: Vec<_> = rows
         .iter()
         .filter(|l| l.3["attribution"] == "unconfirmed")
@@ -960,7 +963,7 @@ fn 同一摘要逐个判断历史候选() {
     );
     assert!(rows
         .iter()
-        .all(|l| l.2 == "条目完成" && l.3["attribution"] == "unconfirmed"));
+        .all(|l| l.2 == "itemCompleted" && l.3["attribution"] == "unconfirmed"));
 }
 
 #[test]
@@ -1260,7 +1263,7 @@ async fn 历史线程淘汰后才到的摘要按未确认保存并可取回() {
         .collect();
     assert_eq!(
         rows.iter().map(|l| l.2.as_str()).collect::<Vec<_>>(),
-        ["轮次开始", "条目完成", "轮次完成"]
+        ["turnStarted", "itemCompleted", "turnCompleted"]
     );
     assert!(rows.iter().all(|l| l.1 == "run-a"
         && l.3["attribution"] == "unconfirmed"
@@ -1356,7 +1359,7 @@ fn 淘汰前后的明确失败都保存且不授予管理权() {
             .filter(|l| l.3["threadId"] == "历史线程")
             .collect();
         assert!(
-            rows.iter().any(|l| l.2 == "轮次完成"
+            rows.iter().any(|l| l.2 == "turnCompleted"
                 && l.3["attribution"] == "unconfirmed"
                 && l.3.get("late").is_none()),
             "淘汰后={after}：{rows:?}"

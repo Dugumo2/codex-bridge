@@ -428,7 +428,7 @@ fn 运行回收删除未确认覆盖表() {
 #[test]
 fn 原有未确认摘要和树形输出不新增记录缺口() {
     let actions = super::unbound_turn::unbound_turn_log_probe();
-    assert!(log_lines(&actions).iter().all(|l| !l.contains("记录缺口")));
+    assert!(log_lines(&actions).iter().all(|l| !l.contains("recordGap")));
 }
 
 #[test]
@@ -1432,7 +1432,10 @@ fn assert_exit_visible(exit: Exit) {
                 "{ctx}：统计不完整日志 {logs:?}"
             );
             for line in &logs {
-                assert!(line.contains("归属未确认"), "{ctx}：日志类别 {line}");
+                assert!(
+                    line.contains("attributionUnconfirmed"),
+                    "{ctx}：日志类别 {line}"
+                );
                 assert!(
                     line.contains("\"sourceRole\":\"run\""),
                     "{ctx}：日志来源 {line}"

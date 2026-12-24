@@ -15,6 +15,11 @@ const TRANSPORT_GRACE_MS = 100;
 type Item = Parameters<typeof serverOutput>[0][number];
 type Turn = { id: string; status: NonNullable<TreeNodeResult["status"]> };
 
+/** 交接单按这几句判断原因，只在这里写一份。 */
+export const RESULT_DEADLINE = "结果补读期限已到";
+export const RESULT_DEADLINE_OR_CANCELLED = "结果补读期限已到或已取消";
+export const RESULT_TURN_NOT_FOUND = "服务器分页中未找到本次运行的绑定轮次";
+
 class ReadFailure extends Error {}
 function unavailable(reason: string, turn?: Turn, availability: "unavailable" | "omitted" = "unavailable"): TreeNodeResult {
   return { turnId: turn?.id ?? null, status: turn?.status ?? null, source: turn ? "server" : null,
@@ -38,7 +43,7 @@ function clip(text: string, bytes: number): string {
 async function boundedRequest(rpc: BrokerRpc, method: string, params: unknown, deadline: number, signal?: AbortSignal): Promise<unknown> {
   if (signal?.aborted) throw new ReadFailure("结果补读已取消");
   const remaining = deadline - performance.now();
-  if (remaining <= 0) throw new ReadFailure("结果补读期限已到");
+  if (remaining <= 0) throw new ReadFailure(RESULT_DEADLINE);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let abort: (() => void) | undefined;
   try {
@@ -51,12 +56,12 @@ async function boundedRequest(rpc: BrokerRpc, method: string, params: unknown, d
       const expire = () => {
         const left = deadline - performance.now();
         if (remaining <= 2000 && left > 0) { timer = setTimeout(expire, Math.ceil(left)); return; }
-        fail(remaining <= 2000 ? "结果补读期限已到" : "结果读取请求超时");
+        fail(remaining <= 2000 ? RESULT_DEADLINE : "结果读取请求超时");
       };
       timer = setTimeout(expire, Math.min(2000, remaining));
     });
     const result = await Promise.race([rpc.request(method, params, { timeoutMs: Math.max(1, Math.ceil(Math.min(2000, remaining))) + TRANSPORT_GRACE_MS }), boundary]);
-    if (signal?.aborted || performance.now() >= deadline) throw new ReadFailure("结果补读期限已到或已取消");
+    if (signal?.aborted || performance.now() >= deadline) throw new ReadFailure(RESULT_DEADLINE_OR_CANCELLED);
     return result;
   } finally {
     clearTimeout(timer);
@@ -100,7 +105,7 @@ async function readOne(rpc: BrokerRpc, node: TreeNode, deadline: number, signal?
       turn = (current.data as Turn[]).find((value) => bound.has(value.id));
       cursor = current.nextCursor;
     } while (!turn && cursor !== null);
-    if (!turn) return unavailable("服务器分页中未找到本次运行的绑定轮次");
+    if (!turn) return unavailable(RESULT_TURN_NOT_FOUND);
 
     const items: Item[] = [];
     const itemCursors = new Set<string>();

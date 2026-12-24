@@ -138,7 +138,13 @@ fn 祖先晚绑定补写孙事件保留原时间且不重放完成() {
             rows.iter()
                 .map(|r| r["kind"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["轮次开始", "条目开始", "条目完成", "子线程错误", "轮次完成"]
+            [
+                "turnStarted",
+                "itemStarted",
+                "itemCompleted",
+                "childError",
+                "turnCompleted"
+            ]
         );
         for (offset, row) in rows.iter().enumerate() {
             assert_eq!(
@@ -238,17 +244,17 @@ fn 祖先未绑定的孙摘要超限与到期均保留() {
         .filter(|r| r["threadId"] == G)
         .collect();
     assert!(!saved.is_empty());
-    assert!(saved.iter().all(
-        |r| matches!(r["kind"].as_str(), Some("轮次开始" | "条目完成"))
-            && r["attribution"] == "unconfirmed"
-            && r["runId"] == R
-            && r["parentThreadId"] == C
-    ));
+    assert!(saved.iter().all(|r| matches!(
+        r["kind"].as_str(),
+        Some("turnStarted" | "itemCompleted")
+    ) && r["attribution"] == "unconfirmed"
+        && r["runId"] == R
+        && r["parentThreadId"] == C));
     assert_eq!(overflow.len() + saved.len(), 501);
     assert!(overflow
         .iter()
         .chain(&saved)
-        .filter(|r| r["kind"] == "条目完成")
+        .filter(|r| r["kind"] == "itemCompleted")
         .all(|r| r["summary"] == "孙线程已观察摘要"));
     assert!(m.binding(G, "孙轮").is_none());
 }
@@ -330,7 +336,7 @@ fn 跟进通知拒绝按候选运行记冲突且不接纳活动() {
             late.extend(mock.inject(&mut m, Event::Notification { method: "item/completed".into(), params: Some(json!({"threadId":C,"turnId":"被拒绝的新轮","item":{"id":"拒绝条目","type":"agentMessage","text":"不入候选运行"}})) }));
             assert!(!log_rows(&late)
                 .iter()
-                .any(|r| r["runId"] == R && r["threadId"] == C && r["kind"] != "记录缺口"));
+                .any(|r| r["runId"] == R && r["threadId"] == C && r["kind"] != "recordGap"));
             assert!(m.binding(C, "被拒绝的新轮").is_none());
         }
     }

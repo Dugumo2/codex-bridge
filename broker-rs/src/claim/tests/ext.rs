@@ -454,7 +454,7 @@ fn 排队交接自有加入超时断开与释放均只结算一次() {
         }
         if outcome == "disconnect" {
             assert!(!sends(&actions).iter().any(|(_, v)| v["id"] == 99));
-            assert!(actions.iter().any(|a| matches!(a,Action::Store(crate::store::StoreOp::AppendLog {lines,..}) if lines.iter().any(|l| l.contains("交接撤销")))));
+            assert!(actions.iter().any(|a| matches!(a,Action::Store(crate::store::StoreOp::AppendLog {lines,..}) if lines.iter().any(|l| l.contains("handoverRevoked")))));
         } else {
             let value = response(&actions);
             let expected = match outcome {

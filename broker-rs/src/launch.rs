@@ -89,6 +89,8 @@ pub fn serve_arguments(
         config.idle_timeout.as_millis().to_string().into(),
         "--cwd".into(),
         config.cwd.clone().into_os_string(),
+        "--language".into(),
+        crate::i18n::language().name().into(),
         "--launched-breakaway".into(),
         breakaway.to_string().into(),
     ]

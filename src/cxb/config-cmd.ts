@@ -65,7 +65,7 @@ export const configCommand: CommandHandler = async (ctx) => {
   } else if (key !== undefined && raw !== undefined) {
     const value = CONFIG_SCHEMA[key].parse(raw);
     writeUserConfig(ctx.workspace.dataRoot, { ...stored.values, [key]: value });
-    const appliesTo = ["server", "broker-idle-timeout"].includes(key) ? "brokerRestart" : "newRuns";
+    const appliesTo = key === "language" ? "nextCommand" : ["server", "broker-idle-timeout"].includes(key) ? "brokerRestart" : "newRuns";
     emit({ action: "set", key, value, appliesTo }, `已设置 ${key} = ${value}`);
   } else if (key !== undefined) {
     const source = Object.hasOwn(stored.values, key) ? "config" : "default";
@@ -76,7 +76,9 @@ export const configCommand: CommandHandler = async (ctx) => {
     emit({ path: stored.path, values, unknownKeys: stored.unknownKeys }, [`配置文件：${stored.path}`, ...Object.entries(values).map(([name, entry]) => `${name} = ${entry.value ?? "自动"}（${entry.source === "config" ? "配置" : "默认"}）`), ...(stored.unknownKeys.length ? [`未知键：${stored.unknownKeys.map(safeSummary).join("、")}`] : [])].join("\n"));
   }
   if (ctx.parsed.options.unset || raw !== undefined) {
-    ctx.out.progress(key === undefined || ["server", "broker-idle-timeout"].includes(key)
+    ctx.out.progress(key === "language"
+      ? "从下一条命令起生效；broker 的推送和运行日志在它重启后换语言"
+      : key === undefined || ["server", "broker-idle-timeout"].includes(key)
       ? "broker 重启后生效（当前 broker 空闲退出或被替换后）；运行选项只影响之后新开的运行"
       : "只影响之后新开的运行");
   }

@@ -254,7 +254,7 @@ for (const mode of ["", "--tail", "--log", "--server", "--follow"]) test(`show $
   expect(t.fake.calls.filter((call) => call.method === "broker/runs/modelSummaries")).toHaveLength(1);
   const selected = await resolveRunModel({ request: t.fake.rpc.request, workspaceDir: dir, threadId: "thread-test", shared: false,
     explicit: new Set(), out: t.ctx.out, readThread: async () => undefined, rethrow: () => {} });
-  expect(selected).toMatchObject({ model: t.json.at(-1).model, reasoning: t.json.at(-1).reasoning, modelSource: "沿用线程" });
+  expect(selected).toMatchObject({ model: t.json.at(-1).model, reasoning: t.json.at(-1).reasoning, modelSource: "thread" });
 });
 
 test("show 运行中结果带来源与暂存改道，仍保留退出码 5 和空正文", async () => {

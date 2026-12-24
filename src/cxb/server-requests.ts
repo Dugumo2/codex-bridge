@@ -213,7 +213,8 @@ function line(value: unknown): string {
   return sanitizeForTerminal(text).replace(/[\r\n\t\u0080-\u009f\u202a-\u202e\u2066-\u2069]/g, " ");
 }
 
-function summary(item: InboxItem): string {
+/** 一行摘要；调用方负责先脱敏 params。 */
+export function itemSummary(item: InboxItem): string {
   const params = object(item.params);
   switch (item.kind) {
     case "approval": {
@@ -255,7 +256,7 @@ export const renderPending: RenderPending = (items, ctx) => {
     const params = object(item.params);
     const answer = item.kind === "question" ? '"你的回答"'
       : item.kind === "mcp" && params.mode !== "url" ? "-（从标准输入提供表单 JSON）" : "yes（接受）或 no（拒绝）";
-    return `${line(item.id)} ${summary(item)}；回答：cxb reply ${line(item.id)} ${answer}${item.kind === "guardian" ? `；同意后用 cxb run --resume ${line(ctx.shortId)} \"继续\" 开启下一轮` : ""}`;
+    return `${line(item.id)} ${itemSummary(item)}；回答：cxb reply ${line(item.id)} ${answer}${item.kind === "guardian" ? `；同意后用 cxb run --resume ${line(ctx.shortId)} \"继续\" 开启下一轮` : ""}`;
   });
   lines.push(`cxb wait ${line(ctx.shortId)}`);
   return { text: lines.join("\n"), json: { ok: false, status: "waiting", threadId: ctx.threadId, pending } };

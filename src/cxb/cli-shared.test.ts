@@ -136,10 +136,10 @@ describe("ledger：只读 broker 账本", () => {
     writeFileSync(join(dir, "runs", "aaaa1111.log"), "2026-10-06T00:00:01.000Z - 丢行 丢了 2 行\r\n"
       + "2026-10-06T00:00:01.000Z run-1 空转刹车暂停目标 内容 含 空格\n2026-10-06T00:00:02.000Z run-1 运行结束\n2026-10-06T00:00:03.000Z run-1 写到一半");
     expect(readRunLog(dir, "aaaa1111")).toEqual([
-      { ts: "2026-10-06T00:00:00.000Z", runId: "run-1", event: "运行开始", content: "run-1", text: "运行开始 run-1" },
-      { ts: "2026-10-06T00:00:01.000Z", runId: null, event: "丢行", content: "丢了 2 行", text: "丢行 丢了 2 行" },
-      { ts: "2026-10-06T00:00:01.000Z", runId: "run-1", event: "空转刹车暂停目标", content: "内容 含 空格", text: "空转刹车暂停目标 内容 含 空格" },
-      { ts: "2026-10-06T00:00:02.000Z", runId: "run-1", event: "运行结束", content: "", text: "运行结束" },
+      { ts: "2026-10-06T00:00:00.000Z", runId: "run-1", event: "runStarted", content: "run-1", text: "运行开始 run-1" },
+      { ts: "2026-10-06T00:00:01.000Z", runId: null, event: "droppedLines", content: "丢了 2 行", text: "丢行 丢了 2 行" },
+      { ts: "2026-10-06T00:00:01.000Z", runId: "run-1", event: "loopGuardPausedGoal", content: "内容 含 空格", text: "空转刹车暂停目标 内容 含 空格" },
+      { ts: "2026-10-06T00:00:02.000Z", runId: "run-1", event: "runEnded", content: "", text: "运行结束" },
     ]);
     // 完整的行格式不对就是损坏：没有时间戳、旧格式（第二段是事件名）、缺事件、旧的无时间戳丢行标记。
     for (const bad of ["乱码一行", "2026-10-06T00:00:00.000Z 运行开始 run-1", "2026-10-06T00:00:00.000Z run-1", "丢了 3 行"]) {

@@ -9,6 +9,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::endpoint::Endpoint;
 use crate::error::BrokerError;
+use crate::i18n::Language;
 
 #[path = "diag.rs"]
 pub mod diag;
@@ -44,6 +45,9 @@ pub struct ServeArgs {
     /// 空闲多少毫秒后自动退出，必须为正数。
     #[arg(long = "idle-timeout", value_parser = clap::value_parser!(u64).range(1..), default_value_t = DEFAULT_IDLE_TIMEOUT_MS)]
     pub idle_timeout_ms: u64,
+    /// 推送、运行日志与报错用的语言，由命令行按界面语言传入；内部日志不受影响。
+    #[arg(long, value_enum, default_value_t = Language::Zh)]
+    pub language: Language,
 }
 
 /// serve 子命令：公共参数加上只由 launch 传入的隐藏参数。
@@ -85,11 +89,13 @@ pub fn run(cli: Cli) -> Result<i32, BrokerError> {
     match cli.command {
         Command::DiagExec(args) => Ok(diag::run(&args)),
         Command::Serve(command) => {
+            crate::i18n::set(command.args.language);
             let config = command.args.resolve()?;
             tracing::info!(?config, launched_breakaway = ?command.launched_breakaway, "启动 serve");
             crate::serve::run(config, command.launched_breakaway)
         }
         Command::Launch(args) => {
+            crate::i18n::set(args.language);
             let config = args.resolve()?;
             let launched = crate::launch::launch(&args.endpoint, &config)?;
             tracing::info!(

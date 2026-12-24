@@ -83,7 +83,7 @@ fn 全部丢弃仍有带时间戳的单一标记() {
     let parts: Vec<_> = text.trim_end().splitn(4, ' ').collect();
     assert_eq!(parts[0].len(), 24);
     assert!(parts[0].ends_with('Z'));
-    assert_eq!(&parts[1..], &["-", "丢行", "丢了 1 行"]);
+    assert_eq!(&parts[1..], &["-", "droppedLines", "丢了 1 行"]);
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn 两路截断计数合并只写一个标记() {
     let mut disk = temp.disk();
     let shared = shared();
     let line = format!(
-        "2026-10-07T00:00:00.000Z run-abc-123abc 条目完成 {}",
+        "2026-10-07T00:00:00.000Z run-abc-123abc itemCompleted {}",
         "甲".repeat(2000)
     );
     for _ in 0..2 {
@@ -108,7 +108,7 @@ fn 两路截断计数合并只写一个标记() {
     shared.begin_drain();
     worker(&mut disk, &shared);
     let text = fs::read_to_string(disk.dir.join("runs/t.log")).unwrap();
-    assert_eq!(text.matches(" - 丢行 ").count(), 1);
+    assert_eq!(text.matches(" - droppedLines ").count(), 1);
     assert_eq!(text.lines().count() as u64 + dropped, 601);
 }
 
@@ -264,7 +264,7 @@ async fn 日志入口上限与丢行提示() {
     let mut disk = temp.disk();
     let shared = Arc::new(shared());
     let line = format!(
-        "2026-10-07T00:00:00.000Z run-abc-123abc 条目完成 {}",
+        "2026-10-07T00:00:00.000Z run-abc-123abc itemCompleted {}",
         "甲".repeat(1000)
     );
     shared.submit(StoreOp::AppendLog {
@@ -273,7 +273,7 @@ async fn 日志入口上限与丢行提示() {
     });
     shared.submit(StoreOp::AppendLog {
         short_id: "t".into(),
-        lines: vec!["2026-10-07T00:00:01.000Z run-abc-123abc 运行结束 最后一行".into()],
+        lines: vec!["2026-10-07T00:00:01.000Z run-abc-123abc runEnded 最后一行".into()],
     });
     let dropped = {
         let state = shared.lock();
@@ -291,7 +291,7 @@ async fn 日志入口上限与丢行提示() {
     thread.join().unwrap();
     let text = fs::read_to_string(temp.dir().join("runs/t.log")).unwrap();
     assert!(text.starts_with(&format!(
-        "2026-10-07T00:00:00.000Z - 丢行 丢了 {dropped} 行\n"
+        "2026-10-07T00:00:00.000Z - droppedLines 丢了 {dropped} 行\n"
     )));
     assert!(text.ends_with("最后一行\n"));
     assert!(text.len() <= MAX_PENDING_LOG_BYTES);

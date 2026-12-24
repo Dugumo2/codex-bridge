@@ -4,8 +4,8 @@ import { CxbError } from "./contracts";
 
 describe("配置键表", () => {
   test("包含全部配置键，字符串转换为各自的存储类型", () => {
-    expect(CONFIG_KEYS).toEqual(["model", "reasoning", "sandbox", "approval", "timeout", "converge-timeout", "stall-timeout", "upstream-error-policy", "memory", "server", "broker-idle-timeout", "mcp-disabled", "mcp-when-never", "notify", "auto-archive"]);
-    const values = { model: "模型", reasoning: "ultra", sandbox: "read-only", approval: "auto", timeout: "3600", memory: "false", server: "private", "converge-timeout": "3600", "stall-timeout": "0", "upstream-error-policy": "observe", "broker-idle-timeout": "300", "mcp-disabled": "backlog, serena,backlog", "mcp-when-never": "keep", notify: "on", "auto-archive": "30" };
+    expect(CONFIG_KEYS).toEqual(["model", "reasoning", "sandbox", "approval", "timeout", "converge-timeout", "stall-timeout", "upstream-error-policy", "memory", "server", "broker-idle-timeout", "mcp-disabled", "mcp-when-never", "notify", "auto-archive", "language"]);
+    const values = { model: "模型", reasoning: "ultra", sandbox: "read-only", approval: "auto", timeout: "3600", memory: "false", server: "private", "converge-timeout": "3600", "stall-timeout": "0", "upstream-error-policy": "observe", "broker-idle-timeout": "300", "mcp-disabled": "backlog, serena,backlog", "mcp-when-never": "keep", notify: "on", "auto-archive": "30", language: "en" };
     values.model = "provider/model:[v1]";
     for (const key of CONFIG_KEYS) {
       const spec = CONFIG_SCHEMA[key];

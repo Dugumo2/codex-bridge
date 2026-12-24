@@ -276,8 +276,13 @@ impl Machine {
             None,
             actions,
         );
-        self.runs
-            .log(run, self.clock.now_ms, "推送已登记", "推送已登记", actions);
+        self.runs.log(
+            run,
+            self.clock.now_ms,
+            "notifyRegistered",
+            "推送已登记",
+            actions,
+        );
         if !pending_shown {
             for item in &pending {
                 self.notify_item_added(item, actions);
@@ -306,7 +311,7 @@ impl Machine {
             self.runs.log(
                 run,
                 self.clock.now_ms,
-                "推送未发",
+                "notifySkipped",
                 "推送未发：wait 已接收",
                 actions,
             );
@@ -499,7 +504,7 @@ impl Machine {
                 self.runs.log(
                     run,
                     self.clock.now_ms,
-                    "推送已投出",
+                    "notifySent",
                     &format!("推送已投出（{kind}）"),
                     actions,
                 );
@@ -529,7 +534,7 @@ impl Machine {
                 self.runs.log(
                     run,
                     self.clock.now_ms,
-                    "推送失败",
+                    "notifyFailed",
                     &format!("推送失败：{}", failure.reason()),
                     actions,
                 );

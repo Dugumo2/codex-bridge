@@ -1040,7 +1040,7 @@ impl Machine {
                     None,
                     None,
                     self.clock.now_ms,
-                    "交接撤销",
+                    "handoverRevoked",
                     "发起连接已断开",
                     false,
                     actions,

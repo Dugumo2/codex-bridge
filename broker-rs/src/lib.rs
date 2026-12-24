@@ -9,6 +9,7 @@ pub mod cli;
 pub mod core;
 pub mod endpoint;
 pub mod error;
+pub mod i18n;
 pub mod inbox;
 pub mod ipc;
 pub mod job;

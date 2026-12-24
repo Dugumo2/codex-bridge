@@ -244,7 +244,7 @@ fn 未归属轮无论消息方向均保存原摘要() {
             if let Action::Store(crate::store::StoreOp::AppendLog { lines, .. }) = action {
                 for line in lines {
                     let fields: Vec<_> = line.splitn(4, ' ').collect();
-                    assert_ne!(fields[2], "记录缺口");
+                    assert_ne!(fields[2], "recordGap");
                     let row: serde_json::Value =
                         serde_json::from_str(fields[3].strip_prefix("\t@cxb2 ").unwrap()).unwrap();
                     if row["itemId"] == "条目一" {
@@ -355,15 +355,15 @@ fn 未归属轮_结束移出后消费记录迟到补上归属_重建并进入汇
         .collect();
     assert_eq!(
         late.first().map(String::as_str),
-        Some("轮次开始"),
+        Some("turnStarted"),
         "补写从 U 的开始摘要起：{late:?}"
     );
     assert_eq!(
         late.last().map(String::as_str),
-        Some("轮次完成"),
+        Some("turnCompleted"),
         "补写到 U 的完成摘要止：{late:?}"
     );
-    for kind in ["轮次开始", "轮次完成"] {
+    for kind in ["turnStarted", "turnCompleted"] {
         assert_eq!(
             late.iter().filter(|k| k.as_str() == kind).count(),
             1,

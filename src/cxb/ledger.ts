@@ -8,6 +8,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { modelTurn } from "./run-result";
 import { CxbError, type LifecycleInfo, type RunMeta, type RunResult, type RunModelSummary, type ModelRun } from "./contracts";
+import { eventCode, eventLabel } from "./log-events";
 import type { LogCoverageIssue, TreeLogPayload } from "./tree-log-types";
 
 /**
@@ -53,10 +54,11 @@ export interface LogLine {
   ts: string;
   /** 所属运行；丢行标记等不属于任何运行的行为 null。 */
   runId: string | null;
+  /** 事件代号（log-events.ts）。 */
   event: string;
   /** 可为空串。 */
   content: string;
-  /** 显示用：`事件 内容`（内容为空时只有事件）。 */
+  /** 显示用：`事件显示名 内容`（内容为空时只有显示名）。 */
   text: string;
 }
 
@@ -293,9 +295,9 @@ function parseLog(text: string, label: string): LogLine[] {
   for (const raw of lines) {
     const line = raw.replace(/\r$/, "");
     if (!line) continue;
-    const [ts, run, event, ...rest] = line.split(" ");
+    const [ts, run, name, ...rest] = line.split(" ");
     let content = rest.join(" ");
-    if (!TIMESTAMP.test(ts!) || run === undefined || (run !== "-" && !RUN_ID.test(run)) || !event) {
+    if (!TIMESTAMP.test(ts!) || run === undefined || (run !== "-" && !RUN_ID.test(run)) || !name) {
       throw new CxbError("LOCAL_ERROR", `${label}有损坏的行`);
     }
     let source: TreeLogPayload | undefined;
@@ -319,7 +321,9 @@ function parseLog(text: string, label: string): LogLine[] {
         content = source.summary;
       } catch (cause) { throw new CxbError("LOCAL_ERROR", `${label}有损坏的 @cxb2 行`, { cause }); }
     }
-    parsed.push({ ts: ts!, runId: run === "-" ? null : run, event, content, text: content ? `${event} ${content}` : event,
+    const event = eventCode(name);
+    const shown = eventLabel(event);
+    parsed.push({ ts: ts!, runId: run === "-" ? null : run, event, content, text: content ? `${shown} ${content}` : shown,
       ...(source ? { source } : {}) });
   }
   return parsed;

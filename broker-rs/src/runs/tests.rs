@@ -69,18 +69,18 @@ fn 每类日志带运行编号且内容清洗与空内容符合四段格式() {
     let run = "run-abc-123abc";
     open(&mut m, run, "P");
     for event in [
-        "运行开始",
-        "运行结束",
-        "轮次开始",
-        "轮次完成",
-        "条目开始",
-        "条目完成",
-        "停止发起",
-        "停止确认",
-        "空转刹车",
-        "空转刹车暂停目标",
-        "启动失败",
-        "交接撤销",
+        "runStarted",
+        "runEnded",
+        "turnStarted",
+        "turnCompleted",
+        "itemStarted",
+        "itemCompleted",
+        "stopRequested",
+        "stopConfirmed",
+        "loopGuard",
+        "loopGuardPausedGoal",
+        "startFailed",
+        "handoverRevoked",
     ] {
         for content in [String::new(), "甲\n乙\t丙\r丁\0".repeat(100)] {
             let mut a = vec![];

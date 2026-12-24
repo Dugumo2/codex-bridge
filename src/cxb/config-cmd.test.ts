@@ -15,20 +15,20 @@ test("显示全部及单键 JSON 形状，不连接 broker", async () => {
   const all = await h.invoke(["config", "--json"]);
   expect(all.code).toBe(0);
   expect(JSON.parse(all.stdout)).toEqual({ ok: true, command: "config", path: join(process.platform === "win32" ? h.home : physicalPath(h.home), "config.json"), values: {
-    model: { value: null, source: "default" }, reasoning: { value: null, source: "default" }, sandbox: { value: "workspace-write", source: "default" }, approval: { value: "never", source: "default" }, timeout: { value: 3600, source: "default" }, "converge-timeout": { value: 3600, source: "default" }, "stall-timeout": { value: 600, source: "default" }, "upstream-error-policy": { value: "observe", source: "default" }, memory: { value: false, source: "default" }, server: { value: "auto", source: "default" }, "broker-idle-timeout": { value: 300, source: "default" }, "mcp-disabled": { value: null, source: "default" }, "mcp-when-never": { value: "keep", source: "default" }, notify: { value: "off", source: "default" }, "auto-archive": { value: "off", source: "default" },
+    model: { value: null, source: "default" }, reasoning: { value: null, source: "default" }, sandbox: { value: "workspace-write", source: "default" }, approval: { value: "never", source: "default" }, timeout: { value: 3600, source: "default" }, "converge-timeout": { value: 3600, source: "default" }, "stall-timeout": { value: 600, source: "default" }, "upstream-error-policy": { value: "observe", source: "default" }, memory: { value: false, source: "default" }, server: { value: "auto", source: "default" }, "broker-idle-timeout": { value: 300, source: "default" }, "mcp-disabled": { value: null, source: "default" }, "mcp-when-never": { value: "keep", source: "default" }, notify: { value: "off", source: "default" }, "auto-archive": { value: "off", source: "default" }, language: { value: null, source: "default" },
   }, unknownKeys: [] });
   expect(JSON.parse((await h.invoke(["config", "timeout", "--json"])).stdout)).toEqual({ ok: true, command: "config", key: "timeout", value: 3600, source: "default" });
   expect((await h.invoke(["config"])).stdout).toContain("配置文件");
 });
 
-const valid = { model: "model-a", reasoning: "high", sandbox: "read-only", approval: "auto", timeout: "7", memory: "true", server: "private", "converge-timeout": "81", "stall-timeout": "0", "upstream-error-policy": "stop-access", "broker-idle-timeout": "42", "mcp-disabled": "backlog,serena", "mcp-when-never": "off", notify: "on", "auto-archive": "45" };
+const valid = { model: "model-a", reasoning: "high", sandbox: "read-only", approval: "auto", timeout: "7", memory: "true", server: "private", "converge-timeout": "81", "stall-timeout": "0", "upstream-error-policy": "stop-access", "broker-idle-timeout": "42", "mcp-disabled": "backlog,serena", "mcp-when-never": "off", notify: "on", "auto-archive": "45", language: "zh" };
 for (const key of CONFIG_KEYS) test(`设置、读取、单键清除及生效提示：${key}`, async () => {
   writeUserConfig(h.home, { future: { x: 1 } });
   const value = ["timeout", "converge-timeout", "stall-timeout", "broker-idle-timeout", "auto-archive"].includes(key) ? Number(valid[key]) : key === "memory" ? true : valid[key];
   const set = await h.invoke(["config", key, valid[key], "--json", "-v"]);
   expect(set.code).toBe(0);
-  expect(JSON.parse(set.stdout)).toEqual({ ok: true, command: "config", action: "set", key, value, appliesTo: ["server", "broker-idle-timeout"].includes(key) ? "brokerRestart" : "newRuns" });
-  expect(set.stderr).toContain(["server", "broker-idle-timeout"].includes(key) ? "broker 重启后生效" : "只影响之后新开的运行");
+  expect(JSON.parse(set.stdout)).toEqual({ ok: true, command: "config", action: "set", key, value, appliesTo: key === "language" ? "nextCommand" : ["server", "broker-idle-timeout"].includes(key) ? "brokerRestart" : "newRuns" });
+  expect(set.stderr).toContain(key === "language" ? "从下一条命令起生效" : ["server", "broker-idle-timeout"].includes(key) ? "broker 重启后生效" : "只影响之后新开的运行");
   expect(JSON.parse((await h.invoke(["config", key, "--json"])).stdout)).toMatchObject({ key, value, source: "config" });
   expect(JSON.parse((await h.invoke(["config", key, "--unset", "--json"])).stdout)).toEqual({ ok: true, command: "config", action: "unset", key });
   expect(readUserConfig(h.home).values).toEqual({ future: { x: 1 } });

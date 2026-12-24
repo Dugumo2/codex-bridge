@@ -709,7 +709,7 @@ impl Machine {
                 Some(&key.1),
                 None,
                 self.clock.now_ms,
-                "归属未确认",
+                "attributionUnconfirmed",
                 "汇总后出现、未计入",
                 false,
                 false,
@@ -778,7 +778,7 @@ impl Machine {
             None,
             None,
             self.clock.now_ms,
-            "归属未确认",
+            "attributionUnconfirmed",
             &format!(
                 "统计不完整{}：{}；已登记归属未确认 {count} 条",
                 if before_summary {
@@ -844,7 +844,7 @@ impl Machine {
             None,
             None,
             self.clock.now_ms,
-            "归属未确认",
+            "attributionUnconfirmed",
             &format!("另有 {count} 条归属未确认的轮未单独记录"),
             false,
             false,

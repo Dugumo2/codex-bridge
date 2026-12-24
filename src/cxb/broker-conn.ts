@@ -12,6 +12,7 @@ import net from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "../config";
+import { language } from "../i18n";
 import { safeSummary } from "./user-config";
 export { safeSummary } from "./user-config";
 import { createRpcEndpoint } from "../rpc";
@@ -258,7 +259,7 @@ export const connectBroker = async (opts: ProbeConnectOptions): Promise<BrokerCo
   async function launch(): Promise<void> {
     if (launches >= 3) throw unavailable("已尝试拉起 broker 三次，仍无法连接", undefined, true);
     launches++;
-    const args = ["launch", "--endpoint", opts.workspace.endpoint, "--cwd", opts.workspace.root];
+    const args = ["launch", "--endpoint", opts.workspace.endpoint, "--cwd", opts.workspace.root, "--language", language()];
     if (opts.idleTimeoutMs !== undefined) args.push("--idle-timeout", String(opts.idleTimeoutMs));
     opts.log?.(`拉起 broker（第 ${launches} 次）：${opts.brokerBin}`);
     // 已开始的 launch 等它在原期限内结束，解析候选 PID 后再响应取消，不能遗失进程信息。
