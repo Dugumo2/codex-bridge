@@ -2,7 +2,7 @@ import { tr } from "../i18n";
 import type { BrokerRpc, RunResult, UpstreamError, UpstreamErrorCategory } from "./contracts";
 import { resultTurn } from "./run-result";
 import { redactParams } from "./server-requests";
-import { createDiagnosticStore, diagnosticFields, isCompleteDiagnosticNotice, isUnconfirmedRun, type DiagnosticView } from "./run-diagnostics";
+import { createDiagnosticStore, diagnosticFields, isCompleteDiagnosticNotice, isUnconfirmedRun, stopUnproven, type DiagnosticView } from "./run-diagnostics";
 import { stopStageDescription } from "./stop-diagnostics";
 
 const labels: Record<UpstreamErrorCategory, string> = {
@@ -61,11 +61,19 @@ export function upstreamLabel(error: UpstreamError): string {
   return `${labels[error.category] ?? labels.unknown}${note}`;
 }
 function reason(error: UpstreamError): string { return diagnosticLine(error.additionalDetails?.trim() ? error.additionalDetails : error.message); }
-export function upstreamNoticeLines(error: UpstreamError, ended = false): string[] {
+/** 一次上游报错现在的处境；没确认停下的运行不能说已结束。 */
+export function upstreamErrorStatus(run: Parameters<typeof stopUnproven>[0], error: UpstreamError): string {
+  if (run.state === "ended" || run.state === "lost") return endedLabel(stopUnproven(run));
+  return error.willRetry === true ? tr("仍在重试", "still retrying") : error.willRetry === false ? tr("已报告终止错误", "a final error was reported") : tr("重试状态未知", "retry state unknown");
+}
+function endedLabel(unproven: boolean): string {
+  return unproven ? tr("停止尚未确认", "the stop is not confirmed") : tr("运行已结束", "the run has ended");
+}
+export function upstreamNoticeLines(error: UpstreamError, ended = false, unproven = false): string[] {
   const label = upstreamLabel(error);
   const first = ended ? tr(
-    `[cxb] 最近上游报错：${label}，共观察到 ${error.count} 次（运行已结束）。`,
-    `[cxb] Latest upstream error: ${label}; seen ${error.count} time(s) (the run has ended).`)
+    `[cxb] 最近上游报错：${label}，共观察到 ${error.count} 次（${endedLabel(unproven)}）。`,
+    `[cxb] Latest upstream error: ${label}; seen ${error.count} time(s) (${endedLabel(unproven)}).`)
     : error.willRetry === true ? tr(
       `[cxb] ${label}，Codex 正在重试；已观察到 ${error.count} 次。`,
       `[cxb] ${label}; Codex is retrying; seen ${error.count} time(s).`)
@@ -75,11 +83,10 @@ export function upstreamNoticeLines(error: UpstreamError, ended = false): string
   const fix = remedy(error);
   return fix ? [first, tr(`[cxb] 原因：${reason(error)}`, `[cxb] Reason: ${reason(error)}`), fix] : [first, tr(`[cxb] 原因：${reason(error)}`, `[cxb] Reason: ${reason(error)}`)];
 }
-export function upstreamShowLines(run: Pick<RunResult, "state" | "upstreamError">): string[] {
+export function upstreamShowLines(run: Pick<RunResult, "state" | "upstreamError"> & Partial<RunResult>): string[] {
   const error = run.upstreamError;
   if (!error) return [];
-  const status = run.state === "ended" || run.state === "lost" ? tr("运行已结束", "the run has ended")
-    : error.willRetry === true ? tr("仍在重试", "still retrying") : error.willRetry === false ? tr("已报告终止错误", "a final error was reported") : tr("重试状态未知", "retry state unknown");
+  const status = upstreamErrorStatus(run, error);
   const fix = remedy(error);
   const lines = [tr(
     `最近上游报错：${upstreamLabel(error)}；${error.count} 次；首次 ${new Date(error.firstSeenAt).toISOString()}，最近 ${new Date(error.lastSeenAt).toISOString()}；${status}`,
@@ -154,7 +161,7 @@ export function observeUpstreamErrors(rpc: BrokerRpc, runId: () => string | null
     if (previous?.revision !== undefined && previous.revision === view.diagnosticRevision) return;
     if (previous && previous.key === key && previous.retry === error.willRetry && !ended && now() - previous.at < 30_000) return;
     printed.set(view.runId, { key, retry: error.willRetry, at: now(), ended, revision: view.diagnosticRevision });
-    const lines = upstreamNoticeLines(error, ended);
+    const lines = upstreamNoticeLines(error, ended, stopUnproven(view));
     let shown = reasons.get(view.runId);
     if (!shown) reasons.set(view.runId, shown = new Set());
     shown.add(reason(error));
@@ -215,7 +222,7 @@ export function observeUpstreamErrors(rpc: BrokerRpc, runId: () => string | null
       if (previous?.revision !== undefined && previous.revision === view.diagnosticRevision) continue;
       if (previous?.key === key && (ended || previous.retry === error.willRetry && now() - previous.at < 30_000)) continue;
       printed.set(printedId, { key, retry: error.willRetry, at: now(), ended, revision: view.diagnosticRevision });
-      const [first, cause, ...rest] = upstreamNoticeLines(error, ended);
+      const [first, cause, ...rest] = upstreamNoticeLines(error, ended, stopUnproven(view));
       notice(first!.replace("[cxb] ", tr(
         `[cxb] 子代理 ${child.threadId.slice(0, 8)} `,
         `[cxb] Sub-agent ${child.threadId.slice(0, 8)}: `)));
@@ -274,7 +281,7 @@ export function observeUpstreamErrors(rpc: BrokerRpc, runId: () => string | null
       const error2 = latest?.upstreamError;
       const fix = error2 ? remedy(error2) : null;
       // 改法行只在上方提示还没说过时才补一遍；补时先补一行中文标签（晚接入时上方没有它）。
-      if (fix && error2 && remedied(run.runId, error2)) { notice(upstreamNoticeLines(error2, true)[0]!); notice(fix); }
+      if (fix && error2 && remedied(run.runId, error2)) { notice(upstreamNoticeLines(error2, true, stopUnproven(run))[0]!); notice(fix); }
     } else display(merge(run), true);
   };
   const off = rpc.on("broker/run/updated", (raw) => { if (raw && typeof raw === "object") accept(raw as View); });

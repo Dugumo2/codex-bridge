@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { RunResult } from "./contracts";
-import { createDiagnosticStore, diagnosticFields } from "./run-diagnostics";
+import { createDiagnosticStore, diagnosticFields, stopUnproven } from "./run-diagnostics";
 import { observeUpstreamErrors, upstreamResultFields } from "./upstream-errors";
 import { FakeRpc, runResult } from "./test-fixtures/run-fakes";
 import { childError, stall, stopDiagnostics } from "./test-fixtures/diagnostic-records";
@@ -83,12 +83,23 @@ test("没有确认停下的结论时不说已停止", () => {
     const o = observer();
     try {
       o.observed.apply(runResult({ state, status: "interrupted", interruptReason, stopOutcome: null, diagnosticRevision: 1,
-        upstreamError: childError().upstreamError, stall: stall({ phase: "stopping" }) }));
-      expect(o.lines.length).toBeGreaterThan(0);
-      expect(o.lines.filter((line) => /已按|已因/.test(line))).toEqual([]);
+        upstreamError: childError().upstreamError, stopDiagnostics: stopDiagnostics() }));
+      expect(o.lines).toEqual(["[cxb] 最近上游报错：上游认证失败（HTTP 401），共观察到 3 次（停止尚未确认）。", "[cxb] 原因：认证已过期"]);
     } finally { o.close(); }
   }
 });
+
+test.each([
+  ["确认停下", { state: "ended", status: "interrupted", stopOutcome: "confirmed", stopDiagnostics: {} }, false],
+  ["到期限没确认", { state: "ended", status: "failed", stopOutcome: "unconfirmed" }, true],
+  ["要求过停止但没有结论", { state: "ended", status: "interrupted", stopOutcome: null, stopDiagnostics: {} }, true],
+  ["主动停止但没有结论", { state: "ended", status: "interrupted", stopOutcome: null, interruptReason: "stop" }, true],
+  ["失联", { state: "lost", status: null, stopOutcome: null }, true],
+  ["失联后核实停下", { state: "lost", status: null, stopOutcome: "confirmed" }, false],
+  ["没要求过停止", { state: "ended", status: "failed", stopOutcome: null, stopDiagnostics: null }, false],
+  ["停止前已自然完成", { state: "ended", status: "completed", stopOutcome: null, stopDiagnostics: {} }, false],
+  ["还在停", { state: "stopping", status: null, stopOutcome: null, stopDiagnostics: {} }, false],
+] as const)("能不能说停下了：%s", (_name, run, unproven) => { expect(stopUnproven(run)).toBe(unproven); });
 
 test("停止未确认四种阶段按优先级逐字，阶段说明相同不重复", () => {
   const o = observer();

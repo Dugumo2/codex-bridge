@@ -54,7 +54,7 @@ test("默认 show 两行逐字与已结束／失联不宣称仍在重试", () =>
   expect(upstreamShowLines(runResult({ upstreamError: upstreamError(), state: "running" }))).toEqual([
     "最近上游报错：上游认证失败（HTTP 401）；3 次；首次 1970-01-01T00:00:01.000Z，最近 1970-01-01T00:00:02.000Z；仍在重试", "原因：认证已过期",
   ]);
-  for (const state of ["ended", "lost"] as const) expect(upstreamShowLines(runResult({ upstreamError: upstreamError(), state }))[0]).toEndWith("；运行已结束");
+  for (const [state, text] of [["ended", "运行已结束"], ["lost", "停止尚未确认"]] as const) expect(upstreamShowLines(runResult({ upstreamError: upstreamError(), state }))[0]).toEndWith(`；${text}`);
   expect(upstreamShowLines(runResult())).toEqual([]);
 });
 test("分组键逐项一致：只归一整段重连提示，保留其他 n/m 与正文", () => {

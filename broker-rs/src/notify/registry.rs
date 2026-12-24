@@ -321,20 +321,25 @@ impl Machine {
             );
             return;
         }
-        let (status, reason, stop) = self
+        let (status, reason, unproven) = self
             .runs
             .runs
             .get(run)
-            .map(|record| (record.status, record.interrupt_reason, record.stop_outcome))
-            .unwrap_or((None, None, None));
+            .map(|record| {
+                (
+                    record.status,
+                    record.interrupt_reason,
+                    record.stop_unproven(),
+                )
+            })
+            .unwrap_or((None, None, false));
         let text = render_ended(
             &registration.short_id,
             ended_kind(
                 status.unwrap_or(crate::runs::RunStatus::Interrupted),
                 reason,
-                stop,
             ),
-            stop == Some(crate::runs::StopOutcome::Unconfirmed),
+            unproven,
         );
         let seq = self.notify_registry.seq();
         self.notify_registry.inflight.insert(

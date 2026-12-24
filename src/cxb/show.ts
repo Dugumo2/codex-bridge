@@ -17,8 +17,8 @@ import { convergenceFields, resultPending, resultTurn, selectedResultFields } fr
 import { observeConvergence } from "./convergence";
 import { coverageJson, incompleteLines } from "./coverage";
 import { finalCoverage } from "./final-coverage";
-import { diagnosticLine, observeUpstreamErrors, turnCodexErrorInfo, turnErrorLine, upstreamFields, upstreamLabel, upstreamShowLines } from "./upstream-errors";
-import { diagnosticFields, isUnconfirmedRun } from "./run-diagnostics";
+import { diagnosticLine, observeUpstreamErrors, turnCodexErrorInfo, turnErrorLine, upstreamErrorStatus, upstreamFields, upstreamLabel, upstreamShowLines } from "./upstream-errors";
+import { diagnosticFields, isUnconfirmedRun, stopUnproven } from "./run-diagnostics";
 import { stopStageDescription } from "./stop-diagnostics";
 import type { ConvergenceDiagnostic, ConvergenceSummary } from "./subagent-join-contracts";
 import { commandSession, wireMessage } from "./command-session";
@@ -97,9 +97,9 @@ async function readThreadModel(ctx: CommandContext, ref: ThreadRef, connect: () 
 function resultNotice(ctx: CommandContext, run: RunResult, id: string) {
   showSubagents(ctx, run);
   if (run.childrenStop?.cleanupState === "abandoned") return;
-  if (run.stopOutcome === "unconfirmed" || run.state === "lost" && run.stopOutcome !== "confirmed") {
+  if (stopUnproven(run)) {
     ctx.out.notice(tr(`停止中（未确认），先 cxb stop ${id} 核实`, `Stopping (not confirmed); run cxb stop ${id} to verify it first`));
-  } else if (run.status === "interrupted") {
+  } else if (run.status === "interrupted" || run.state === "lost") {
     const reasons: Record<NonNullable<RunResult["interruptReason"]>, string> = {
       budgetExhausted: tr("原运行预算已耗尽", "the original run's budget is used up"),
       budgetIncomplete: tr("预算证据不完整", "budget evidence incomplete"),
@@ -160,8 +160,7 @@ function runDiagnosticLines(run: RunResult): string[] {
   const children = run.childUpstreamErrors ?? [];
   for (const child of children.slice(0, 5)) {
     const error = child.upstreamError;
-    const status = run.state === "ended" || run.state === "lost" ? tr("运行已结束", "the run has ended")
-      : error.willRetry === true ? tr("仍在重试", "still retrying") : error.willRetry === false ? tr("已报告终止错误", "a final error was reported") : tr("重试状态未知", "retry state unknown");
+    const status = upstreamErrorStatus(run, error);
     lines.push(tr(
       `子代理 ${clean(child.threadId.slice(0, 8))} 最近上游报错：${upstreamLabel(error)}；${error.count} 次；${status}`,
       `Latest upstream error of sub-agent ${clean(child.threadId.slice(0, 8))}: ${upstreamLabel(error)}; ${error.count} times; ${status}`));

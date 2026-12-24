@@ -17,6 +17,16 @@ export function isUnconfirmedRun(run: Pick<Partial<RunResult>, "interruptReason"
     && run.stopOutcome === "unconfirmed";
 }
 
+/**
+ * 已结束或失联的运行能不能说停下了：要求过停止（主动停止，或有停止诊断）却没有确认的结论，就是没确认。
+ * 自然完成的除外；与 broker 的 RunRecord::stop_unproven 同一口径。
+ */
+export function stopUnproven(run: Pick<Partial<RunResult>, "state" | "status" | "stopOutcome" | "interruptReason"> & { stopDiagnostics?: unknown }): boolean {
+  if (run.stopOutcome === "confirmed") return false;
+  return run.stopOutcome === "unconfirmed" || run.state === "lost"
+    || run.state === "ended" && run.status !== "completed" && (!!run.stopDiagnostics || run.interruptReason === "stop");
+}
+
 /** 缺省诊断不改变旧命令的 JSON；策略只用于开轮，不进入输出。 */
 export function diagnosticFields(run: Pick<Partial<RunResult>, "stall" | "stopDiagnostics" | "childUpstreamErrors">) {
   return { ...(run.stall ? { stall: run.stall } : {}),

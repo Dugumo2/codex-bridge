@@ -563,6 +563,19 @@ impl RunRecord {
                 .and_then(|j| j.result_coverage.as_ref())
                 .is_some_and(|c| c.unconfirmed_incomplete)
     }
+    /// 运行收尾时能不能说停下了：要求过停止（主动停止，或有停止诊断）却没有确认的结论，就是没确认。
+    /// 自然完成的除外；与 CLI 的 stopUnproven 同一口径。
+    pub fn stop_unproven(&self) -> bool {
+        match self.stop_outcome {
+            Some(StopOutcome::Confirmed) => false,
+            Some(StopOutcome::Unconfirmed) => true,
+            None => {
+                self.status != Some(RunStatus::Completed)
+                    && (self.stop_diagnostics.is_some()
+                        || self.interrupt_reason == Some(InterruptReason::Stop))
+            }
+        }
+    }
     pub fn model_summary(&self) -> RunModelSummary<'_> {
         RunModelSummary {
             upstream_error: self.upstream_error.as_ref(),

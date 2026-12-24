@@ -291,27 +291,68 @@ fn 父轮完成但子代理仍运行时不触发终态推送() {
     );
 }
 
-#[test]
-fn 停止没确认的运行推送说可能还在跑() {
-    let mut machine = machine_with_run("run-a");
+/// 登记推送、改好记录后结束，返回推送正文。
+fn ended_text(edit: impl FnOnce(&mut Machine)) -> String {
+    let (mut machine, _) = running();
     let mut actions = vec![];
     machine.notify_register(
-        "run-a",
+        RUN,
         target(ENDPOINT),
         None,
         NotifyVia::Detach,
         true,
         &mut actions,
     );
-    let record = machine.runs.runs.get_mut("run-a").expect("运行存在");
-    record.status = Some(RunStatus::Interrupted);
-    record.interrupt_reason = Some(crate::runs::InterruptReason::GoalLoop);
-    record.stop_outcome = Some(crate::runs::StopOutcome::Unconfirmed);
-    machine.notify_run_ended("run-a", &mut actions);
+    edit(&mut machine);
+    machine.notify_run_ended(RUN, &mut actions);
     let sent = notify_actions(&actions);
     assert_eq!(sent.len(), 1);
-    assert!(sent[0].2.contains("还没确认停下，可能还在跑（刹车）"));
-    assert!(!sent[0].2.contains("已结束"));
+    sent[0].2.clone()
+}
+
+#[test]
+fn 停止没确认的运行推送说可能还在跑() {
+    use crate::runs::{InterruptReason, StopOutcome};
+    let interrupted = |machine: &mut Machine| {
+        machine.runs.runs.get_mut(RUN).unwrap().status = Some(RunStatus::Interrupted);
+    };
+    // 到期限没确认：整树停止提交结束时写下未确认，原因不是主动停止。
+    let text = ended_text(|machine| {
+        interrupted(machine);
+        let record = machine.runs.runs.get_mut(RUN).unwrap();
+        record.interrupt_reason = Some(InterruptReason::GoalLoop);
+        record.stop_outcome = Some(StopOutcome::Unconfirmed);
+    });
+    assert!(text.contains("还没确认停下，可能还在跑（刹车）"), "{text}");
+    // 刚开始停就被打断（例如别的客户端接手）：没有结论，也不能说已停止或已结束。
+    for (reason, result) in [
+        (StopReason::Stop, "已要求停止"),
+        (StopReason::StallTimeout, "中断"),
+    ] {
+        let text = ended_text(|machine| {
+            machine.begin_stop("线程", reason, false, &mut vec![]);
+            assert_eq!(machine.runs.runs[RUN].stop_outcome, None);
+            interrupted(machine);
+        });
+        assert!(
+            text.contains(&format!("还没确认停下，可能还在跑（{result}）")),
+            "{text}"
+        );
+    }
+    // 确认停下、没要求过停止、停止前已自然完成：都不说没确认。
+    let text = ended_text(|machine| {
+        machine.begin_stop("线程", StopReason::Stop, false, &mut vec![]);
+        machine.run_stop_confirmed(RUN, &mut vec![]);
+        interrupted(machine);
+    });
+    assert!(text.contains("运行已结束：已停止"), "{text}");
+    let text = ended_text(interrupted);
+    assert!(text.contains("运行已结束：中断"), "{text}");
+    let text = ended_text(|machine| {
+        machine.begin_stop("线程", StopReason::Stop, false, &mut vec![]);
+        complete_record(machine, RUN);
+    });
+    assert!(text.contains("运行已结束：完成"), "{text}");
 }
 
 #[test]

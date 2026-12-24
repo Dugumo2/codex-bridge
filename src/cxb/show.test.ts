@@ -118,11 +118,12 @@ describe("show 本地读取", () => {
     expect(t.notices.join()).toContain(lost ? "cxb stop" : "--continue");
   });
   test("失联的运行核实停下后不再说未确认", async () => {
-    ledger(dir, [runResult({ state: "lost", status: "interrupted", interruptReason: "brokerLost", stopOutcome: "confirmed" })]);
+    // broker 把运行标为失联时不写 status，核实停下后也保持 null。
+    ledger(dir, [runResult({ state: "lost", status: null, interruptReason: "brokerLost", stopOutcome: "confirmed" })]);
     const t = context(dir, ["show", "abcd"]);
     expect(await show(t.ctx)).toBe(0);
     expect(t.notices.join()).not.toContain("未确认");
-    expect(t.notices.join()).toContain("--continue");
+    expect(t.notices.join()).toContain("已中断（broker 失联），可继续：cxb run --resume");
   });
   test("无轮次的启动失败为空结果并提示摘要", async () => {
     ledger(dir, [runResult({ turns: [], turnsTotal: 0, status: "failed" })]);
@@ -692,7 +693,7 @@ for (const state of ['running', 'ended', 'lost'] as const) test(`上游诊断 sh
   ledger(dir, [run]);
   const text = context(dir, ['show', 'abcd']);
   expect(await show(text.ctx)).toBe(state === 'running' ? 5 : 0);
-  expect(text.texts.join('')).toContain(`最近上游报错：上游认证失败（HTTP 401）；3 次；首次 1970-01-01T00:00:01.000Z，最近 1970-01-01T00:00:02.000Z；${state === 'running' ? '仍在重试' : '运行已结束'}\n原因：认证已过期\n`);
+  expect(text.texts.join('')).toContain(`最近上游报错：上游认证失败（HTTP 401）；3 次；首次 1970-01-01T00:00:01.000Z，最近 1970-01-01T00:00:02.000Z；${{ running: '仍在重试', ended: '运行已结束', lost: '停止尚未确认' }[state]}\n原因：认证已过期\n`);
   const json = context(dir, ['show', 'abcd', '--json']);
   expect(await show(json.ctx)).toBe(state === 'running' ? 5 : 0);
   expect(json.json[0].upstreamError).toEqual(run.upstreamError);
