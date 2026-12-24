@@ -10,7 +10,8 @@ import { runResult, wireError } from "./test-fixtures/run-fakes";
 import { CliBroker } from "./test-fixtures/cli-broker";
 import { readRunLog } from "./ledger";
 import { until } from "./test-fixtures/main-test-support";
-import { upstreamError } from "./test-fixtures/upstream-errors";
+import { sharingLimitBody, sharingLimitError, upstreamError } from "./test-fixtures/upstream-errors";
+import { childError, stopDiagnostics } from "./test-fixtures/diagnostic-records";
 import type { TreeLogPayload } from "./tree-log-types";
 
 let dir: string;
@@ -116,6 +117,16 @@ describe("show 本地读取", () => {
     expect(await show(t.ctx)).toBe(0);
     expect(t.notices.join()).toContain(lost ? "停止中（未确认）" : "已中断（主动停止）");
     expect(t.notices.join()).toContain(lost ? "cxb stop" : "--continue");
+  });
+  for (const [name, patch] of [["有停止诊断", { interruptReason: "clientDisconnected", stopDiagnostics: stopDiagnostics({ reason: "clientDisconnected" }) }],
+    ["主动停止", { interruptReason: "stop" }]] as const) test(`要求过停止但没有结论：提示先核实（${name}）`, async () => {
+    ledger(dir, [runResult({ status: "interrupted", stopOutcome: null, ...patch, childUpstreamErrors: [childError()] })]);
+    const t = context(dir, ["show", "abcd"]);
+    expect(await show(t.ctx)).toBe(0);
+    expect(t.notices.join()).toContain("停止中（未确认），先 cxb stop abcd1234 核实");
+    expect(t.notices.join()).not.toContain("--continue");
+    expect(t.texts.join("")).toContain("3 次；停止尚未确认");
+    expect(t.texts.join("").includes("停止诊断：尚未发出 interrupt")).toBe("stopDiagnostics" in patch);
   });
   test("失联的运行核实停下后不再说未确认", async () => {
     // broker 把运行标为失联时不写 status，核实停下后也保持 null。
@@ -664,6 +675,20 @@ describe("show 服务器与跟随", () => {
     // 终态最终输出前按 runId 现取一次覆盖结论；没有运行时不现取。
     expect(t.fake.calls.filter((c) => c.method === "broker/threads/watch")).toHaveLength(noRun ? 1 : 2);
   });
+  for (const interruptReason of ["stallTimeout", "stop"] as const) test(`follow 接入已失败但停止没确认的运行：说明失败原因和改法（${interruptReason}）`, async () => {
+    const run = runResult({ status: "failed", interruptReason, stopOutcome: "unconfirmed", diagnosticRevision: 1,
+      stopDiagnostics: stopDiagnostics({ reason: interruptReason }), upstreamError: sharingLimitError(),
+      turns: [{ ...runResult().turns[0]!, status: "failed", error: { message: sharingLimitBody, codexErrorInfo: "other" } }] });
+    ledger(dir, [run]);
+    const t = context(dir, ["show", "abcd", "--follow"]);
+    t.fake.handle = (m) => m === "broker/threads/list" ? { threads: [summary()] } : { thread: summary(), run };
+    await show(t.ctx);
+    expect(t.notices.filter((line) => /失败原因|最近上游报错|改法/.test(line))).toEqual([
+      `[cxb] 失败原因：${sharingLimitBody}（other）`,
+      "[cxb] 最近上游报错：订阅共享额度已用完，共观察到 3 次（停止尚未确认）。",
+      expect.stringContaining("改法：等订阅共享额度重置"),
+    ]);
+  });
   test("follow 断线退出 6 并撤销全部订阅", async () => {
     ledger(dir);
     const t = context(dir, ["show", "abcd", "--follow"]);
@@ -689,7 +714,7 @@ describe("show 服务器与跟随", () => {
 });
 
 for (const state of ['running', 'ended', 'lost'] as const) test(`上游诊断 show ${state}：默认两行，已结束措辞与 JSON`, async () => {
-  const run = runResult({ state, upstreamError: upstreamError(), diagnosticRevision: 1 });
+  const run = runResult({ state, ...(state === 'lost' ? { status: null, stopOutcome: 'unconfirmed' } : {}), upstreamError: upstreamError(), diagnosticRevision: 1 });
   ledger(dir, [run]);
   const text = context(dir, ['show', 'abcd']);
   expect(await show(text.ctx)).toBe(state === 'running' ? 5 : 0);

@@ -152,7 +152,7 @@ export function observeUpstreamErrors(rpc: BrokerRpc, runId: () => string | null
     if (!view.runId || !view.upstreamError) return;
     const error = view.upstreamError;
     const key = upstreamGroupKey(error);
-    const ended = !isUnconfirmedRun(view) && (forceEnded || view.state === "ended" || view.state === "lost");
+    const ended = forceEnded || view.state === "ended" || view.state === "lost";
     // 失败且选定最终轮有错误时由 failure 只输出一行「失败原因」，不再补历史摘要。
     if (ended && failedWithTurnError(view)) return;
     const previous = printed.get(view.runId);
@@ -218,7 +218,7 @@ export function observeUpstreamErrors(rpc: BrokerRpc, runId: () => string | null
       const key = upstreamGroupKey(error);
       const printedId = `${view.runId}\0${child.threadId}`;
       const previous = printed.get(printedId);
-      const ended = !isUnconfirmedRun(view) && (view.state === "ended" || view.state === "lost");
+      const ended = view.state === "ended" || view.state === "lost";
       if (previous?.revision !== undefined && previous.revision === view.diagnosticRevision) continue;
       if (previous?.key === key && (ended || previous.retry === error.willRetry && now() - previous.at < 30_000)) continue;
       printed.set(printedId, { key, retry: error.willRetry, at: now(), ended, revision: view.diagnosticRevision });
@@ -281,7 +281,7 @@ export function observeUpstreamErrors(rpc: BrokerRpc, runId: () => string | null
       const error2 = latest?.upstreamError;
       const fix = error2 ? remedy(error2) : null;
       // 改法行只在上方提示还没说过时才补一遍；补时先补一行中文标签（晚接入时上方没有它）。
-      if (fix && error2 && remedied(run.runId, error2)) { notice(upstreamNoticeLines(error2, true, stopUnproven(run))[0]!); notice(fix); }
+      if (fix && error2 && remedied(run.runId, error2)) { notice(upstreamNoticeLines(error2, true, stopUnproven(merge(run)))[0]!); notice(fix); }
     } else display(merge(run), true);
   };
   const off = rpc.on("broker/run/updated", (raw) => { if (raw && typeof raw === "object") accept(raw as View); });

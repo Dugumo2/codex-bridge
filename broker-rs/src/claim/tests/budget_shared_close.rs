@@ -844,6 +844,18 @@ fn 回包后硬条数溢出按joined回放目标完成并只定案一次() {
 }
 
 #[test]
+fn 断线后缓冲溢出保守判为加入时保留停止证据() {
+    let mut m = Machine::new(true);
+    let start = begin(&mut m, "t", true);
+    reply(&mut m, &start, Ok(json!({"turn":{"id":"own"}})));
+    apply(&mut m, Event::Disconnected { conn: 1 });
+    overflow(&mut m, "t");
+    let record = &m.runs.runs["run-t"];
+    assert!(record.joined);
+    assert!(record.stop_diagnostics.is_some());
+}
+
+#[test]
 fn 回包前溢出成功失败超时和缺失编号都结清() {
     for outcome in 0..4 {
         let mut m = Machine::new(true);

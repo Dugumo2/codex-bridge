@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { FakeRpc, runResult } from "./test-fixtures/run-fakes";
-import { upstreamError } from "./test-fixtures/upstream-errors";
+import { sharingLimitBody, sharingLimitError, upstreamError } from "./test-fixtures/upstream-errors";
 import { diagnosticLine, observeUpstreamErrors, upstreamGroupKey, upstreamNoticeLines, upstreamResultFields, upstreamShowLines } from "./upstream-errors";
 import type { UpstreamErrorCategory } from "./contracts";
 import { redactParams } from "./server-requests";
@@ -54,7 +54,7 @@ test("默认 show 两行逐字与已结束／失联不宣称仍在重试", () =>
   expect(upstreamShowLines(runResult({ upstreamError: upstreamError(), state: "running" }))).toEqual([
     "最近上游报错：上游认证失败（HTTP 401）；3 次；首次 1970-01-01T00:00:01.000Z，最近 1970-01-01T00:00:02.000Z；仍在重试", "原因：认证已过期",
   ]);
-  for (const [state, text] of [["ended", "运行已结束"], ["lost", "停止尚未确认"]] as const) expect(upstreamShowLines(runResult({ upstreamError: upstreamError(), state }))[0]).toEndWith(`；${text}`);
+  for (const [state, text] of [["ended", "运行已结束"], ["lost", "停止尚未确认"]] as const) expect(upstreamShowLines(runResult({ upstreamError: upstreamError(), state, ...(state === "lost" ? { status: null, stopOutcome: "unconfirmed" } : {}) }))[0]).toEndWith(`；${text}`);
   expect(upstreamShowLines(runResult())).toEqual([]);
 });
 test("分组键逐项一致：只归一整段重连提示，保留其他 n/m 与正文", () => {
@@ -262,6 +262,20 @@ test("晚接入失败收尾：补中文标签行再补改法行", () => {
       remedies.subscriptionSharingUnsupported,
     ]);
   } finally { o.dispose(); }
+});
+test("晚接入失败收尾：标签按最新的停止结论，不用手里的旧记录", () => {
+  for (const [latest, label] of [["unconfirmed", "停止尚未确认"], ["confirmed", "运行已结束"]] as const) {
+    const o = observer();
+    try {
+      const run = runResult({ status: "failed", interruptReason: "upstreamAccessError", stopOutcome: "unconfirmed", diagnosticRevision: 1,
+        upstreamError: sharingLimitError(),
+        turns: [{ ...runResult().turns[0]!, status: "failed", error: { message: sharingLimitBody, codexErrorInfo: "other" } }] });
+      o.observed.apply(run);
+      o.observed.apply({ ...run, stopOutcome: latest, diagnosticRevision: 2 });
+      o.observed.failure(run);
+      expect(o.lines.filter((line) => line.includes("最近上游报错"))).toEqual([expect.stringContaining(`共观察到 3 次（${label}）。`)]);
+    } finally { o.dispose(); }
+  }
 });
 test("订阅共享两类：真实形状无 HTTP 状态码逐字", () => {
   // 上游真实报错是 HTTP 400、codexErrorInfo 为 "other"，broker 不带状态码。

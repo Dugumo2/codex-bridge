@@ -888,9 +888,13 @@ impl Machine {
         match done.result {
             StatusResult::FirstActive(active) => {
                 let joined = turn_id.as_deref() != Some(active.as_str());
+                if joined {
+                    self.stop_diag_absorbed(&thread_id);
+                }
                 self.settle(&thread_id, joined, Some(active), actions);
             }
             StatusResult::Carrier(carrier) => {
+                self.stop_diag_absorbed(&thread_id);
                 self.settle(&thread_id, true, Some(carrier), actions);
             }
             StatusResult::NoCarrier => self.settle(&thread_id, false, turn_id, actions),

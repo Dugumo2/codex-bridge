@@ -4,6 +4,8 @@
 
 use super::*;
 use crate::claim::status_read::{StatusCaller, StatusQuery};
+use crate::runs::{InterruptReason, RunState, StopOutcome};
+use crate::stop::StopTimer;
 use crate::test_support::status_read::{
     agent_message, drive_status, error_reply, expect, expect_items, items_page, meta,
     status_requests, turn_event, turns_page, user_message, StatusPhase, StatusRequest, StatusStep,
@@ -774,6 +776,137 @@ fn 客户端加入归属未定认领会回放目标完成() {
     );
     assert!(machine.claims.is_empty());
     assert_eq!(machine.records["线程"].ended_turns.len(), 1);
+}
+
+const RUN: &str = "run-测试-000001";
+
+/// 从事件动作里取停止期限计时器。
+fn stop_deadline(actions: &[Action]) -> Event {
+    actions
+        .iter()
+        .find_map(|a| match a {
+            Action::Schedule {
+                token,
+                kind: kind @ TimerKind::Stop(_, StopTimer::Deadline),
+                ..
+            } => Some(Event::Timer {
+                token: token.clone(),
+                kind: kind.clone(),
+            }),
+            _ => None,
+        })
+        .expect("应安排停止期限")
+}
+
+fn last_put(actions: &[Action]) -> &crate::runs::RunRecord {
+    actions
+        .iter()
+        .rev()
+        .find_map(|a| match a {
+            Action::Store(crate::store::StoreOp::PutRun(record)) => Some(&**record),
+            _ => None,
+        })
+        .expect("应写盘")
+}
+
+#[test]
+fn 定案前断线又被别人的轮次接走不算没确认停下() {
+    for (timed_out, idle) in [(false, false), (true, false), (false, true)] {
+        let (mut machine, context) = start(true, "turn/start");
+        if idle {
+            apply(&mut machine, turn("turn/completed", "别人的轮"));
+        }
+        read_for(&mut machine, &context, "本轮");
+        let stopping = apply(&mut machine, Event::Disconnected { conn: 1 });
+        if timed_out {
+            apply(&mut machine, stop_deadline(&stopping));
+        }
+        let before = machine.runs.runs[RUN].clone();
+        assert_eq!(
+            before.interrupt_reason,
+            Some(InterruptReason::ClientDisconnected)
+        );
+        assert!(before.stop_diagnostics.is_some());
+        assert_eq!(
+            before.stop_outcome,
+            timed_out.then_some(StopOutcome::Unconfirmed)
+        );
+        // 两种确认方式：别人的轮次还在跑，或线程已空闲而我们的输入落在别人的轮次里。
+        let actions = if idle {
+            let input = vec![user("  本次输入  ")];
+            settle_idle(&mut machine, &[("别人的轮", input)])
+        } else {
+            settle_active(&mut machine, &["别人的轮"])
+        };
+        let record = &machine.runs.runs[RUN];
+        assert!(record.joined);
+        assert_eq!(record.state, RunState::Ended);
+        assert!(!record.stop_unproven(), "到期限={timed_out} 空闲={idle}");
+        assert!(record.stop_diagnostics.is_none());
+        assert_eq!(record.stop_outcome, None);
+        assert_eq!(record.stop_check, None);
+        assert!(!machine.runs.stop_diag_sends.contains_key(RUN));
+        assert!(record.diagnostic_revision > before.diagnostic_revision);
+        let saved = last_put(&actions);
+        assert!(saved.stop_diagnostics.is_none());
+        assert_eq!(saved.stop_outcome, None);
+        assert_eq!(saved.stop_check, None);
+    }
+}
+
+#[test]
+fn 断线后归属一直读不清而保守判为加入时保留停止证据() {
+    let (mut machine, context) = start(true, "turn/start");
+    read_for(&mut machine, &context, "本轮");
+    apply(&mut machine, Event::Disconnected { conn: 1 });
+    for attempt in 0..=10u8 {
+        let actions = settle_active(&mut machine, &[]);
+        if attempt < 10 {
+            let actions = apply(&mut machine, retry_timer(&actions, attempt + 1));
+            settlement_request(&actions);
+        }
+    }
+    let record = &machine.runs.runs[RUN];
+    assert!(record.joined);
+    assert_eq!(record.state, RunState::Ended);
+    assert!(record.stop_diagnostics.is_some());
+    assert!(record.stop_unproven());
+}
+
+#[test]
+fn 主动停止或已开轮后改判加入仍按没确认停下() {
+    // 定案前主动停止：别人的轮次还在跑，不能说已停止。
+    let (mut machine, context) = start(true, "turn/start");
+    read_for(&mut machine, &context, "本轮");
+    machine.begin_stop("线程", StopReason::Stop, false, &mut vec![]);
+    assert_eq!(
+        machine.runs.runs[RUN].interrupt_reason,
+        Some(InterruptReason::Stop)
+    );
+    settle_active(&mut machine, &["别人的轮"]);
+    apply(&mut machine, turn("turn/completed", "别人的轮"));
+    let record = &machine.runs.runs[RUN];
+    assert!(record.joined);
+    assert!(record.stop_diagnostics.is_some());
+
+    // 自己的轮次已经开跑并要求过停止，之后客户端才改认别人的轮次。
+    let (mut machine, _) = running();
+    machine.begin_stop("线程", StopReason::StallTimeout, false, &mut vec![]);
+    apply(
+        &mut machine,
+        client(request(
+            1,
+            5,
+            "broker/joined",
+            json!({"threadId": "线程", "turnId": "外轮"}),
+        )),
+    );
+    apply(&mut machine, Event::Disconnected { conn: 1 });
+    let record = &machine.runs.runs[RUN];
+    assert!(record.joined);
+    assert_eq!(record.state, RunState::Ended);
+    assert!(record.stop_diagnostics.is_some());
+    assert!(record.stop_unproven());
 }
 
 #[test]

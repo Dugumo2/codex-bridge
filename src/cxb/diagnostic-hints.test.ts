@@ -78,15 +78,32 @@ test("访问即停：过程中说正在停止，确认停下才说已停止，�
   }
 });
 
+const parentError = upstreamError({ count: 1, additionalDetails: "父轮登录失效" });
+
 test("没有确认停下的结论时不说已停止", () => {
-  for (const state of ["ended", "lost"] as const) for (const interruptReason of ["upstreamAccessError", "stallTimeout"] as const) {
+  for (const state of ["ended", "lost"] as const) for (const interruptReason of ["upstreamAccessError", "stallTimeout"] as const) for (const stopOutcome of [null, "unconfirmed"] as const) {
     const o = observer();
     try {
-      o.observed.apply(runResult({ state, status: "interrupted", interruptReason, stopOutcome: null, diagnosticRevision: 1,
-        upstreamError: childError().upstreamError, stopDiagnostics: stopDiagnostics() }));
-      expect(o.lines).toEqual(["[cxb] 最近上游报错：上游认证失败（HTTP 401），共观察到 3 次（停止尚未确认）。", "[cxb] 原因：认证已过期"]);
+      o.observed.apply(runResult({ state, status: state === "lost" ? null : "interrupted", interruptReason, stopOutcome, diagnosticRevision: 1,
+        stall: stall({ phase: "stopping", verify: "inProgress" }), upstreamError: parentError, childUpstreamErrors: [childError()], stopDiagnostics: stopDiagnostics({ reason: interruptReason }) }));
+      expect(o.lines).toEqual(["[cxb] 最近上游报错：上游认证失败（HTTP 401），共观察到 1 次（停止尚未确认）。", "[cxb] 原因：父轮登录失效",
+        "[cxb] 无进展核实结束（轮次仍在进行），正在停止本次运行。",
+        ...(stopOutcome ? ["[cxb] 停止尚未确认，可能还在跑：尚未发出 interrupt。"] : []),
+        "[cxb] 子代理 019a3f2c 最近上游报错：上游认证失败（HTTP 401），共观察到 3 次（停止尚未确认）。", "[cxb] 原因：认证已过期"]);
     } finally { o.close(); }
   }
+});
+
+test("运行中提示过的上游报错，到期限没确认停下时不再说一遍正在重试", () => {
+  const o = observer();
+  const errors = { upstreamError: parentError, childUpstreamErrors: [childError()] };
+  try {
+    o.emit(1, errors);
+    const before = o.lines.length;
+    o.clock(40_000);
+    o.observed.apply(runResult({ ...errors, status: "interrupted", interruptReason: "upstreamAccessError", stopOutcome: "unconfirmed", diagnosticRevision: 2, stopDiagnostics: stopDiagnostics({ reason: "upstreamAccessError" }) }));
+    expect(o.lines.slice(before)).toEqual(["[cxb] 停止尚未确认，可能还在跑：尚未发出 interrupt。"]);
+  } finally { o.close(); }
 });
 
 test.each([

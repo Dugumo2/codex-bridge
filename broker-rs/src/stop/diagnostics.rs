@@ -126,6 +126,34 @@ impl Machine {
         }
     }
 
+    /// 服务器读取证实输入已被别人的轮次吸收、即将定案时调用：定案前发起的自动停止（如断线）没有对象，
+    /// 撤掉它留下的诊断和结论。主动停止是用户的要求，保留；溢出、重试用尽等保守判为 joined 的没有
+    /// 这份证据，不得调用。
+    pub(crate) fn stop_diag_absorbed(&mut self, thread: &str) {
+        let Some(run) = self.claims.get(thread).and_then(|c| c.run_id.clone()) else {
+            return;
+        };
+        let Some(record) = self.runs.runs.get_mut(&run) else {
+            return;
+        };
+        if record.interrupt_reason == Some(InterruptReason::Stop)
+            || record.stop_diagnostics.is_none()
+        {
+            return;
+        }
+        record.stop_diagnostics = None;
+        record.stop_outcome = None;
+        record.stop_check = None;
+        self.runs.stop_diag_sends.remove(&run);
+        for field in [
+            DiagnosticField::StopDiagnostics,
+            DiagnosticField::StopOutcome,
+            DiagnosticField::StopCheck,
+        ] {
+            self.mark_run_diagnostic(&run, field, None);
+        }
+    }
+
     pub(crate) fn stop_diag_began(
         &mut self,
         run: &str,

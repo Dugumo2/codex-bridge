@@ -4,7 +4,7 @@ use super::*;
 use crate::inbox::{InboxOrigin, ReplyOutcome};
 use crate::notify::{DeliverFailure, NotifyInput, NotifyTarget, Secret};
 use crate::runs::types::{NotifyEvent, NotifyRecord, NotifyState, NotifyVia};
-use crate::runs::{RunOpen, RunStatus};
+use crate::runs::{RunOpen, RunState, RunStatus};
 use crate::store::StoreOp;
 use crate::test_support::subagent::SubagentMock;
 
@@ -304,6 +304,7 @@ fn ended_text(edit: impl FnOnce(&mut Machine)) -> String {
         &mut actions,
     );
     edit(&mut machine);
+    machine.runs.runs.get_mut(RUN).unwrap().state = RunState::Ended;
     machine.notify_run_ended(RUN, &mut actions);
     let sent = notify_actions(&actions);
     assert_eq!(sent.len(), 1);
@@ -339,6 +340,15 @@ fn 停止没确认的运行推送说可能还在跑() {
             "{text}"
         );
     }
+    // 主动停止但没有停止诊断。
+    let text = ended_text(|machine| {
+        interrupted(machine);
+        machine.runs.runs.get_mut(RUN).unwrap().interrupt_reason = Some(InterruptReason::Stop);
+    });
+    assert!(
+        text.contains("还没确认停下，可能还在跑（已要求停止）"),
+        "{text}"
+    );
     // 确认停下、没要求过停止、停止前已自然完成：都不说没确认。
     let text = ended_text(|machine| {
         machine.begin_stop("线程", StopReason::Stop, false, &mut vec![]);
@@ -353,6 +363,60 @@ fn 停止没确认的运行推送说可能还在跑() {
         complete_record(machine, RUN);
     });
     assert!(text.contains("运行已结束：完成"), "{text}");
+}
+
+/// 期望值与 CLI 的 stopUnproven 表驱动用例一致。
+#[test]
+fn 能不能说停下了按状态判断() {
+    use crate::runs::{InterruptReason, StopOutcome};
+    let (mut machine, _) = running();
+    machine.begin_stop("线程", StopReason::Stop, false, &mut vec![]);
+    let stopped = machine.runs.runs[RUN].clone();
+    assert!(stopped.stop_diagnostics.is_some());
+    let check = |state, status, reason: Option<InterruptReason>, outcome, diagnosed: bool| {
+        let mut record = stopped.clone();
+        record.state = state;
+        record.status = status;
+        record.interrupt_reason = reason;
+        record.stop_outcome = outcome;
+        if !diagnosed {
+            record.stop_diagnostics = None;
+        }
+        record.stop_unproven()
+    };
+    use {InterruptReason as R, RunState as S, RunStatus as T, StopOutcome as O};
+    assert!(!check(S::Stopping, None, Some(R::Stop), None, true));
+    assert!(check(
+        S::Stopping,
+        None,
+        Some(R::Stop),
+        Some(O::Unconfirmed),
+        true
+    ));
+    assert!(check(S::Lost, None, Some(R::BrokerLost), None, false));
+    assert!(!check(
+        S::Lost,
+        None,
+        Some(R::BrokerLost),
+        Some(O::Confirmed),
+        false
+    ));
+    assert!(check(
+        S::Ended,
+        Some(T::Interrupted),
+        Some(R::Stop),
+        None,
+        false
+    ));
+    assert!(check(S::Ended, Some(T::Failed), None, None, true));
+    assert!(!check(S::Ended, Some(T::Failed), None, None, false));
+    assert!(!check(
+        S::Ended,
+        Some(T::Completed),
+        Some(R::Stop),
+        None,
+        true
+    ));
 }
 
 #[test]

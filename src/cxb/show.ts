@@ -135,7 +135,7 @@ function runDiagnosticLines(run: RunResult): string[] {
       `无进展：期限 ${Math.floor(run.stall.timeoutMs / 1000)} 秒；最近到期 ${new Date(run.stall.expiredAt).toISOString()}（已 ${Math.floor(run.stall.idleMs / 1000)} 秒无进展）；${phase}`,
       `No progress: limit ${Math.floor(run.stall.timeoutMs / 1000)} seconds; last expired ${new Date(run.stall.expiredAt).toISOString()} (no progress for ${Math.floor(run.stall.idleMs / 1000)} seconds); ${phase}`));
   }
-  if (run.stopDiagnostics && (run.state === "stopping" || run.stopOutcome === "unconfirmed")) {
+  if (run.stopDiagnostics && (run.state === "stopping" || stopUnproven(run))) {
     const diagnostics = run.stopDiagnostics;
     const reply = diagnostics.interruptReply === null ? tr("等待回包", "waiting for the reply") : { ok: tr("成功", "succeeded"), error: tr("失败", "failed"), timeout: tr("超时", "timed out") }[diagnostics.interruptReply];
     const interrupt = diagnostics.interruptSent
@@ -562,6 +562,8 @@ async function follow(ctx: CommandContext, rpc: BrokerRpc, ref: ThreadRef, signa
     const run = chosen && runId ? await finalCoverage(rpc, { threadId: ref.threadId, runId, workspaceDir: ctx.workspace.workspaceDir, signal }, chosen) : chosen;
     modelNotice(ctx, model);
     const unconfirmed = run && isUnconfirmedRun(run);
+    // 停止没确认的失败运行，上面的上游报错提示会让给失败原因，由这里说明。
+    if (run && stopUnproven(run)) upstream.failure(run);
     if (!unconfirmed) ctx.out.result(tr(
       `运行结束：${run?.status ?? "无运行"}${runId ? `（${runId}）` : ""}\n`,
       `Run ended: ${run?.status ?? "no run"}${runId ? ` (${runId})` : ""}\n`));
