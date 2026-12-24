@@ -18,7 +18,8 @@ export const CLEANUP_MS = 12_000;
 
 export function isolatedEnvironment(root: string, inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  const allowed = new Set(["PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"]);
+  // LC_MESSAGES 由 language.ts 设为中文；丢掉它，命令行就会跟着运行机器的系统语言走。
+  const allowed = new Set(["PATH", "LC_MESSAGES", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"]);
   for (const [name, value] of Object.entries(inherited)) if (allowed.has(name.toUpperCase())) env[name] = value;
   Object.assign(env, { CODEX_HOME: join(root, "codex-home"), CXB_HOME: join(root, "cxb-home"),
     ...homeEnv(join(root, "profile")), APPDATA: join(root, "profile", "AppData", "Roaming"),
