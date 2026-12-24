@@ -203,7 +203,7 @@ describe("命令展示", () => {
     t.fake.handle = (m) => m === "broker/threads/list" ? { threads: [summary()] } : { threadId: "thread-test", runId: "run-test",
       interruptSent: true, goal: "paused", alreadyStopped: false, stopOutcome: "unconfirmed", run: null, childrenStop: tree };
     expect(await stop(t.ctx)).toBe(EXIT.TIMEOUT);
-    expect(t.notices[0]).toBe("停止尚未确认：父线程已停；1 个子代理已停；1 个尚未确认；请先查看下列诊断");
+    expect(t.notices[0]).toBe("停止尚未确认，可能还在跑：父线程已停；1 个子代理已停；1 个尚未确认；请先查看下列诊断");
     expect(t.notices.join("\n")).toContain("冲突：子线程 child-c");
     expect(t.json[0].childrenStop).toEqual(tree);
     expect(t.json[0].ok).toBe(false);

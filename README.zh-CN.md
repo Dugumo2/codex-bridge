@@ -150,7 +150,7 @@ cxb update
 | `cxb show <线程ID> --log` | 查看完整本地日志 |
 | `cxb update` | 更新到最新版 |
 
-全部参数见 `cxb --help`、`cxb <命令> --help`；技能文件 [`SKILL.md`](plugin/skills/cxb/SKILL.md) 详细写了退出码和出错后的处理办法。
+全部参数见 `cxb --help`、`cxb <命令> --help`；技能文件 [`SKILL.zh-CN.md`](plugin/SKILL.zh-CN.md) 详细写了退出码和出错后的处理办法。
 
 ### 子代理
 

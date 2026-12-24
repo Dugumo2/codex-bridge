@@ -15,7 +15,7 @@ const gates: Record<string, string> = {
   discoveryEpochUncovered: tr("发现覆盖当前工作批次", "discovery to cover the current batch of work"), discoveryIncomplete: tr("子树发现核实", "sub-agent discovery check"), pendingOperations: tr("派生操作落定", "spawn operations to settle"),
   pendingRequests: tr("待答事项", "pending items"), unresolvedLookups: tr("关系查询落定", "relation lookup to settle"), unresolvedCandidates: tr("候选归属核实", "candidate attribution check"),
   activityUnverified: tr("活动核实", "activity check"), activityUnsettled: tr("活动落定", "activity to settle"), activityResultUnknown: tr("活动结果核实", "activity result check"),
-  activityGoalActive: tr("活动目标结束", "active goal to end"), activityGoalUnknown: tr("活动目标状态核实", "active goal status check"), activityPendingRequests: tr("活动待答事项", "pending items of active work"),
+  activityGoalActive: tr("活动目标结束", "activity goal to end"), activityGoalUnknown: tr("活动目标状态核实", "activity goal status check"), activityPendingRequests: tr("活动待答事项", "pending items of an activity"),
   rootGoalTurnInFlight: tr("根目标轮落定", "root goal turn to settle"), readyToRelease: tr("最终释放", "final release"), awaitingReconcile: tr("已投递汇总完成", "delivered summary to finish"),
   rootCapabilityUnknown: tr("根线程能力核实", "root thread capability check"), rootNoDirectInput: tr("根线程输入能力核实", "root thread input capability check"), budgetExhausted: tr("预算收尾", "budget wrap-up"),
   budgetVerification: tr("预算核实", "budget check"), budgetUnavailable: tr("预算证据核实", "budget evidence check"), preparingReconcile: tr("汇总准备", "summary preparation"),

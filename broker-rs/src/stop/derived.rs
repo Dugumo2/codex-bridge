@@ -806,7 +806,7 @@ impl Machine {
                         op.goal_braked = false;
                         op.error = Some(trf!(
                             "goal 制动失败：{error}",
-                            "pausing the goal failed: {error}"
+                            "stopping the goal failed: {error}"
                         ));
                         actions.push(Action::Warn(format!(
                             "子线程 {thread} 的 goal 制动失败，继续中断与核实"
@@ -881,7 +881,7 @@ impl Machine {
             op.conflicts.insert(
                 tr(
                     "goal：运行已撤权，不制动",
-                    "goal: the run's authorization was withdrawn, so it was not paused",
+                    "goal: the run's authorization was withdrawn, so it was not stopped",
                 )
                 .into(),
             );

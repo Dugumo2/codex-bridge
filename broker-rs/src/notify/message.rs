@@ -10,9 +10,10 @@ pub enum EndedKind {
     Completed,
     Failed,
     GoalBlocked,
+    /// 要求过停止，并且确认已经停下。
     Stopped,
-    /// 要求过停止，但到期限仍没有停下的证据。
-    StopUnconfirmed,
+    /// 要求过停止，但没有停下的证据。
+    StopRequested,
     Braked,
     Interrupted,
 }
@@ -27,10 +28,10 @@ pub fn ended_kind(
         RunStatus::Failed => EndedKind::Failed,
         RunStatus::GoalBlocked => EndedKind::GoalBlocked,
         RunStatus::Interrupted => match reason {
-            Some(InterruptReason::Stop) if stop == Some(StopOutcome::Unconfirmed) => {
-                EndedKind::StopUnconfirmed
+            Some(InterruptReason::Stop) if stop == Some(StopOutcome::Confirmed) => {
+                EndedKind::Stopped
             }
-            Some(InterruptReason::Stop) => EndedKind::Stopped,
+            Some(InterruptReason::Stop) => EndedKind::StopRequested,
             Some(
                 InterruptReason::BudgetExhausted
                 | InterruptReason::BudgetIncomplete
@@ -43,21 +44,23 @@ pub fn ended_kind(
     }
 }
 
-pub fn render_ended(short_id: &str, kind: EndedKind) -> String {
+/// `unconfirmed`：到期限仍没确认停下，不论因为什么停的，都不能说已经结束。
+pub fn render_ended(short_id: &str, kind: EndedKind, unconfirmed: bool) -> String {
     let result = match kind {
         EndedKind::Completed => tr("完成", "completed"),
         EndedKind::Failed => tr("失败", "failed"),
         EndedKind::GoalBlocked => tr("目标受阻", "goal blocked"),
         EndedKind::Stopped => tr("已停止", "stopped"),
-        EndedKind::StopUnconfirmed => {
-            return trf!(
-                "[cxb] 线程 {short_id} 已要求停止，但还没确认停下，可能还在跑。查看情况：cxb show {short_id}",
-                "[cxb] Thread {short_id} was asked to stop, but the stop is not confirmed; work may still be running. Check it: cxb show {short_id}"
-            )
-        }
-        EndedKind::Braked => tr("刹车", "stopped by a brake"),
+        EndedKind::StopRequested => tr("已要求停止", "stop requested"),
+        EndedKind::Braked => tr("刹车", "brake applied"),
         EndedKind::Interrupted => tr("中断", "interrupted"),
     };
+    if unconfirmed {
+        return trf!(
+            "[cxb] 线程 {short_id} 还没确认停下，可能还在跑（{result}）。查看情况：cxb show {short_id}",
+            "[cxb] Thread {short_id} is not confirmed as stopped; work may still be running ({result}). Check it: cxb show {short_id}"
+        );
+    }
     trf!("[cxb] 线程 {short_id} 运行已结束：{result}。查看结果：cxb show {short_id}", "[cxb] The run on thread {short_id} has ended: {result}. See the result: cxb show {short_id}")
 }
 
@@ -110,7 +113,7 @@ mod tests {
         );
         assert_eq!(
             ended_kind(RunStatus::Interrupted, Some(InterruptReason::Stop), None),
-            EndedKind::Stopped
+            EndedKind::StopRequested
         );
         for reason in [
             InterruptReason::BudgetExhausted,
@@ -157,18 +160,26 @@ mod tests {
     }
 
     #[test]
-    fn 停止没确认时不说已停止() {
-        let kind = |stop| ended_kind(RunStatus::Interrupted, Some(InterruptReason::Stop), stop);
+    fn 停止没确认时不论原因都不说已停止或已结束() {
+        use InterruptReason as R;
+        for (status, reason, result) in [
+            (RunStatus::Interrupted, Some(R::Stop), "已要求停止"),
+            (RunStatus::Interrupted, Some(R::BudgetExhausted), "刹车"),
+            (RunStatus::Interrupted, Some(R::GoalLoop), "刹车"),
+            (RunStatus::Interrupted, Some(R::StallTimeout), "中断"),
+            (RunStatus::Interrupted, Some(R::Abandoned), "中断"),
+            (RunStatus::Failed, None, "失败"),
+            (RunStatus::GoalBlocked, None, "目标受阻"),
+        ] {
+            let kind = ended_kind(status, reason, Some(StopOutcome::Unconfirmed));
+            assert_eq!(
+                render_ended("abc123", kind, true),
+                format!("[cxb] 线程 abc123 还没确认停下，可能还在跑（{result}）。查看情况：cxb show abc123")
+            );
+        }
+        let kind = |stop| ended_kind(RunStatus::Interrupted, Some(R::Stop), stop);
         assert_eq!(kind(Some(StopOutcome::Confirmed)), EndedKind::Stopped);
-        assert_eq!(
-            kind(Some(StopOutcome::Unconfirmed)),
-            EndedKind::StopUnconfirmed
-        );
-        let text = render_ended("abc123", EndedKind::StopUnconfirmed);
-        assert_eq!(
-            text,
-            "[cxb] 线程 abc123 已要求停止，但还没确认停下，可能还在跑。查看情况：cxb show abc123"
-        );
+        assert_eq!(kind(None), EndedKind::StopRequested);
     }
 
     #[test]
@@ -178,12 +189,13 @@ mod tests {
             (EndedKind::Failed, "失败"),
             (EndedKind::GoalBlocked, "目标受阻"),
             (EndedKind::Stopped, "已停止"),
+            (EndedKind::StopRequested, "已要求停止"),
             (EndedKind::Braked, "刹车"),
             (EndedKind::Interrupted, "中断"),
         ];
         for (kind, result) in cases {
             assert_eq!(
-                render_ended("abc123", kind),
+                render_ended("abc123", kind, false),
                 format!("[cxb] 线程 abc123 运行已结束：{result}。查看结果：cxb show abc123")
             );
         }

@@ -61,8 +61,8 @@ test("abandon 没有可放弃的停止时不说已发出停止；树已确认停
     expect(await stop(t.ctx)).toBe(3);
     const notices = t.notices.join("\n");
     expect(notices).toContain(text);
-    expect(notices).not.toContain("已发出停止");
     expect(notices).not.toContain("停止尚未确认");
+    expect(notices).not.toContain("可能还在跑");
   }
 });
 

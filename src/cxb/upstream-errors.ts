@@ -182,15 +182,17 @@ export function observeUpstreamErrors(rpc: BrokerRpc, runId: () => string | null
         `[cxb] 无进展核实结束（${verify}），正在停止本次运行。`,
         `[cxb] The progress check ended (${verify}); stopping this run.`));
     }
-    // 过程中说正在停止，结束且没有「未确认」结论才说已停止；没确认时由下面的「停止尚未确认」说明。
-    if (view.interruptReason === "upstreamAccessError" && !isUnconfirmedRun(view)) {
+    // 过程中说正在停止，有确认停下的结论才说已停止；没确认由下面的「停止尚未确认」说明，没有结论就不说。
+    const ended = view.state === "ended" || view.state === "lost";
+    const stopped = ended && view.stopOutcome === "confirmed";
+    if (view.interruptReason === "upstreamAccessError") {
       const access = [view.upstreamError, ...(view.childUpstreamErrors ?? []).map((child) => child.upstreamError)]
         .find((error) => error && ["authentication", "paymentRequired", "permissionDenied", "subscriptionSharingUsageLimit"].includes(error.category));
       const label = access && upstreamLabel(access);
-      if (label && (view.state === "ended" || view.state === "lost")) once("access:ended", tr(
+      if (label && stopped) once("access:ended", tr(
         `[cxb] 已按 --upstream-error-policy stop-access 停止本次运行：${label}。`,
         `[cxb] Stopped this run because of --upstream-error-policy stop-access: ${label}.`));
-      else if (label) once("access:stopping", tr(
+      else if (label && !ended && !isUnconfirmedRun(view)) once("access:stopping", tr(
         `[cxb] 正在按 --upstream-error-policy stop-access 停止本次运行：${label}。`,
         `[cxb] Stopping this run because of --upstream-error-policy stop-access: ${label}.`));
     }
@@ -199,7 +201,7 @@ export function observeUpstreamErrors(rpc: BrokerRpc, runId: () => string | null
       once(`unconfirmed:${stage}`, tr(
         `[cxb] 停止尚未确认，可能还在跑：${stage}。`,
         `[cxb] The stop is not confirmed and work may still be running: ${stage}.`));
-    } else if (view.interruptReason === "stallTimeout" && (view.state === "ended" || view.state === "lost") && stall) {
+    } else if (view.interruptReason === "stallTimeout" && stopped && stall) {
       once("stall:ended", tr(
         `[cxb] 已因无进展停止本次运行（${Math.floor(stall.timeoutMs / 1000)} 秒未观察到进展）。`,
         `[cxb] Stopped this run for lack of progress (none seen for ${Math.floor(stall.timeoutMs / 1000)} seconds).`));

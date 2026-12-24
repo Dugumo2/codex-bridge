@@ -7,8 +7,8 @@ export type McpServerState = { name: string; status: string };
 export type McpStatus = { servers: McpServerState[] } | { unavailable: "notLoaded" | "unsupported" | "failed" };
 
 const LABELS: Record<string, string> = {
-  connected: tr("已连接", "connected"), disabled: tr("已关闭", "closed"), starting: tr("启动中", "starting"), notStarted: tr("未启动", "not started"),
-  authenticationRequired: tr("需要认证", "needs sign-in"), failed: tr("启动失败", "failed to start"), cancelled: tr("已取消", "cancelled"),
+  connected: tr("已连接", "connected"), disabled: tr("已关闭", "turned off"), starting: tr("启动中", "starting"), notStarted: tr("未启动", "not started"),
+  authenticationRequired: tr("需要认证", "needs authentication"), failed: tr("启动失败", "failed to start"), cancelled: tr("已取消", "cancelled"),
 };
 const PAGE_LIMIT = 100;
 const MAX_PAGES = 5;

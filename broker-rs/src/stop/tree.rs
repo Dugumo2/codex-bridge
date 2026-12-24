@@ -2592,7 +2592,7 @@ impl Machine {
                 false,
                 tr(
                     "根 goal 尚未确认制动，保留占用",
-                    "the root goal is not confirmed as paused; the thread stays held",
+                    "the root goal is not confirmed as stopped; the thread stays held",
                 ),
             )
         } else if check.as_ref().is_none_or(|c| !c.settled)
@@ -2609,7 +2609,7 @@ impl Machine {
         } else if terminal {
             (false, tr("根运行已结束但仍有认领，保留占用以免释放其他工作", "the root run has ended but still has claims; the thread stays held so that other work is not released"))
         } else {
-            (true, tr("根轮次已结束且 goal 已制动，提交中断并释放根认领", "the root turn has ended and the goal is paused; the interruption was committed and the root claim released"))
+            (true, tr("根轮次已结束且 goal 已制动，提交中断并释放根认领", "the root turn has ended and the goal is no longer active; the interruption was committed and the root claim released"))
         };
         RootRelease {
             thread: work.root_thread.clone(),

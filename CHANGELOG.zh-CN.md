@@ -323,6 +323,7 @@ cxb 现在除了中文，也能用英文。
 - `bun run test:shards`：把 CLI 测试按文件分成 3 份并行运行。
 - 测试临时目录跟随 `TEMP`、`TMP`；安装脚本默认编译到仓库内。
 
+[0.8.3]: https://github.com/Dugumo2/codex-bridge/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.7.0...v0.8.0

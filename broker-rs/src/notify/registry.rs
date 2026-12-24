@@ -334,6 +334,7 @@ impl Machine {
                 reason,
                 stop,
             ),
+            stop == Some(crate::runs::StopOutcome::Unconfirmed),
         );
         let seq = self.notify_registry.seq();
         self.notify_registry.inflight.insert(

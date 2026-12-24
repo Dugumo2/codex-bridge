@@ -117,6 +117,13 @@ describe("show 本地读取", () => {
     expect(t.notices.join()).toContain(lost ? "停止中（未确认）" : "已中断（主动停止）");
     expect(t.notices.join()).toContain(lost ? "cxb stop" : "--continue");
   });
+  test("失联的运行核实停下后不再说未确认", async () => {
+    ledger(dir, [runResult({ state: "lost", status: "interrupted", interruptReason: "brokerLost", stopOutcome: "confirmed" })]);
+    const t = context(dir, ["show", "abcd"]);
+    expect(await show(t.ctx)).toBe(0);
+    expect(t.notices.join()).not.toContain("未确认");
+    expect(t.notices.join()).toContain("--continue");
+  });
   test("无轮次的启动失败为空结果并提示摘要", async () => {
     ledger(dir, [runResult({ turns: [], turnsTotal: 0, status: "failed" })]);
     logs(dir, ["运行开始 run-test", "启动失败 权限不足 token=隐藏", "运行结束 run-test"]);

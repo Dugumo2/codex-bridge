@@ -34,17 +34,17 @@ export const stop: CommandHandler = async (ctx) => {
       // --abandon 的回包一律是未确认；树其实已经确认停下时照实说。
       else if (tree.phase === "confirmed") ctx.out.notice(tr(`${summary}。`, `${summary}.`));
       else ctx.out.notice(tr(
-        `停止尚未确认：${summary}；请先查看下列诊断`,
-        `The stop is not confirmed: ${summary}; check the diagnostics below first`));
+        `停止尚未确认，可能还在跑：${summary}；请先查看下列诊断`,
+        `The stop is not confirmed and work may still be running: ${summary}; check the diagnostics below first`));
       for (const line of details) ctx.out.notice(line);
     } else if (ok) ctx.out.result(result.alreadyStopped ? tr(`线程 ${label} 没有运行中的运行。`, `Thread ${label} has no active run.`) : tr(`已停止线程 ${label}。`, `Stopped thread ${label}.`));
     else if (result.cleanupState === "released") ctx.out.notice(tr(
-      "本次历史停止未确认，核验已结束；不占用线程，不作周期重试。",
-      "This past stop is not confirmed and the verification has ended; it does not hold the thread and is not retried periodically."));
+      "本次历史停止未确认，可能还在跑；核验已结束，不占用线程，不作周期重试。",
+      "This past stop is not confirmed and work may still be running. The verification has ended; it does not hold the thread and is not retried periodically."));
     // --abandon 不发停止，只在下面说明有没有放弃。
     else if (!ctx.parsed.options.abandon) ctx.out.notice(tr(
-      `已发出停止，Codex 尚未确认停下；请先查看清理报告，临时故障可等待后台核实`,
-      `The stop was sent but Codex has not confirmed it; check the cleanup report first. Temporary failures are verified again in the background`));
+      "停止尚未确认，可能还在跑；请先查看清理报告，临时故障可等待后台核实",
+      "The stop is not confirmed and work may still be running; check the cleanup report first. Temporary failures are verified again in the background"));
     const diagnostics = result.stopDiagnostics ?? result.run?.stopDiagnostics;
     if (!ok && diagnostics) ctx.out.notice(tr(
       `停止诊断：${stopStageDescription(diagnostics, result.childrenStop?.root.check ?? result.run?.stopCheck)}`,

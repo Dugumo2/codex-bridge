@@ -325,6 +325,7 @@ First public release.
 - `bun run test:shards` runs the CLI test suite in 3 parallel shards.
 - Test temporary directories follow `TEMP` and `TMP`. The install script builds inside the repository by default.
 
+[0.8.3]: https://github.com/Dugumo2/codex-bridge/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/Dugumo2/codex-bridge/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/Dugumo2/codex-bridge/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/Dugumo2/codex-bridge/compare/v0.7.0...v0.8.0

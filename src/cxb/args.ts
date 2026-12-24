@@ -263,7 +263,7 @@ const convergenceRules = [tr(
     "At most 5 summary turns and 50 automatic parent turns are started; 3 consecutive turns without any action trigger the brake. The turn that uses up the last allowance may still finish its checks."),
   tr(
     "期限、预算、次数或归属核实异常会停止已确认自有范围并报告原因；未确认停止不等于已清理。",
-    "If the deadline, budget, turn count or attribution check fails, the part of the run confirmed as its own is stopped and the reason is reported. An unconfirmed stop does not mean everything is cleaned up."),
+    "If the deadline passes, the budget or the turns run out, or the attribution check fails, the part of the run confirmed as its own is stopped and the reason is reported. An unconfirmed stop does not mean everything is cleaned up."),
   tr(
     "--timeout 沿用命令等待期限；wait 超时只结束等待，未 detach 的前台 run 断开可能触发停止。",
     "--timeout is only how long the command waits: when wait times out it just stops waiting, but if a foreground run that was not detached disconnects, the task may be stopped.")];

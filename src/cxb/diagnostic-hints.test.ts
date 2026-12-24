@@ -29,7 +29,7 @@ test("无进展三个阶段和结束提示逐字，每阶段只提示一次", ()
     o.emit(5, { stall: stall({ phase: "deferred" }) });
     o.emit(6, { interruptReason: "stallTimeout", stall: stall({ phase: "stopping", verify: "inProgress" }) });
     o.emit(7, { interruptReason: "stallTimeout", stall: stall({ phase: "stopping", verify: "unknown" }) });
-    const ended = runResult({ diagnosticRevision: 7, interruptReason: "stallTimeout", status: "interrupted", stall: stall({ phase: "stopping" }) });
+    const ended = runResult({ diagnosticRevision: 8, interruptReason: "stallTimeout", status: "interrupted", stopOutcome: "confirmed", stall: stall({ phase: "stopping" }) });
     o.observed.apply(ended); o.observed.apply(ended);
     expect(o.lines).toEqual([
       "[cxb] 已 601 秒未观察到进展（无进展期限 600 秒），正在核实；仍无进展将停止本次运行。",
@@ -74,6 +74,18 @@ test("访问即停：过程中说正在停止，确认停下才说已停止，�
       expect(lines).toEqual(["[cxb] 正在按 --upstream-error-policy stop-access 停止本次运行：上游认证失败（HTTP 401）。",
         stopOutcome === "confirmed" ? "[cxb] 已按 --upstream-error-policy stop-access 停止本次运行：上游认证失败（HTTP 401）。"
           : "[cxb] 停止尚未确认，可能还在跑：尚未发出 interrupt。"]);
+    } finally { o.close(); }
+  }
+});
+
+test("没有确认停下的结论时不说已停止", () => {
+  for (const state of ["ended", "lost"] as const) for (const interruptReason of ["upstreamAccessError", "stallTimeout"] as const) {
+    const o = observer();
+    try {
+      o.observed.apply(runResult({ state, status: "interrupted", interruptReason, stopOutcome: null, diagnosticRevision: 1,
+        upstreamError: childError().upstreamError, stall: stall({ phase: "stopping" }) }));
+      expect(o.lines.length).toBeGreaterThan(0);
+      expect(o.lines.filter((line) => /已按|已因/.test(line))).toEqual([]);
     } finally { o.close(); }
   }
 });

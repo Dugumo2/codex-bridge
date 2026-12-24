@@ -242,7 +242,7 @@ describe("二批旧输出兼容", () => {
     const text = stopContext(reply);
     expect(await stop(text.ctx)).toBe(confirmed ? 0 : 3);
     expect(text.texts).toEqual(confirmed ? ["已停止线程 abcd1234。"] : []);
-    expect(text.notices).toEqual(confirmed ? [] : ["已发出停止，Codex 尚未确认停下；请先查看清理报告，临时故障可等待后台核实"]);
+    expect(text.notices).toEqual(confirmed ? [] : ["停止尚未确认，可能还在跑；请先查看清理报告，临时故障可等待后台核实"]);
     const json = stopContext(reply, true);
     await stop(json.ctx);
     expect(JSON.stringify(json.json[0])).toBe(JSON.stringify({ ok: confirmed, command: "stop", threadId: "thread-test", shortId: "abcd1234",

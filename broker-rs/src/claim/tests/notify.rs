@@ -292,6 +292,29 @@ fn 父轮完成但子代理仍运行时不触发终态推送() {
 }
 
 #[test]
+fn 停止没确认的运行推送说可能还在跑() {
+    let mut machine = machine_with_run("run-a");
+    let mut actions = vec![];
+    machine.notify_register(
+        "run-a",
+        target(ENDPOINT),
+        None,
+        NotifyVia::Detach,
+        true,
+        &mut actions,
+    );
+    let record = machine.runs.runs.get_mut("run-a").expect("运行存在");
+    record.status = Some(RunStatus::Interrupted);
+    record.interrupt_reason = Some(crate::runs::InterruptReason::GoalLoop);
+    record.stop_outcome = Some(crate::runs::StopOutcome::Unconfirmed);
+    machine.notify_run_ended("run-a", &mut actions);
+    let sent = notify_actions(&actions);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].2.contains("还没确认停下，可能还在跑（刹车）"));
+    assert!(!sent[0].2.contains("已结束"));
+}
+
+#[test]
 fn 运行结束通知触发终态推送一次() {
     let (mut machine, _) = running();
     let mut actions = vec![];

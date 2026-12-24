@@ -97,7 +97,7 @@ async function readThreadModel(ctx: CommandContext, ref: ThreadRef, connect: () 
 function resultNotice(ctx: CommandContext, run: RunResult, id: string) {
   showSubagents(ctx, run);
   if (run.childrenStop?.cleanupState === "abandoned") return;
-  if (run.state === "lost" || run.stopOutcome === "unconfirmed") {
+  if (run.stopOutcome === "unconfirmed" || run.state === "lost" && run.stopOutcome !== "confirmed") {
     ctx.out.notice(tr(`停止中（未确认），先 cxb stop ${id} 核实`, `Stopping (not confirmed); run cxb stop ${id} to verify it first`));
   } else if (run.status === "interrupted") {
     const reasons: Record<NonNullable<RunResult["interruptReason"]>, string> = {

@@ -20,7 +20,11 @@ detect_lang() {
     fi
     [[ -n $locale ]] || locale=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
     case $locale in
-        "" | C | C.* | POSIX) locale=$(defaults read -g AppleLocale 2>/dev/null) || true ;;
+        "" | [cC] | [cC].* | [pP][oO][sS][iI][xX] | [pP][oO][sS][iI][xX].*)
+            # 与 cxb 用同一个来源；没有 bun 时只能问 macOS 自己。
+            locale=$(bun -e 'console.log(Intl.DateTimeFormat().resolvedOptions().locale)' 2>/dev/null </dev/null) ||
+                locale=$(defaults read -g AppleLocale 2>/dev/null) || true
+            ;;
     esac
     case $locale in
         [zZ][hH] | [zZ][hH][-_.]*) printf 'zh' ;;
