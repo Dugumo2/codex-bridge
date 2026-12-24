@@ -116,6 +116,7 @@ for (const resumed of [false, true]) test(`失败跟进跨进程收敛：${resum
     expect(original, "建立占位不能替换已完成 t1 的活动").toBeDefined();
     expect(before.pendingOperations.some((operation: any) => operation.receivers.includes(CHILD))).toBe(true);
     expect(h.ended()).toHaveLength(0);
+    await h.indexed();
     const online = await cli(h, ["show", ROOT, "--json"], 12_000);
     expect(online.code).toBe(5);
     expect(JSON.parse(online.stdout).convergenceDiagnostic.activities.some((activity: any) => activity.turnId === null)).toBe(true);

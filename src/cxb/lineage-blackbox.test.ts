@@ -29,7 +29,7 @@ async function noFalseCoverageWarnings(h: SubagentJoinHarness) {
     JSON.stringify({ runId: h.runId, events: log.items }) + "\n");
   expect(log.coverage.issues, "成功路径不得留下瞬时发现状态的缺口").toEqual([]);
   expect(log.items.length, "必须实际检查根日志，不能因空日志而通过").toBeGreaterThan(0);
-  expect(log.items.some((item: any) => item.kind === "记录缺口")).toBe(false);
+  expect(log.items.some((item: any) => item.kind === "recordGap")).toBe(false);
   const text = await h.cli(["show", ROOT, "--log", "--tree"]);
   expect(text.code, text.stderr).toBe(0);
   expect(text.stdout).not.toContain("记录缺口");

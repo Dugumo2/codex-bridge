@@ -6,6 +6,7 @@ import type { Subprocess } from "bun";
 import { TestClient, endpointFor, writeMockCodexScript, spawnBroker, waitForSocket, removeDirWithRetry, envWithPathPrefix } from "./broker-harness";
 import { homeEnv } from "./platform-fixtures";
 import { killSpawnedProcess } from "./process-identity";
+import { readThreadIndex } from "../cxb/ledger";
 import { resolveWorkspace } from "../cxb/workspace";
 import type { SubagentJoinOptions, SubagentJoinSnapshot } from "./subagent-join-mock";
 
@@ -109,8 +110,23 @@ process.stdin.on("end", () => process.exit(0));`);
         && (expected.status === undefined || payload.status === expected.status)
         && (expected.children === undefined || JSON.stringify((payload.children ?? []).map((child: any) => child.threadId).sort())
           === JSON.stringify([...expected.children].sort())));
-    }, 6000, "运行终态与子成员尚未完整落盘");
+    }, 15_000, "运行终态与子成员尚未完整落盘");
+    if (expected?.state === "ended") {
+      // 运行记录、线程索引和日志各自排队写盘，机器慢时先后不定；只等运行记录就读另外两个会读早。
+      const log = join(workspace.workspaceDir, "runs", `${payload.shortId}.log`);
+      await this.until(async () => existsSync(log) && readFileSync(log, "utf8").includes(` ${this.runId} runEnded `), 15_000, "运行日志尚未完整落盘");
+      await this.indexed();
+    }
     return payload;
+  }
+  /** 等本次运行的记录写出、线程索引追上 broker 内存里的当前值；之后 CLI 才能凭本地文件找到这个线程和运行。 */
+  async indexed(): Promise<void> {
+    const { workspaceDir } = resolveWorkspace(this.tempDir, { ...process.env, CXB_HOME: this.home });
+    await this.until(async () => {
+      if (!existsSync(join(workspaceDir, "runs", `${this.runId}.json`))) return false;
+      const entry = readThreadIndex(workspaceDir).find((item) => item.threadId === SUBAGENT_JOIN_ROOT);
+      return entry?.lastRunId === this.runId && entry.updatedAt === (await this.watch()).thread?.updatedAt;
+    }, 15_000, "线程索引尚未完整落盘");
   }
   async restart(options: { trimTurns?: number; preserveUpstream?: boolean; snapshot?: SubagentJoinSnapshot; persisted?: SubagentJoinPersistedExpectation } = {}) {
     await this.persisted(options.persisted);
