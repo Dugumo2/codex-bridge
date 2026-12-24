@@ -31,6 +31,8 @@ export const stop: CommandHandler = async (ctx) => {
       // 整树停止：父线程与子代理分别报告，冲突与能力限制另列；未确认时不说「已停止」。
       const [summary, ...details] = stopReportLines(tree);
       if (ok) ctx.out.result(tr(`${summary}。`, `${summary}.`));
+      // --abandon 的回包一律是未确认；树其实已经确认停下时照实说。
+      else if (tree.phase === "confirmed") ctx.out.notice(tr(`${summary}。`, `${summary}.`));
       else ctx.out.notice(tr(
         `停止尚未确认：${summary}；请先查看下列诊断`,
         `The stop is not confirmed: ${summary}; check the diagnostics below first`));
@@ -39,7 +41,8 @@ export const stop: CommandHandler = async (ctx) => {
     else if (result.cleanupState === "released") ctx.out.notice(tr(
       "本次历史停止未确认，核验已结束；不占用线程，不作周期重试。",
       "This past stop is not confirmed and the verification has ended; it does not hold the thread and is not retried periodically."));
-    else ctx.out.notice(tr(
+    // --abandon 不发停止，只在下面说明有没有放弃。
+    else if (!ctx.parsed.options.abandon) ctx.out.notice(tr(
       `已发出停止，Codex 尚未确认停下；请先查看清理报告，临时故障可等待后台核实`,
       `The stop was sent but Codex has not confirmed it; check the cleanup report first. Temporary failures are verified again in the background`));
     const diagnostics = result.stopDiagnostics ?? result.run?.stopDiagnostics;

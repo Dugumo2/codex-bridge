@@ -140,7 +140,7 @@ for (const mode of ["replyOnly", "silent"] as const) scenario(mode === "replyOnl
   expect(record.stopDiagnostics.unconfirmedAt - record.stopDiagnostics.startedAt).toBeGreaterThanOrEqual(39_000);
   expect(record.stopCheck.turnEnded).toBe(false); expect(record.stopDiagnostics.confirmedAt).toBeNull();
   const detail = mode === "replyOnly" ? "已发出 interrupt，尚未收到轮次结束证据" : "interrupt 请求失败或超时";
-  exact(result, `[cxb] 停止尚未确认：${detail}。`);
+  exact(result, `[cxb] 停止尚未确认，可能还在跑：${detail}。`);
   expect(result.stderr).not.toContain("运行已结束"); expect(result.stderr).not.toContain("已因无进展停止本次运行");
   const state = await h.state(); expect(state.threads.root.turns.at(-1).status).toBe("inProgress");
 }, 85_000);

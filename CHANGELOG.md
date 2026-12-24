@@ -21,6 +21,10 @@ cxb now speaks English as well as Chinese.
 - In JSON output, these values are now fixed codes instead of Chinese text: `modelSource` and `reasoningSource` of `cxb run` (such as `thread`), the log event names in `kind` of `cxb show` (such as `turnStarted`), the `status` of threads being archived or deleted in `cxb ls` (such as `archivePending`), and the `mode` of MCP servers in `cxb doctor` (such as `unset`). Scripts that compare the old values need to be updated. Logs written by earlier versions can still be read; text already in them stays Chinese.
 - The skill in the Claude Code plugin is now in English. The installer registers the Chinese or English one to match the language.
 
+### Fixed
+
+- cxb only says a task has stopped once the stop is confirmed. The notification at the end of a run, the message for `--upstream-error-policy stop-access` and `cxb stop --abandon` used to say it had stopped, or that a stop had been sent, when that was not known. They now say it is stopping, or that the stop is not confirmed and work may still be running.
+
 ## [0.8.2] - 2026-12-24
 
 This release can archive threads you have not touched for a long time, and fixes a reply that was reported as failed after it had been delivered.

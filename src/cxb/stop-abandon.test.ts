@@ -51,6 +51,21 @@ test.each(["abandoned", "alreadyAbandoned", "alreadyConfirmed", "treeStopNotFoun
   expect(t.notices.join("\n")).not.toContain("可再次 cxb stop");
 });
 
+test("abandon 没有可放弃的停止时不说已发出停止；树已确认停下时不说尚未确认", async () => {
+  const confirmed = { ...report(), phase: "confirmed" as const, unconfirmed: [], stopped: ["child-x"] };
+  confirmed.root = { ...confirmed.root, phase: "confirmed" as any };
+  for (const [reason, childrenStop, text] of [["treeStopNotFound", undefined, "未应用放弃操作"], ["alreadyConfirmed", confirmed, "已经确认"]] as const) {
+    ledger(dir); const t = context(dir, ["stop", "abcd1234", "--run", "run-test", "--abandon"]);
+    t.fake.handle = m => m === "broker/threads/list" ? { threads: [summary()] } : { threadId: "thread-test", runId: "run-test",
+      interruptSent: false, goal: "unchanged", alreadyStopped: false, stopOutcome: "unconfirmed", actionApplied: false, reason, run: null, childrenStop };
+    expect(await stop(t.ctx)).toBe(3);
+    const notices = t.notices.join("\n");
+    expect(notices).toContain(text);
+    expect(notices).not.toContain("已发出停止");
+    expect(notices).not.toContain("停止尚未确认");
+  }
+});
+
 test.each(["show", "ls", "stop", "wait"] as const)("fx：%s 文本和 JSON 保留缺证据成员与核实细节", async command => {
   const tree = report();
   const run = runResult({ status: "interrupted", stopOutcome: "unconfirmed", childrenStop: tree });

@@ -52,7 +52,7 @@ test("访问即停从父或子取结构化类别，子报错不成为父失败�
     o.emit(1, { interruptReason: "upstreamAccessError", childUpstreamErrors: [childError()] });
     o.emit(2, { interruptReason: "upstreamAccessError", childUpstreamErrors: [childError()] });
     expect(o.lines).toEqual([
-      "[cxb] 已按 --upstream-error-policy stop-access 停止本次运行：上游认证失败（HTTP 401）。",
+      "[cxb] 正在按 --upstream-error-policy stop-access 停止本次运行：上游认证失败（HTTP 401）。",
       "[cxb] 子代理 019a3f2c 上游认证失败（HTTP 401），Codex 正在重试；已观察到 3 次。",
       "[cxb] 原因：认证已过期",
     ]);
@@ -60,6 +60,22 @@ test("访问即停从父或子取结构化类别，子报错不成为父失败�
     expect(o.lines.join("\n")).not.toContain("失败原因");
     expect(upstreamResultFields(runResult({ childUpstreamErrors: [childError()], turns: [] }))).not.toHaveProperty("error");
   } finally { o.close(); }
+});
+
+test("访问即停：过程中说正在停止，确认停下才说已停止，没确认时不说", () => {
+  const upstream = childError().upstreamError;
+  const run = { interruptReason: "upstreamAccessError" as const, upstreamError: upstream };
+  for (const stopOutcome of ["confirmed", "unconfirmed"] as const) {
+    const o = observer();
+    try {
+      o.emit(1, { ...run, state: "stopping" });
+      o.observed.apply(runResult({ ...run, diagnosticRevision: 2, status: "interrupted", stopOutcome, stopDiagnostics: stopDiagnostics() }));
+      const lines = o.lines.filter((line) => line.includes("停止"));
+      expect(lines).toEqual(["[cxb] 正在按 --upstream-error-policy stop-access 停止本次运行：上游认证失败（HTTP 401）。",
+        stopOutcome === "confirmed" ? "[cxb] 已按 --upstream-error-policy stop-access 停止本次运行：上游认证失败（HTTP 401）。"
+          : "[cxb] 停止尚未确认，可能还在跑：尚未发出 interrupt。"]);
+    } finally { o.close(); }
+  }
 });
 
 test("停止未确认四种阶段按优先级逐字，阶段说明相同不重复", () => {
@@ -72,10 +88,10 @@ test("停止未确认四种阶段按优先级逐字，阶段说明相同不重�
     o.emit(4, { ...base, stopDiagnostics: stopDiagnostics({ interruptSent: true, interruptReply: "ok" }), stopCheck: { turnEnded: false, settled: false } });
     o.emit(5, { ...base, stopDiagnostics: stopDiagnostics({ interruptSent: true }), stopCheck: { turnEnded: true, ownership: false, verifyDone: false } });
     expect(o.lines).toEqual([
-      "[cxb] 停止尚未确认：尚未发出 interrupt（未满足：turnEnded、goalBraked）。",
-      "[cxb] 停止尚未确认：interrupt 请求失败或超时。",
-      "[cxb] 停止尚未确认：已发出 interrupt，尚未收到轮次结束证据。",
-      "[cxb] 停止尚未确认：未满足：ownership、verifyDone。",
+      "[cxb] 停止尚未确认，可能还在跑：尚未发出 interrupt（未满足：turnEnded、goalBraked）。",
+      "[cxb] 停止尚未确认，可能还在跑：interrupt 请求失败或超时。",
+      "[cxb] 停止尚未确认，可能还在跑：已发出 interrupt，尚未收到轮次结束证据。",
+      "[cxb] 停止尚未确认，可能还在跑：未满足：ownership、verifyDone。",
     ]);
   } finally { o.close(); }
 });
@@ -136,7 +152,7 @@ test("包含多项新诊断但缺少原因的通知仍是部分字段，不清�
     const run = o.observed.apply(runResult({ state: "running", status: null, diagnosticRevision: 0 }));
     expect(run.interruptReason).toBe("stallTimeout");
     expect(run.stopOutcome).toBe("unconfirmed");
-    expect(o.lines).toContain("[cxb] 停止尚未确认：尚未发出 interrupt。");
+    expect(o.lines).toContain("[cxb] 停止尚未确认，可能还在跑：尚未发出 interrupt。");
   } finally { o.close(); }
 });
 

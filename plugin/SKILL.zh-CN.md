@@ -99,7 +99,7 @@ cxb 的输出只有中文和英文，本文引用的提示是中文版的原话�
 - 线程 ID 是 cxb 的线程短 ID（`cxb ls` 列出），**不是** Claude Code 的后台任务 ID。
 - 可以同时派多个线程并行；遇到 429、`Concurrency limit` 等限流，停下向用户报告，不自动重试。
 - 上游报错会即时出现在 stderr（不需要 `-v`）：`[cxb] 上游认证失败（HTTP 401），Codex 正在重试；已观察到 n 次。` 加一行原因。看到认证、付费、拒绝访问、用量上限类提示时，Codex 多半在空转重试：先向用户报告（凭证过期、额度用完、模型冷却等需要用户处理），不要干等到超时；需要时 `cxb stop <线程ID>`。`cxb ls` 的状态列（如 `running（上游 401×3）`）、`cxb show` 的「最近上游报错」与 JSON 的 `upstreamError` 可随时查。子代理线程上的报错以 `[cxb] 子代理 <前 8 位> …` 提示，汇总在 JSON 的 `childUpstreamErrors` 与 `show` 里，不算父运行的失败原因。
-- 无进展与停止过程也会即时提示：`[cxb] 已 n 秒未观察到进展……正在核实`、`……正在停止本次运行`、`[cxb] 停止尚未确认：<卡在哪一步>`（尚未发出 interrupt／interrupt 失败或超时／已发出但未收到轮次结束证据）。`cxb show` 的「无进展」「停止诊断」行与 JSON 的 `stall`、`stopDiagnostics` 可随时查；发生过停止（含用户 stop）的运行 JSON 都会带 `stopDiagnostics`。
+- 无进展与停止过程也会即时提示：`[cxb] 已 n 秒未观察到进展……正在核实`、`……正在停止本次运行`、`[cxb] 停止尚未确认，可能还在跑：<卡在哪一步>`（尚未发出 interrupt／interrupt 失败或超时／已发出但未收到轮次结束证据）。`cxb show` 的「无进展」「停止诊断」行与 JSON 的 `stall`、`stopDiagnostics` 可随时查；发生过停止（含用户 stop）的运行 JSON 都会带 `stopDiagnostics`。
 - 脚本化处理用 `--json`（stdout 只有一个 JSON 对象），按退出码和 `error.code` 分支，不解析自然语言（文字随界面语言变）；`-v` 把过程写到 stderr。
 
 ### 主动推送
@@ -133,7 +133,7 @@ Codex 需要人回应时，cxb 把线程交给 broker 托管、以退出码 5 �
 |---|---|---|
 | 0 | 成功 | 核对结果（第 8 节） |
 | 2 | 找不到、有歧义，或事项已过期/撤销 | `cxb ls` 找对 ID；必要时加 `-d <目录>` |
-| 3 | 超时；无进展停止（`interruptReason=stallTimeout`）；无进展／访问报错即停的停止未确认 | `cxb show <线程ID> --tail` 看进展；长任务改 `--detach` 或加大 `--timeout`；无进展停止先看 `stall` 判断是真卡住还是正常静默，静默任务调大 `--stall-timeout` 或设 0 后 `--continue`；stop 未确认按第 7 节「停止未确认时」处理，看「停止尚未确认：…」那行卡在哪，不要循环重发 |
+| 3 | 超时；无进展停止（`interruptReason=stallTimeout`）；无进展／访问报错即停的停止未确认 | `cxb show <线程ID> --tail` 看进展；长任务改 `--detach` 或加大 `--timeout`；无进展停止先看 `stall` 判断是真卡住还是正常静默，静默任务调大 `--stall-timeout` 或设 0 后 `--continue`；stop 未确认按第 7 节「停止未确认时」处理，看「停止尚未确认，可能还在跑：…」那行卡在哪，不要循环重发 |
 | 4 | 运行被中断；访问报错即停（`interruptReason=upstreamAccessError`） | 查看 `interruptReason`、`subagentJoin.terminalReason` 和停止报告；期限、归属冲突或启动不明均不算正常完成。旧记录仍可能有 `subagentsUnfinished`，是否停下须看实际停止报告；按需显式续跑。访问报错即停先把凭证、额度、权限问题报告用户，修好再续跑 |
 | 5 | 等待回应（不是失败） | 第 5 节 |
 | 6 | broker 不可用 | `cxb doctor`；`cxb ls --local`、`cxb show <线程ID>` 读本地记录 |

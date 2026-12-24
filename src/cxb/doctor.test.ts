@@ -204,7 +204,7 @@ for (const scenario of ["未知配置键", "存储降级", "明确未登录", "�
   if (scenario === "提问开关不存在" || scenario === "features失败") { name = "askUserInput"; const run = deps.runProcess!; deps.runProcess = async (bin, args, limit) => { if (args[0] === "features") { if (scenario === "features失败") throw new Error("失败"); return "其他开关 true"; } return run(bin, args, limit); }; }
   const result = await invoke();
   expect(result.code).toBe(0); expect(checkOf(result, name).status).toBe("warn");
-  if (scenario === "风险MCP") expect(checkOf(result, name).servers).toEqual([{ name: "搜索", source: "config.toml", mode: "未配置", risk: true, recommendation: "请加 --approval auto" }]);
+  if (scenario === "风险MCP") expect(checkOf(result, name).servers).toEqual([{ name: "搜索", source: "config.toml", mode: "unset", risk: true, recommendation: "请加 --approval auto" }]);
 });
 
 test("doctor 的 codex 缺失提示与工作区传输名按平台输出", async () => {
@@ -530,7 +530,7 @@ test("经 diag-exec 运行：参数约定、按状态文件取结果、状态文
   expect(Number(argv[2])).toBeGreaterThan(0);
   expect(Number(argv[2])).toBeLessThanOrEqual(9000 - 4000);
   expect(argv[3]).toBe("--status-file");
-  expect(argv.slice(5)).toEqual(["--", process.execPath, exitFixture, "codex 0.160.0", "", "0"]);
+  expect(argv.slice(5)).toEqual(["--language", "zh", "--", process.execPath, exitFixture, "codex 0.160.0", "", "0"]);
   expect(existsSync(argv[4]!)).toBe(false);
 }, 15_000);
 

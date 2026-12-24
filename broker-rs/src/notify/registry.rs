@@ -321,17 +321,18 @@ impl Machine {
             );
             return;
         }
-        let (status, reason) = self
+        let (status, reason, stop) = self
             .runs
             .runs
             .get(run)
-            .map(|record| (record.status, record.interrupt_reason))
-            .unwrap_or((None, None));
+            .map(|record| (record.status, record.interrupt_reason, record.stop_outcome))
+            .unwrap_or((None, None, None));
         let text = render_ended(
             &registration.short_id,
             ended_kind(
                 status.unwrap_or(crate::runs::RunStatus::Interrupted),
                 reason,
+                stop,
             ),
         );
         let seq = self.notify_registry.seq();

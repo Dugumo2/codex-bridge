@@ -231,7 +231,7 @@ test("额度用完触发即停句带标签；能力不支持不触发", () => {
     o.fake.emit("broker/run/updated", { runId: "run-test", threadId: "thread-test", diagnosticRevision: 1,
       upstreamError: upstreamError({ category: "subscriptionSharingUsageLimit" }), interruptReason: "upstreamAccessError",
       lastProgressAt: null, state: "running", status: null });
-    expect(o.lines).toContain("[cxb] 已按 --upstream-error-policy stop-access 停止本次运行：订阅共享额度已用完（HTTP 401）。");
+    expect(o.lines).toContain("[cxb] 正在按 --upstream-error-policy stop-access 停止本次运行：订阅共享额度已用完（HTTP 401）。");
     o.fake.emit("broker/run/updated", { runId: "run-test", threadId: "thread-test", diagnosticRevision: 2,
       upstreamError: upstreamError({ category: "subscriptionSharingUnsupported" }), interruptReason: null,
       lastProgressAt: null, state: "running", status: null });
@@ -285,6 +285,6 @@ test("额度用完真实形状触发即停句", () => {
     o.fake.emit("broker/run/updated", { runId: "run-test", threadId: "thread-test", diagnosticRevision: 1,
       upstreamError: upstreamError({ category: "subscriptionSharingUsageLimit", httpStatusCode: null, codexErrorInfo: "other" }),
       interruptReason: "upstreamAccessError", lastProgressAt: null, state: "running", status: null });
-    expect(o.lines).toContain("[cxb] 已按 --upstream-error-policy stop-access 停止本次运行：订阅共享额度已用完。");
+    expect(o.lines).toContain("[cxb] 正在按 --upstream-error-policy stop-access 停止本次运行：订阅共享额度已用完。");
   } finally { o.dispose(); }
 });

@@ -19,6 +19,10 @@ cxb 现在除了中文，也能用英文。
 - JSON 输出里这几处从中文改成了固定代号：`cxb run` 的 `modelSource`、`reasoningSource`（如 `thread`），`cxb show` 日志事件名 `kind`（如 `turnStarted`），`cxb ls` 里正在归档或删除的线程的 `status`（如 `archivePending`），`cxb doctor` 里 MCP 服务的 `mode`（如 `unset`）。拿旧值做比较的脚本需要跟着改。以前版本写的日志照常可读，里面已有的文字仍是中文。
 - Claude Code 插件里的技能改为英文版；安装脚本按语言注册中文版或英文版。
 
+### 修复
+
+- 确认停下以后才说“已停止”。运行结束时的推送、`--upstream-error-policy stop-access` 的提示和 `cxb stop --abandon`，以前在还没确认时也会说已停止或已发出停止；现在过程中说“正在停止”，等不到确认就说“还没确认停下，可能还在跑”。
+
 ## [0.8.2] - 2026-12-24
 
 本版可以自动归档很久没动的对话，并修正回答已送达却报失败的问题。
