@@ -2,6 +2,7 @@
 // 连接与每个 broker 请求都有期限并接命令的取消；线上错误按原因归到统一退出码。
 // run、review 有自己的期限模型（整条命令的剩余时间），不走这里。
 
+import { tr } from "../i18n";
 import { CxbError, rpcFailure, type BrokerRpc } from "./contracts";
 import { lifecyclePendingError } from "./lifecycle";
 import type { CommandContext } from "./main";
@@ -47,11 +48,11 @@ export function commandSession(ctx: CommandContext): CommandSession {
       catch (cause) {
         // 连接层已定好的退出码（版本不符 12、拉起失败 6、取消 4）原样保留，只有超时改报 broker 不可用。
         if (cause instanceof CxbError && cause.code !== "TIMEOUT") throw cause;
-        throw new CxbError("BROKER_UNAVAILABLE", "连接 broker 失败或超过期限", { cause, retryable: true });
+        throw new CxbError("BROKER_UNAVAILABLE", tr("连接 broker 失败或超过期限", "Connecting to the broker failed or timed out"), { cause, retryable: true });
       }
-      ctx.out.progress("已连接工作区 broker");
+      ctx.out.progress(tr("已连接工作区 broker", "Connected to the workspace broker"));
       return { ...rpc, async request<T>(method: string, params?: unknown, options?: { timeoutMs?: number }): Promise<T> {
-        if (controller.signal.aborted) throw new CxbError("INTERRUPTED", "命令已取消");
+        if (controller.signal.aborted) throw new CxbError("INTERRUPTED", tr("命令已取消", "The command was cancelled"));
         const timeoutMs = options?.timeoutMs ?? REQUEST_LIMIT_MS;
         try { return await bounded(rpc.request<T>(method, params, { timeoutMs }), timeoutMs, controller.signal); }
         catch (error) {
@@ -60,21 +61,27 @@ export function commandSession(ctx: CommandContext): CommandSession {
           // 归类后的错误仍以线上错误为 cause，调用方可以继续用 rpcFailure 读原因。
           const cause = error instanceof CxbError ? error.cause : error;
           if (reason === "unknownThread" || reason === "notFound" || missingThread(error)) {
-            throw new CxbError("NOT_FOUND", "找不到指定线程或事项", { cause });
+            throw new CxbError("NOT_FOUND", tr("找不到指定线程或事项", "Cannot find that thread or item"), { cause });
           }
           // 永久删除进行中，broker 对该线程的请求（watch、purge 除外）一律回 -32001 purgePending（claim/mod.rs）：线程被占，不是 broker 或 Codex 失败。
-          if (reason === "purgePending") throw new CxbError("THREAD_HELD", "线程正在永久删除，稍后再试", { cause, retryable: true });
+          if (reason === "purgePending") throw new CxbError("THREAD_HELD", tr(
+            "线程正在永久删除，稍后再试",
+            "The thread is being permanently deleted; try again later"), { cause, retryable: true });
           // 归档、删除进行中或结果待核实的线程被门禁挡住，按 kind 提示完成核实的命令。
           if (reason === "lifecyclePending") {
             const id = (params as { threadId?: unknown } | undefined)?.threadId;
-            throw lifecyclePendingError(error, typeof id === "string" ? id : "<线程ID>");
+            throw lifecyclePendingError(error, typeof id === "string" ? id : tr("<线程ID>", "<thread-id>"));
           }
-          if (reason === "threadBusy") throw new CxbError("THREAD_HELD", "线程仍有未结束的运行或停止未确认，请先 cxb stop 后重试", { cause });
-          if (reason === "storageError" || reason === "storageTimeout") throw new CxbError("LOCAL_ERROR", "broker 存储操作失败", { cause });
+          if (reason === "threadBusy") throw new CxbError("THREAD_HELD", tr(
+            "线程仍有未结束的运行或停止未确认，请先 cxb stop 后重试",
+            "The thread still has an unfinished run or an unconfirmed stop; run cxb stop first, then try again"), { cause });
+          if (reason === "storageError" || reason === "storageTimeout") throw new CxbError("LOCAL_ERROR", tr("broker 存储操作失败", "The broker's storage operation failed"), { cause });
           const unavailable = code === null || reason === "shuttingDown" || method.startsWith("broker/");
           throw new CxbError(unavailable ? "BROKER_UNAVAILABLE" : "CODEX_FAILED",
-            unavailable ? "broker 请求失败或未按期回复，请稍后重试"
-              : `Codex 请求失败（${method}，错误码 ${code}）：${String(redactParams(wireMessage(error))).slice(0, 400)}`,
+            unavailable ? tr("broker 请求失败或未按期回复，请稍后重试", "The broker request failed or got no reply in time; try again later")
+              : tr(
+                `Codex 请求失败（${method}，错误码 ${code}）：${String(redactParams(wireMessage(error))).slice(0, 400)}`,
+                `Codex request failed (${method}, error code ${code}): ${String(redactParams(wireMessage(error))).slice(0, 400)}`),
             { cause, retryable: unavailable });
         }
       } };

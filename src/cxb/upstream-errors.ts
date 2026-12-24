@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import type { BrokerRpc, RunResult, UpstreamError, UpstreamErrorCategory } from "./contracts";
 import { resultTurn } from "./run-result";
 import { redactParams } from "./server-requests";
@@ -5,18 +6,24 @@ import { createDiagnosticStore, diagnosticFields, isCompleteDiagnosticNotice, is
 import { stopStageDescription } from "./stop-diagnostics";
 
 const labels: Record<UpstreamErrorCategory, string> = {
-  authentication: "上游认证失败", paymentRequired: "上游要求付费", permissionDenied: "上游拒绝访问",
-  usageLimit: "上游用量已达上限", rateLimit: "上游限流", server: "上游服务器错误", network: "上游连接失败",
-  subscriptionSharingUnsupported: "订阅共享登录不支持子代理等能力", subscriptionSharingUsageLimit: "订阅共享额度已用完", unknown: "上游报错",
+  authentication: tr("上游认证失败", "Upstream authentication failed"), paymentRequired: tr("上游要求付费", "Upstream requires payment"), permissionDenied: tr("上游拒绝访问", "Upstream denied access"),
+  usageLimit: tr("上游用量已达上限", "Upstream usage limit reached"), rateLimit: tr("上游限流", "Upstream is rate limiting"), server: tr("上游服务器错误", "Upstream server error"), network: tr("上游连接失败", "Upstream connection failed"),
+  subscriptionSharingUnsupported: tr(
+    "订阅共享登录不支持子代理等能力",
+    "Signing in with a shared subscription does not support sub-agents and some other features"), subscriptionSharingUsageLimit: tr("订阅共享额度已用完", "The shared subscription quota is used up"), unknown: tr("上游报错", "Upstream error"),
 };
 
 /** 两类订阅共享报错的改法提示；其余类别返回 null。 */
 function remedy(error: UpstreamError): string | null {
   switch (error.category) {
     case "subscriptionSharingUnsupported":
-      return "[cxb] 改法：改用 Codex 自己的登录或 API key；已经出过这个错的线程请新开线程。";
+      return tr(
+        "[cxb] 改法：改用 Codex 自己的登录或 API key；已经出过这个错的线程请新开线程。",
+        "[cxb] Fix: use Codex's own sign-in or an API key; start a new thread instead of one that already hit this error.");
     case "subscriptionSharingUsageLimit":
-      return "[cxb] 改法：等订阅共享额度重置，或改用 Codex 自己的登录或 API key。";
+      return tr(
+        "[cxb] 改法：等订阅共享额度重置，或改用 Codex 自己的登录或 API key。",
+        "[cxb] Fix: wait for the shared subscription quota to reset, or use Codex's own sign-in or an API key.");
     default:
       return null;
   }
@@ -43,9 +50,9 @@ export function diagnosticLine(value: unknown): string {
   return chars.length > 300 ? chars.slice(0, 300).join("") + "…" : clean;
 }
 function statusNote(error: Pick<UpstreamError, "httpStatusCode" | "codexErrorInfo">): string {
-  if (error.httpStatusCode !== null) return `（HTTP ${error.httpStatusCode}）`;
+  if (error.httpStatusCode !== null) return tr(`（HTTP ${error.httpStatusCode}）`, ` (HTTP ${error.httpStatusCode})`);
   const variant = codexErrorVariant(error.codexErrorInfo);
-  return variant ? `（${diagnosticLine(variant)}）` : "";
+  return variant ? tr(`（${diagnosticLine(variant)}）`, ` (${diagnosticLine(variant)})`) : "";
 }
 const subscriptionSharingCategories = new Set<UpstreamErrorCategory>(["subscriptionSharingUnsupported", "subscriptionSharingUsageLimit"]);
 export function upstreamLabel(error: UpstreamError): string {
@@ -56,20 +63,28 @@ export function upstreamLabel(error: UpstreamError): string {
 function reason(error: UpstreamError): string { return diagnosticLine(error.additionalDetails?.trim() ? error.additionalDetails : error.message); }
 export function upstreamNoticeLines(error: UpstreamError, ended = false): string[] {
   const label = upstreamLabel(error);
-  const first = ended ? `[cxb] 最近上游报错：${label}，共观察到 ${error.count} 次（运行已结束）。`
-    : error.willRetry === true ? `[cxb] ${label}，Codex 正在重试；已观察到 ${error.count} 次。`
-      : error.willRetry === false ? `[cxb] ${label}，上游已报告终止错误，等待轮次结束确认。` : `[cxb] ${label}。`;
+  const first = ended ? tr(
+    `[cxb] 最近上游报错：${label}，共观察到 ${error.count} 次（运行已结束）。`,
+    `[cxb] Latest upstream error: ${label}; seen ${error.count} time(s) (the run has ended).`)
+    : error.willRetry === true ? tr(
+      `[cxb] ${label}，Codex 正在重试；已观察到 ${error.count} 次。`,
+      `[cxb] ${label}; Codex is retrying; seen ${error.count} time(s).`)
+      : error.willRetry === false ? tr(
+        `[cxb] ${label}，上游已报告终止错误，等待轮次结束确认。`,
+        `[cxb] ${label}; upstream reported a final error, waiting for the turn to end.`) : tr(`[cxb] ${label}。`, `[cxb] ${label}.`);
   const fix = remedy(error);
-  return fix ? [first, `[cxb] 原因：${reason(error)}`, fix] : [first, `[cxb] 原因：${reason(error)}`];
+  return fix ? [first, tr(`[cxb] 原因：${reason(error)}`, `[cxb] Reason: ${reason(error)}`), fix] : [first, tr(`[cxb] 原因：${reason(error)}`, `[cxb] Reason: ${reason(error)}`)];
 }
 export function upstreamShowLines(run: Pick<RunResult, "state" | "upstreamError">): string[] {
   const error = run.upstreamError;
   if (!error) return [];
-  const status = run.state === "ended" || run.state === "lost" ? "运行已结束"
-    : error.willRetry === true ? "仍在重试" : error.willRetry === false ? "已报告终止错误" : "重试状态未知";
+  const status = run.state === "ended" || run.state === "lost" ? tr("运行已结束", "the run has ended")
+    : error.willRetry === true ? tr("仍在重试", "still retrying") : error.willRetry === false ? tr("已报告终止错误", "a final error was reported") : tr("重试状态未知", "retry state unknown");
   const fix = remedy(error);
-  const lines = [`最近上游报错：${upstreamLabel(error)}；${error.count} 次；首次 ${new Date(error.firstSeenAt).toISOString()}，最近 ${new Date(error.lastSeenAt).toISOString()}；${status}`,
-    `原因：${reason(error)}`];
+  const lines = [tr(
+    `最近上游报错：${upstreamLabel(error)}；${error.count} 次；首次 ${new Date(error.firstSeenAt).toISOString()}，最近 ${new Date(error.lastSeenAt).toISOString()}；${status}`,
+    `Latest upstream error: ${upstreamLabel(error)}; ${error.count} time(s); first ${new Date(error.firstSeenAt).toISOString()}, last ${new Date(error.lastSeenAt).toISOString()}; ${status}`),
+    tr(`原因：${reason(error)}`, `Reason: ${reason(error)}`)];
   if (fix) lines.push(fix.replace(/^\[cxb\] /, ""));
   return lines;
 }
@@ -155,22 +170,32 @@ export function observeUpstreamErrors(rpc: BrokerRpc, runId: () => string | null
       stages.add(key); notice(line);
     };
     const stall = view.stall;
-    if (stall?.phase === "verifying") once("stall:verifying", `[cxb] 已 ${Math.floor(stall.idleMs / 1000)} 秒未观察到进展（无进展期限 ${Math.floor(stall.timeoutMs / 1000)} 秒），正在核实；仍无进展将停止本次运行。`);
-    if (stall?.phase === "resumed") once("stall:resumed", "[cxb] 核实时发现新进展或轮次已结束，继续运行。");
+    if (stall?.phase === "verifying") once("stall:verifying", tr(
+      `[cxb] 已 ${Math.floor(stall.idleMs / 1000)} 秒未观察到进展（无进展期限 ${Math.floor(stall.timeoutMs / 1000)} 秒），正在核实；仍无进展将停止本次运行。`,
+      `[cxb] No progress seen for ${Math.floor(stall.idleMs / 1000)} seconds (limit ${Math.floor(stall.timeoutMs / 1000)} seconds); checking. If there is still no progress, this run will be stopped.`));
+    if (stall?.phase === "resumed") once("stall:resumed", tr(
+      "[cxb] 核实时发现新进展或轮次已结束，继续运行。",
+      "[cxb] The check found new progress or that the turn had ended; the run continues."));
     if (stall?.phase === "stopping") {
-      const verify = stall.verify === "inProgress" ? "轮次仍在进行" : stall.verify === "absent" ? "没有进行中的父轮" : "状态读取失败或超时";
-      once("stall:stopping", `[cxb] 无进展核实结束（${verify}），正在停止本次运行。`);
+      const verify = stall.verify === "inProgress" ? tr("轮次仍在进行", "the turn is still in progress") : stall.verify === "absent" ? tr("没有进行中的父轮", "no parent turn is in progress") : tr("状态读取失败或超时", "reading the state failed or timed out");
+      once("stall:stopping", tr(
+        `[cxb] 无进展核实结束（${verify}），正在停止本次运行。`,
+        `[cxb] The progress check ended (${verify}); stopping this run.`));
     }
     if (view.interruptReason === "upstreamAccessError") {
       const access = [view.upstreamError, ...(view.childUpstreamErrors ?? []).map((child) => child.upstreamError)]
         .find((error) => error && ["authentication", "paymentRequired", "permissionDenied", "subscriptionSharingUsageLimit"].includes(error.category));
-      if (access) once("access", `[cxb] 已按 --upstream-error-policy stop-access 停止本次运行：${upstreamLabel(access)}。`);
+      if (access) once("access", tr(
+        `[cxb] 已按 --upstream-error-policy stop-access 停止本次运行：${upstreamLabel(access)}。`,
+        `[cxb] Stopped this run because of --upstream-error-policy stop-access: ${upstreamLabel(access)}.`));
     }
     if (isUnconfirmedRun(view)) {
       const stage = stopStageDescription(view.stopDiagnostics, view.stopCheck);
-      once(`unconfirmed:${stage}`, `[cxb] 停止尚未确认：${stage}。`);
+      once(`unconfirmed:${stage}`, tr(`[cxb] 停止尚未确认：${stage}。`, `[cxb] The stop is not confirmed: ${stage}.`));
     } else if (view.interruptReason === "stallTimeout" && (view.state === "ended" || view.state === "lost") && stall) {
-      once("stall:ended", `[cxb] 已因无进展停止本次运行（${Math.floor(stall.timeoutMs / 1000)} 秒未观察到进展）。`);
+      once("stall:ended", tr(
+        `[cxb] 已因无进展停止本次运行（${Math.floor(stall.timeoutMs / 1000)} 秒未观察到进展）。`,
+        `[cxb] Stopped this run for lack of progress (none seen for ${Math.floor(stall.timeoutMs / 1000)} seconds).`));
     }
     for (const child of view.childUpstreamErrors ?? []) {
       const error = child.upstreamError;
@@ -182,7 +207,9 @@ export function observeUpstreamErrors(rpc: BrokerRpc, runId: () => string | null
       if (previous?.key === key && (ended || previous.retry === error.willRetry && now() - previous.at < 30_000)) continue;
       printed.set(printedId, { key, retry: error.willRetry, at: now(), ended, revision: view.diagnosticRevision });
       const [first, cause, ...rest] = upstreamNoticeLines(error, ended);
-      notice(first!.replace("[cxb] ", `[cxb] 子代理 ${child.threadId.slice(0, 8)} `));
+      notice(first!.replace("[cxb] ", tr(
+        `[cxb] 子代理 ${child.threadId.slice(0, 8)} `,
+        `[cxb] Sub-agent ${child.threadId.slice(0, 8)}: `)));
       notice(cause!);
       if (rest.length && remedied(view.runId, error)) for (const extra of rest) notice(extra);
     }
@@ -230,8 +257,10 @@ export function observeUpstreamErrors(rpc: BrokerRpc, runId: () => string | null
       // 原因正文已在上方「原因」行出现过时只指回去，避免同一段文字在 stderr 里连说两遍。
       const repeated = said !== undefined && [value.message, value.additionalDetails]
         .some((text) => typeof text === "string" && text.trim() !== "" && said.has(diagnosticLine(text)));
-      notice(repeated ? `[cxb] 失败原因：见上方上游报错${statusNote({ httpStatusCode: httpStatus(info), codexErrorInfo: info })}。`
-        : `[cxb] 失败原因：${turnErrorLine(error)}`);
+      notice(repeated ? tr(
+        `[cxb] 失败原因：见上方上游报错${statusNote({ httpStatusCode: httpStatus(info), codexErrorInfo: info })}。`,
+        `[cxb] Reason for failure: see the upstream error above${statusNote({ httpStatusCode: httpStatus(info), codexErrorInfo: info })}.`)
+        : tr(`[cxb] 失败原因：${turnErrorLine(error)}`, `[cxb] Reason for failure: ${turnErrorLine(error)}`));
       const latest = views.get(run.runId);
       const error2 = latest?.upstreamError;
       const fix = error2 ? remedy(error2) : null;

@@ -1,6 +1,7 @@
 //! 专用线程中的读写、恢复和清理；任何变更前都检查取消与 epoch。
 
 use super::*;
+use crate::i18n::{tr, trf};
 use crate::runs::types::ThreadIndexEntry;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use std::collections::BTreeMap;
@@ -29,7 +30,11 @@ pub(super) struct Gate {
 impl Gate {
     pub fn check(&self) -> Result<(), StoreError> {
         if self.cancelled.load(Ordering::Acquire) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "存储任务已取消").into());
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                tr("存储任务已取消", "The storage task was cancelled"),
+            )
+            .into());
         }
         if let Some((deadline, timeout)) = self.initialization {
             if Instant::now() >= deadline {
@@ -82,7 +87,10 @@ pub(super) fn read_envelope_limited<T: DeserializeOwned>(
     if file.metadata()?.len() > limit {
         return Err(io::Error::new(
             io::ErrorKind::FileTooLarge,
-            "状态文件超过初始化字节预算",
+            tr(
+                "状态文件超过初始化字节预算",
+                "A state file exceeds the byte budget for initialization",
+            ),
         ));
     }
     decode_envelope(BufReader::new(file.take(limit.saturating_add(1))))
@@ -92,7 +100,10 @@ fn decode_envelope<T: DeserializeOwned>(reader: impl Read) -> io::Result<Option<
     serde_json::from_reader(reader).map(Some).map_err(|error| {
         io::Error::new(
             error.io_error_kind().unwrap_or(io::ErrorKind::InvalidData),
-            format!("状态文件格式无效：{error}"),
+            trf!(
+                "状态文件格式无效：{error}",
+                "A state file has an invalid format: {error}"
+            ),
         )
     })
 }
@@ -131,7 +142,9 @@ impl Disk {
             .as_ref()
             .map_or(0, |entry| entry.epoch)
             .checked_add(1)
-            .ok_or_else(|| io::Error::other("存储 epoch 已溢出"))?;
+            .ok_or_else(|| {
+                io::Error::other(tr("存储 epoch 已溢出", "The storage epoch has overflowed"))
+            })?;
         let mut disk = Self {
             lifecycle_version: 0,
             dir,
@@ -202,7 +215,12 @@ impl Disk {
             .map_or(0, |entry| entry.revision)
             .max(self.metadata.get(name).map_or(0, |entry| entry.revision))
             .checked_add(1)
-            .ok_or_else(|| io::Error::other("文件 revision 已溢出"))?;
+            .ok_or_else(|| {
+                io::Error::other(tr(
+                    "文件 revision 已溢出",
+                    "The file revision has overflowed",
+                ))
+            })?;
         let destination = self.dir.join(name);
         let temp = destination.with_file_name(format!(
             "{}.{}.{revision}.tmp",
@@ -585,7 +603,10 @@ impl Disk {
         )
         .and_then(|envelope| {
             if envelope.as_ref().is_some_and(|f| f.epoch > self.epoch) {
-                return Err(io::Error::other("生命周期文件属于更新的 broker"));
+                return Err(io::Error::other(tr(
+                    "生命周期文件属于更新的 broker",
+                    "The lifecycle file belongs to a newer broker",
+                )));
             }
             let mut file = envelope.map(|f| f.payload).unwrap_or_default();
             for (id, record) in &file.records {
@@ -601,13 +622,21 @@ impl Disk {
                         .iter()
                         .any(|a| !matches!(a.server_kind.as_str(), "private" | "shared"))
                 {
-                    return Err(io::Error::other("生命周期记录结构无效"));
+                    return Err(io::Error::other(tr(
+                        "生命周期记录结构无效",
+                        "A lifecycle record has an invalid structure",
+                    )));
                 }
             }
             super::lifecycle::recover_instances(&mut file);
             Ok(file)
         })
-        .map_err(|error| format!("生命周期文件无法读取：{error}"));
+        .map_err(|error| {
+            trf!(
+                "生命周期文件无法读取：{error}",
+                "The lifecycle file cannot be read: {error}"
+            )
+        });
         if let Ok(file) = &lifecycle {
             index.threads.retain(|_, entry| {
                 indexed_threads.contains(&entry.thread_id)
@@ -632,7 +661,10 @@ impl Disk {
 fn json_error(error: serde_json::Error) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        format!("状态序列化失败：{error}"),
+        trf!(
+            "状态序列化失败：{error}",
+            "Serializing the state failed: {error}"
+        ),
     )
 }
 

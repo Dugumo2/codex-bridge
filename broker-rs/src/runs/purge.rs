@@ -1,6 +1,7 @@
 //! 删除前后均通过状态机：磁盘准备 → 终态复查 → 单写者删除 → 逐项回包。
 use super::*;
 use crate::claim::ClientRequest;
+use crate::i18n::{tr, trf};
 use crate::proto;
 use crate::store::{
     purge::{PurgeResult, PurgeTicket, PurgeWork, RunHeader},
@@ -27,9 +28,16 @@ fn error(request: &ClientRequest, code: i64, reason: &str, actions: &mut Vec<Act
             proto::error_object(
                 code,
                 if reason == "stopping" {
-                    "停止尚未确认，请先执行 stop 核实".into()
+                    tr(
+                        "停止尚未确认，请先执行 stop 核实",
+                        "The stop is not confirmed; run stop to verify it first",
+                    )
+                    .into()
                 } else {
-                    format!("无法删除线程运行记录：{reason}")
+                    trf!(
+                        "无法删除线程运行记录：{reason}",
+                        "Cannot delete the thread's run records: {reason}"
+                    )
                 },
                 Some(json!({"reason":reason})),
             ),
@@ -154,10 +162,9 @@ impl Machine {
         }
         let result = pending.work.ticket.result();
         if result.is_none() && self.clock.mono_ms >= pending.deadline {
-            pending
-                .work
-                .ticket
-                .finish(PurgeResult::Failed("删除操作超过期限".into()));
+            pending.work.ticket.finish(PurgeResult::Failed(
+                tr("删除操作超过期限", "The deletion took too long").into(),
+            ));
             error(&pending.request, -32000, "storageTimeout", actions);
             return;
         }

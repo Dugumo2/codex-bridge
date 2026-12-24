@@ -155,8 +155,8 @@ fn fallback_directory() -> std::path::PathBuf {
 fn insecure_fallback(path: &std::path::Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
-        format!(
-            "Unix 套接字回退目录不安全：{}（必须归当前用户所有且权限为 0700）",
+        crate::i18n::trf!(
+            "Unix 套接字回退目录不安全：{}（必须归当前用户所有且权限为 0700）", "The fallback directory for Unix sockets is not safe: {} (it must belong to the current user with mode 0700)",
             path.display()
         ),
     )
@@ -209,7 +209,10 @@ fn prepare_socket_directory_in(
     let Some(parent) = path.parent() else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Unix 套接字路径没有父目录",
+            crate::i18n::tr(
+                "Unix 套接字路径没有父目录",
+                "The Unix socket path has no parent directory",
+            ),
         ));
     };
     if parent == fallback {

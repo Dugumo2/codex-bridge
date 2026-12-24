@@ -2,6 +2,7 @@
 //! 持久化摘要不是管理凭据；重启不得从这些字段恢复自动控制权。
 
 use crate::claim::ClaimToken;
+use crate::i18n::tr;
 use crate::relations::{DiscoveryState, MemberActivity};
 use crate::runs::{InterruptReason, OutputSource, RunStatus, TurnStatus};
 use crate::stop::tree::TreeTrigger;
@@ -168,9 +169,18 @@ pub enum IncompleteReason {
 impl IncompleteReason {
     pub fn text(self) -> &'static str {
         match self {
-            Self::CoverageFull => "覆盖表满，后续轮未计入",
-            Self::SuspectGapsFull => "疑似缺口表满，后续缺口未逐轮核实",
-            Self::UnresolvedGaps => "定稿时仍有轮未绑定或登记",
+            Self::CoverageFull => tr(
+                "覆盖表满，后续轮未计入",
+                "the coverage table is full; later turns were not counted",
+            ),
+            Self::SuspectGapsFull => tr(
+                "疑似缺口表满，后续缺口未逐轮核实",
+                "the table of suspected gaps is full; later gaps were not checked turn by turn",
+            ),
+            Self::UnresolvedGaps => tr(
+                "定稿时仍有轮未绑定或登记",
+                "some turns were still not bound or registered when the result was finalized",
+            ),
         }
     }
 }

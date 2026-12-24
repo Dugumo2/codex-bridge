@@ -31,6 +31,7 @@
 //! 测试观测：每个钩子入口调用 [`Runs::trace`] 记下钩子名（仅测试构建记录），状态机单测据此断言调用时机与次数。
 
 use crate::claim::{Action, ConnId, Machine, ReqKind, StopReason};
+use crate::i18n::{tr, trf};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -942,7 +943,7 @@ impl Machine {
             error
                 .get("message")
                 .and_then(Value::as_str)
-                .unwrap_or("启动请求失败"),
+                .unwrap_or(tr("启动请求失败", "the start request failed")),
             actions,
         );
     }
@@ -1077,7 +1078,7 @@ impl Machine {
             run,
             self.clock.now_ms,
             "stopRequested",
-            "等待停止证据",
+            tr("等待停止证据", "waiting for evidence of the stop"),
             actions,
         );
     }
@@ -1099,9 +1100,12 @@ impl Machine {
         if record.loop_guard.is_some() {
             return;
         }
-        let detail = format!(
+        let detail = trf!(
             "{:?}：{} 轮（阈值 {}）",
-            report.kind, report.count, report.threshold
+            "{:?}: {} turns (threshold {})",
+            report.kind,
+            report.count,
+            report.threshold
         );
         record.loop_guard = Some(report);
         self.runs.updated.insert(run.into(), self.clock.now_ms);
@@ -1195,7 +1199,7 @@ impl Machine {
             run,
             self.clock.now_ms,
             "stopConfirmed",
-            "唯一停止判定通过",
+            tr("唯一停止判定通过", "the single stop check passed"),
             actions,
         );
         self.runs.evict();
@@ -1580,7 +1584,7 @@ impl Machine {
                     &id,
                     self.clock.now_ms,
                     "notifyDropped",
-                    "推送丢弃：broker 重启",
+                    tr("推送丢弃：broker 重启", "dropped: the broker restarted"),
                     actions,
                 );
             }
@@ -1823,9 +1827,11 @@ impl Machine {
         });
         self.runs.put(&run, actions);
         self.runs.touch(&run, self.clock.now_ms, actions);
-        let detail = format!(
+        let detail = trf!(
             "{run}（子代理树 {:?}，停止 {:?}）",
-            commit.report.children.trigger, commit.report.children.phase
+            "{run} (sub-agent tree {:?}, stop {:?})",
+            commit.report.children.trigger,
+            commit.report.children.phase
         );
         self.runs
             .log(&run, self.clock.now_ms, "runEnded", &detail, actions);

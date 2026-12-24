@@ -15,7 +15,7 @@
 
 **cxb** 让 [Claude Code](https://docs.anthropic.com/en/docs/claude-code) 把活交给 [OpenAI Codex](https://github.com/openai/codex)，结果直接回到同一个会话。可以派任务、审查代码、续聊、回答 Codex 中途的审批和提问，并等 Codex 的子代理全部做完。全部是普通命令，退出码稳定，支持 JSON 输出。
 
-> 当前版本：0.8.2。支持 **Windows、macOS 和 Linux（x86_64 与 ARM64，含 WSL 2）**。
+> 当前版本：0.8.3。支持 **Windows、macOS 和 Linux（x86_64 与 ARM64，含 WSL 2）**。
 
 ## 为什么需要它
 
@@ -82,7 +82,7 @@ curl -fsSL https://github.com/Dugumo2/codex-bridge/releases/latest/download/inst
 | `bin/cxb`（Windows 另有 `cxb.cmd`） | 命令包装 |
 | `scripts/cxb.js`、`cxb-broker`（Windows 为 `cxb-broker.exe`） | CLI 与 broker |
 | `prompts/` | 内置模板 |
-| `skill/cxb/SKILL.md` | Claude Code 技能文件 |
+| `skill/cxb/` | Claude Code 技能文件，中英文各一份 |
 
 安装脚本**不改 PATH**，结束时会打印加入 PATH 的命令（macOS 和 Linux 上是 `export PATH=...` 与 `fish_add_path ...` 两行）。PATH 生效后（Windows 需新开终端；macOS 和 Linux 执行那行 `export` 或重新加载配置文件，或使用 fish 命令），检查一遍：
 
@@ -132,6 +132,8 @@ cxb update
 插件只带技能，cxb 命令仍要按上面的方法安装；没装时 Claude 会告诉你怎么装。插件的更新在 `/plugin` 里进行。
 
 不想用插件，就在安装 cxb 时加技能目录参数，例如 `bash install.sh --skill-dir ~/.claude/skills`，Windows 为 `pwsh -File install.ps1 -SkillDir $env:USERPROFILE\.claude\skills`。两种方式选一种，都装会出现两份相同的技能；以前注册过技能的，改用插件前先删掉 `~/.claude/skills/cxb`。
+
+插件里的技能是英文版；安装脚本按 cxb 的语言注册中文版或英文版。
 
 之后直接让 Claude 委派即可，比如「让 Codex 实现这个功能，再审一遍改动」。技能里写明了怎么写任务说明、选参数、把长任务放后台、处理收件箱和核对结果。
 
@@ -190,6 +192,7 @@ cxb config notify on
 | `auto-archive` | `off` | 设为天数（30–3650）时，自动归档 cxb 开的、超过这些天没动的 Codex 对话；置顶和正在使用的不动 |
 | `mcp-disabled`、`mcp-when-never` | 无、`keep` | 为 cxb 线程关闭哪些 MCP 服务 |
 | `memory` | `false` | 是否允许 Codex 记忆新线程 |
+| `language` | 跟随环境 | `zh` 或 `en`。没设时依次看 `LC_ALL`、`LC_MESSAGES`、`LANG` 和系统语言，是中文就用中文，其余用英文 |
 | `server` | `auto` | `auto` 在桌面应用的共享服务器可达时接入，`shared` 只用共享服务器，`private` 总是自起私有服务器 |
 | `broker-idle-timeout` | 300 | broker 空闲多少秒后退出 |
 

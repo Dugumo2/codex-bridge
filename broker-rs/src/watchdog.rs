@@ -17,6 +17,7 @@
 //!
 //! 触发后写明原因与积压，由调用方退出进程；私有档子进程随 Job 结束，共享档上未停的 turn 下次显示为 lost。
 
+use crate::i18n::trf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -59,8 +60,8 @@ impl Health {
         if total <= BACKLOG_LIMIT_BYTES || self.tripped.swap(true, Ordering::AcqRel) {
             return None;
         }
-        Some(format!(
-            "app-server 入站积压超过 {} MiB（{} 字节、{} 条未处理），core 跟不上",
+        Some(trf!(
+            "app-server 入站积压超过 {} MiB（{} 字节、{} 条未处理），core 跟不上", "app-server's inbound backlog exceeds {} MiB ({} bytes, {} messages not handled); the core cannot keep up",
             BACKLOG_LIMIT_BYTES / 1024 / 1024,
             total,
             self.backlog_messages.load(Ordering::Acquire)
@@ -89,8 +90,8 @@ impl Health {
         if self.tripped.swap(true, Ordering::AcqRel) {
             return None;
         }
-        Some(format!(
-            "core 连续 {missed} 轮（约 {} 秒）没有前进，判定卡死（app-server 积压 {} 字节、{} 条）",
+        Some(trf!(
+            "core 连续 {missed} 轮（约 {} 秒）没有前进，判定卡死（app-server 积压 {} 字节、{} 条）", "The core made no progress for {missed} checks in a row (about {} seconds) and is considered stuck (app-server backlog {} bytes, {} messages)",
             missed * interval.as_secs().max(1),
             self.backlog_bytes.load(Ordering::Acquire),
             self.backlog_messages.load(Ordering::Acquire)
@@ -168,7 +169,13 @@ pub fn exit_on_trip(reason: String) {
         EXIT_LOG_GRACE,
         |reason| {
             tracing::error!(%reason, "看门狗触发，broker 退出");
-            eprintln!("[cxb-broker] {reason}；broker 退出");
+            eprintln!(
+                "{}",
+                trf!(
+                    "[cxb-broker] {reason}；broker 退出",
+                    "[cxb-broker] {reason}; the broker exits"
+                )
+            );
             crate::logging::shutdown();
         },
         |code| std::process::exit(code),

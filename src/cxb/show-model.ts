@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import type { Reroute, ModelRun } from "./contracts";
 import { latestModelRun } from "./ledger";
 import { modelTurn } from "./run-result";
@@ -29,9 +30,11 @@ export function threadModelDisplay(threadId: string, indexModel: string | null, 
 }
 
 export function rerouteLabel(reroute: Reroute | null | undefined): string {
-  return reroute ? `（服务器改道为 ${reroute.toModel}）` : "";
+  return reroute ? tr(`（服务器改道为 ${reroute.toModel}）`, ` (rerouted by the server to ${reroute.toModel})`) : "";
 }
 
 export function modelLabel(display: ModelDisplay): string {
-  return `${display.model ?? "-"}（${display.modelSource === "index" ? "线程索引" : "请求值"}）${rerouteLabel(display.reroute)}`;
+  return tr(
+    `${display.model ?? "-"}（${display.modelSource === "index" ? "线程索引" : "请求值"}）${rerouteLabel(display.reroute)}`,
+    `${display.model ?? "-"} (${display.modelSource === "index" ? "thread index" : "requested"})${rerouteLabel(display.reroute)}`);
 }

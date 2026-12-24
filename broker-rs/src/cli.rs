@@ -154,6 +154,21 @@ mod tests {
     }
 
     #[test]
+    fn 语言缺省中文且只接受两种() {
+        let language = |args: &[&str]| {
+            let mut full = vec!["launch", "--endpoint", "pipe:x"];
+            full.extend(args);
+            parse(&full).map(|cli| match cli.command {
+                Command::Launch(args) => args.language,
+                _ => panic!("应解析为 launch"),
+            })
+        };
+        assert_eq!(language(&[]).unwrap(), Language::Zh);
+        assert_eq!(language(&["--language", "en"]).unwrap(), Language::En);
+        assert!(language(&["--language", "fr"]).is_err());
+    }
+
+    #[test]
     fn 缺少端点时报错() {
         assert!(parse(&["serve"]).is_err());
         assert!(parse(&["launch"]).is_err());

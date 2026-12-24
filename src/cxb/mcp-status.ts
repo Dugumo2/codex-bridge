@@ -1,13 +1,14 @@
 // 线程的 MCP 实际连接状态（上游 mcpServerStatus/list 带 threadId）。只读：复用线程已有连接，不拉起新服务；
 // 线程未加载时上游返回 thread not found，按「未加载」显示，不替线程恢复。
+import { tr } from "../i18n";
 import { CxbError, type BrokerRpc } from "./contracts";
 
 export type McpServerState = { name: string; status: string };
 export type McpStatus = { servers: McpServerState[] } | { unavailable: "notLoaded" | "unsupported" | "failed" };
 
 const LABELS: Record<string, string> = {
-  connected: "已连接", disabled: "已关闭", starting: "启动中", notStarted: "未启动",
-  authenticationRequired: "需要认证", failed: "启动失败", cancelled: "已取消",
+  connected: tr("已连接", "connected"), disabled: tr("已关闭", "closed"), starting: tr("启动中", "starting"), notStarted: tr("未启动", "not started"),
+  authenticationRequired: tr("需要认证", "needs sign-in"), failed: tr("启动失败", "failed to start"), cancelled: tr("已取消", "cancelled"),
 };
 const PAGE_LIMIT = 100;
 const MAX_PAGES = 5;
@@ -41,13 +42,17 @@ export async function readMcpStatus(rpc: BrokerRpc, threadId: string, timeoutMs:
 /** 文本行：按状态分组列服务名，未知状态原样显示。 */
 export function mcpStatusLine(status: McpStatus): string {
   if ("unavailable" in status) {
-    return `MCP 实际连接：${{ notLoaded: "线程未加载，无法查（运行中或刚结束的线程才能查）", unsupported: "服务器不支持查询", failed: "查询失败" }[status.unavailable]}`;
+    return tr(
+      `MCP 实际连接：${{ notLoaded: "线程未加载，无法查（运行中或刚结束的线程才能查）", unsupported: "服务器不支持查询", failed: "查询失败" }[status.unavailable]}`,
+      `MCP connections: ${{ notLoaded: "the thread is not loaded, so they cannot be checked (only for running or recently ended threads)", unsupported: "the server does not support this query", failed: "the query failed" }[status.unavailable]}`);
   }
-  if (!status.servers.length) return "MCP 实际连接：无";
+  if (!status.servers.length) return tr("MCP 实际连接：无", "MCP connections: none");
   const groups = new Map<string, string[]>();
   for (const server of status.servers) {
     const label = LABELS[server.status] ?? server.status;
     groups.set(label, [...(groups.get(label) ?? []), server.name]);
   }
-  return `MCP 实际连接：${[...groups].map(([label, names]) => `${label} ${names.join("、")}`).join("；")}`;
+  return tr(
+    `MCP 实际连接：${[...groups].map(([label, names]) => `${label} ${names.join("、")}`).join("；")}`,
+    `MCP connections: ${[...groups].map(([label, names]) => `${label} ${names.join(", ")}`).join("; ")}`);
 }

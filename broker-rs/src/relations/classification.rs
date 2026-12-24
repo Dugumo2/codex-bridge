@@ -1,5 +1,6 @@
 //! 线程血缘、运行活动和未决候选的独立投影。分类本身不授予管理权。
 use super::*;
+use crate::i18n::tr;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Membership {
@@ -327,7 +328,7 @@ impl Machine {
             if checks < 16 {
                 // Pending 是可被后续核实消除的分类诊断，不能持久化为覆盖缺口。
                 self.runs.log_source(run, thread, None, "subagent", None, None, self.clock.now_ms,
-                    "候选分类", &format!("runId={run} source={source} generation={gen} workEpoch={epoch} classification={membership:?}"),
+                    tr("候选分类", "candidate classification"), &format!("runId={run} source={source} generation={gen} workEpoch={epoch} classification={membership:?}"),
                     false, false, None, None, actions);
             }
         }

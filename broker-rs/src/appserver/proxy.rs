@@ -17,6 +17,7 @@
 //!   「3 秒接入截止」只管什么时候放弃这一档，回收在后台有界完成（上面的 5 + 3 秒），不阻塞回退；
 //! - 握手成功才算成功，`ServerInfo::Shared{socket_path, via: Proxy}`。
 
+use crate::i18n::{tr, trf};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -64,7 +65,10 @@ pub async fn connect_proxy(
         Err(error) => {
             client.close().await;
             return Err(with_stderr(
-                format!("proxy initialize 失败：{error}"),
+                trf!(
+                    "proxy initialize 失败：{error}",
+                    "proxy initialize failed: {error}"
+                ),
                 &tail,
             ));
         }
@@ -82,14 +86,21 @@ pub async fn connect_proxy(
 }
 
 fn validate_path(path: &Path) -> Result<&str, String> {
-    let path = path.to_str().ok_or("proxy socket 路径不是有效 UTF-8")?;
+    let path = path.to_str().ok_or(tr(
+        "proxy socket 路径不是有效 UTF-8",
+        "The proxy socket path is not valid UTF-8",
+    ))?;
     #[cfg(windows)]
     if path.is_empty() || !crate::cli::diag::cmd_safe(path) {
-        return Err("proxy socket 路径不能为空，且不能包含 cmd 元字符或空字符".into());
+        return Err(tr("proxy socket 路径不能为空，且不能包含 cmd 元字符或空字符", "The proxy socket path must not be empty or contain cmd metacharacters or null characters").into());
     }
     #[cfg(not(windows))]
     if path.is_empty() || path.contains('\0') {
-        return Err("proxy socket 路径不能为空，且不能包含空字符".into());
+        return Err(tr(
+            "proxy socket 路径不能为空，且不能包含空字符",
+            "The proxy socket path must not be empty or contain null characters",
+        )
+        .into());
     }
     Ok(path)
 }
@@ -99,7 +110,10 @@ fn with_stderr(reason: String, tail: &Mutex<String>) -> String {
     if tail.is_empty() {
         reason
     } else {
-        format!("{reason}\nproxy stderr：\n{tail}")
+        trf!(
+            "{reason}\nproxy stderr：\n{tail}",
+            "{reason}\nproxy stderr:\n{tail}"
+        )
     }
 }
 
@@ -142,15 +156,24 @@ fn proxy_command(cwd: &Path, path: &str) -> Command {
 async fn spawn_command(mut command: Command) -> Result<(Child, ChildTree), String> {
     let mut tree = ChildTree::isolated().map_err(|error| {
         if cfg!(windows) {
-            format!("创建 proxy 独立 Job 失败：{error}")
+            trf!(
+                "创建 proxy 独立 Job 失败：{error}",
+                "Failed to create a separate Job for the proxy: {error}"
+            )
         } else {
-            format!("创建 proxy 独立进程树失败：{error}")
+            trf!(
+                "创建 proxy 独立进程树失败：{error}",
+                "Failed to create a separate process tree for the proxy: {error}"
+            )
         }
     })?;
     tree.prepare(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("启动 codex app-server proxy 失败：{error}"))?;
+    let mut child = command.spawn().map_err(|error| {
+        trf!(
+            "启动 codex app-server proxy 失败：{error}",
+            "Failed to start codex app-server proxy: {error}"
+        )
+    })?;
     if let Err(error) = tree.attach(&child) {
         // Windows 尚未运行的主线程不可能生成子孙；已加入时关闭独立 Job 同时兜底。
         let _ = child.start_kill();
@@ -159,7 +182,10 @@ async fn spawn_command(mut command: Command) -> Result<(Child, ChildTree), Strin
         if cfg!(windows) {
             return Err(error);
         }
-        return Err(format!("登记 proxy 独立进程树失败：{error}"));
+        return Err(trf!(
+            "登记 proxy 独立进程树失败：{error}",
+            "Failed to register the proxy's separate process tree: {error}"
+        ));
     }
     Ok((child, tree))
 }

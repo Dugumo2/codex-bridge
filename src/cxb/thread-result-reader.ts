@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import type { BrokerRpc } from "./contracts";
 import { serverOutput } from "./show";
 import type { TreeNode, TreeNodeResult } from "./tree-contracts";
@@ -16,9 +17,11 @@ type Item = Parameters<typeof serverOutput>[0][number];
 type Turn = { id: string; status: NonNullable<TreeNodeResult["status"]> };
 
 /** 交接单按这几句判断原因，只在这里写一份。 */
-export const RESULT_DEADLINE = "结果补读期限已到";
-export const RESULT_DEADLINE_OR_CANCELLED = "结果补读期限已到或已取消";
-export const RESULT_TURN_NOT_FOUND = "服务器分页中未找到本次运行的绑定轮次";
+export const RESULT_DEADLINE = tr("结果补读期限已到", "the time for reading results has run out");
+export const RESULT_DEADLINE_OR_CANCELLED = tr(
+  "结果补读期限已到或已取消",
+  "the time for reading results has run out, or reading was cancelled");
+export const RESULT_TURN_NOT_FOUND = tr("服务器分页中未找到本次运行的绑定轮次", "this run's bound turn was not found in the server's pages");
 
 class ReadFailure extends Error {}
 function unavailable(reason: string, turn?: Turn, availability: "unavailable" | "omitted" = "unavailable"): TreeNodeResult {
@@ -41,7 +44,7 @@ function clip(text: string, bytes: number): string {
 
 /** 传输只有请求期限；本地取消解除等待，迟到回包不得再写结果。 */
 async function boundedRequest(rpc: BrokerRpc, method: string, params: unknown, deadline: number, signal?: AbortSignal): Promise<unknown> {
-  if (signal?.aborted) throw new ReadFailure("结果补读已取消");
+  if (signal?.aborted) throw new ReadFailure(tr("结果补读已取消", "reading results was cancelled"));
   const remaining = deadline - performance.now();
   if (remaining <= 0) throw new ReadFailure(RESULT_DEADLINE);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -49,14 +52,14 @@ async function boundedRequest(rpc: BrokerRpc, method: string, params: unknown, d
   try {
     const boundary = new Promise<never>((_, reject) => {
       const fail = (reason: string) => { reject(new ReadFailure(reason)); };
-      abort = () => fail("结果补读已取消");
+      abort = () => fail(tr("结果补读已取消", "reading results was cancelled"));
       signal?.addEventListener("abort", abort, { once: true });
       // 计时器可能比 performance.now 算出的时刻早几毫秒触发（Windows 实测最多约 15 毫秒）。
       // 总期限要等真正到点才算到期：既不提前放弃，排队的子线程也不会看到「还剩几毫秒」又发一轮注定超时的请求。
       const expire = () => {
         const left = deadline - performance.now();
         if (remaining <= 2000 && left > 0) { timer = setTimeout(expire, Math.ceil(left)); return; }
-        fail(remaining <= 2000 ? RESULT_DEADLINE : "结果读取请求超时");
+        fail(remaining <= 2000 ? RESULT_DEADLINE : tr("结果读取请求超时", "reading the result timed out"));
       };
       timer = setTimeout(expire, Math.min(2000, remaining));
     });
@@ -72,10 +75,12 @@ async function boundedRequest(rpc: BrokerRpc, method: string, params: unknown, d
 function object(value: unknown): value is Record<string, any> { return value !== null && typeof value === "object" && !Array.isArray(value); }
 function page(value: unknown, threadId: string, seen: Set<string>): { data: unknown[]; nextCursor: string | null } {
   if (!object(value) || !Array.isArray(value.data) || !(value.nextCursor === null || typeof value.nextCursor === "string")
-    || (value.threadId !== undefined && value.threadId !== threadId)) throw new ReadFailure("服务器分页回包损坏或线程归属不符");
+    || (value.threadId !== undefined && value.threadId !== threadId)) throw new ReadFailure(tr(
+      "服务器分页回包损坏或线程归属不符",
+      "the server's page reply is corrupt or belongs to another thread"));
   const next = value.nextCursor;
   if (next !== null) {
-    if (!next || !value.data.length || seen.has(next)) throw new ReadFailure("服务器分页游标没有前进");
+    if (!next || !value.data.length || seen.has(next)) throw new ReadFailure(tr("服务器分页游标没有前进", "the server's page cursor did not advance"));
     seen.add(next);
   }
   return { data: value.data, nextCursor: next };
@@ -83,11 +88,13 @@ function page(value: unknown, threadId: string, seen: Set<string>): { data: unkn
 
 async function readOne(rpc: BrokerRpc, node: TreeNode, deadline: number, signal?: AbortSignal): Promise<TreeNodeResult> {
   const bound = new Set(node.turnIds);
-  if (!bound.size) return unavailable("没有可定位的受管轮次");
+  if (!bound.size) return unavailable(tr("没有可定位的受管轮次", "there is no managed turn to locate"));
   let turn: Turn | undefined;
   let pages = 0;
   const request = async (method: string, params: unknown) => {
-    if (pages >= 64) throw new ReadFailure("每线程分页上限为 64 页，读取未完成");
+    if (pages >= 64) throw new ReadFailure(tr(
+      "每线程分页上限为 64 页，读取未完成",
+      "the limit of 64 pages per thread was reached before the read finished"));
     pages++;
     return boundedRequest(rpc, method, params, deadline, signal);
   };
@@ -100,7 +107,9 @@ async function readOne(rpc: BrokerRpc, node: TreeNode, deadline: number, signal?
       // 必须校验整页，不能在首个匹配项处提前忽略同页损坏的数据。
       for (const value of current.data) {
         if (!object(value) || typeof value.id !== "string" || !value.id || !TURN_STATUSES.has(value.status)
-          || (value.threadId !== undefined && value.threadId !== node.threadId)) throw new ReadFailure("服务器轮次分页回包损坏或线程归属不符");
+          || (value.threadId !== undefined && value.threadId !== node.threadId)) throw new ReadFailure(tr(
+            "服务器轮次分页回包损坏或线程归属不符",
+            "the server's turn page reply is corrupt or belongs to another thread"));
       }
       turn = (current.data as Turn[]).find((value) => bound.has(value.id));
       cursor = current.nextCursor;
@@ -117,7 +126,7 @@ async function readOne(rpc: BrokerRpc, node: TreeNode, deadline: number, signal?
         if (!object(value) || value.turnId !== turn.id || (value.threadId !== undefined && value.threadId !== node.threadId)
           || !object(value.item) || typeof value.item.type !== "string" || !value.item.type
           || ["text", "phase", "review"].some((key) => value.item[key] !== undefined && value.item[key] !== null && typeof value.item[key] !== "string")) {
-          throw new ReadFailure("服务器条目分页回包损坏或轮次归属不符");
+          throw new ReadFailure(tr("服务器条目分页回包损坏或轮次归属不符", "the server's item page reply is corrupt or belongs to another turn"));
         }
         items.push(value.item as Item);
       }
@@ -127,10 +136,12 @@ async function readOne(rpc: BrokerRpc, node: TreeNode, deadline: number, signal?
     const output = clip(extracted.output, THREAD_BYTES);
     const truncated = output !== extracted.output;
     return { turnId: turn.id, status: turn.status, source: "server", availability: truncated ? "truncated" : "available",
-      output, outputSource: extracted.outputSource, truncated, reason: truncated ? "每线程正文上限为 8 KiB" : null };
+      output, outputSource: extracted.outputSource, truncated, reason: truncated ? tr("每线程正文上限为 8 KiB", "the limit is 8 KiB of text per thread") : null };
   } catch (error) {
     // 不展示上游异常原文，避免凭据或任意服务端文本进入结果。
-    return unavailable(error instanceof ReadFailure ? error.message : "服务器结果读取失败或不支持分页", turn);
+    return unavailable(error instanceof ReadFailure ? error.message : tr(
+      "服务器结果读取失败或不支持分页",
+      "reading the result from the server failed, or it does not support pages"), turn);
   }
 }
 
@@ -151,15 +162,15 @@ export async function readThreadResults(rpc: BrokerRpc, nodes: readonly TreeNode
   // 总正文配额按成员顺序分配，不受异步回包先后影响。
   for (const node of children) {
     const result = results.get(node.threadId);
-    if (!result) { results.set(node.threadId, unavailable("本次最多补读 32 个子线程", undefined, "omitted")); continue; }
+    if (!result) { results.set(node.threadId, unavailable(tr("本次最多补读 32 个子线程", "at most 32 sub-threads are read at a time"), undefined, "omitted")); continue; }
     if (result.availability !== "available" && result.availability !== "truncated") continue;
     if (result.output && remainingBytes === 0) {
-      results.set(node.threadId, { ...result, availability: "omitted", output: "", truncated: false, reason: "总正文上限为 64 KiB" });
+      results.set(node.threadId, { ...result, availability: "omitted", output: "", truncated: false, reason: tr("总正文上限为 64 KiB", "the limit is 64 KiB of text in total") });
       continue;
     }
     const output = clip(result.output, remainingBytes);
     remainingBytes -= Buffer.byteLength(output, "utf8");
-    if (output !== result.output) results.set(node.threadId, { ...result, output, availability: "truncated", truncated: true, reason: "总正文上限为 64 KiB" });
+    if (output !== result.output) results.set(node.threadId, { ...result, output, availability: "truncated", truncated: true, reason: tr("总正文上限为 64 KiB", "the limit is 64 KiB of text in total") });
   }
   return results;
 }

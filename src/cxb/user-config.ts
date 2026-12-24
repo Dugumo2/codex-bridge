@@ -1,6 +1,7 @@
 import fs, { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { tr } from "../i18n";
 import { config } from "../config";
 import type { ParsedCommand } from "./args";
 import { CONFIG_KEYS, CONFIG_SCHEMA, isConfigKey, type ConfigKey } from "./config-schema";
@@ -20,7 +21,9 @@ export const CONFIG_DEFAULTS: Readonly<Record<ConfigKey, string | number | boole
 });
 
 function invalid(path: string): CxbError {
-  return new CxbError("LOCAL_ERROR", `配置文件不可用：${path}；请备份后修复或删除该文件。`);
+  return new CxbError("LOCAL_ERROR", tr(
+    `配置文件不可用：${path}；请备份后修复或删除该文件。`,
+    `The config file cannot be used: ${path}; back it up, then fix or delete it.`));
 }
 
 function validate(path: string, value: unknown): asserts value is Record<string, unknown> {
@@ -63,13 +66,13 @@ export function writeUserConfig(dataRoot: string, value: Record<string, unknown>
     fd = undefined;
     fs.renameSync(temporary, path);
   } catch (cause) {
-    throw new CxbError("LOCAL_ERROR", `无法原子保存配置：${path}`, { cause });
+    throw new CxbError("LOCAL_ERROR", tr(`无法原子保存配置：${path}`, `Cannot save the settings atomically: ${path}`), { cause });
   } finally {
     try { if (fd !== undefined) closeSync(fd); }
     finally {
       if (owned) {
         try { unlinkSync(temporary); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new CxbError("LOCAL_ERROR", "清理配置临时文件失败", { cause: error }); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new CxbError("LOCAL_ERROR", tr("清理配置临时文件失败", "Removing the temporary config file failed"), { cause: error }); }
       }
     }
   }
@@ -100,8 +103,8 @@ export function applyUserConfig(parsed: ParsedCommand, stored: UserConfig): void
 /** 只保留有界单行摘要，常见凭据形式不进入错误与过程日志。 */
 export function safeSummary(text: string): string {
   return text
-    .replace(/\b(Bearer)\s+\S+/gi, "$1 [已隐藏]")
-    .replace(/\b([\w-]*(?:token|password|secret|api[_ -]?key|cookie|authorization)[\w-]*)["']?\s*[:=]\s*[^\r\n]+/gi, "$1=[已隐藏]")
+    .replace(/\b(Bearer)\s+\S+/gi, tr("$1 [已隐藏]", "$1 [hidden]"))
+    .replace(/\b([\w-]*(?:token|password|secret|api[_ -]?key|cookie|authorization)[\w-]*)["']?\s*[:=]\s*[^\r\n]+/gi, tr("$1=[已隐藏]", "$1=[hidden]"))
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
     .slice(0, 300).trim();
 }

@@ -3,6 +3,7 @@
 //! 请求在 core 决定的顺序放入 app-server 出站队列，计时与等待在独立任务
 //! 中完成。app-server 回包带操作类别与 claim_id；转发计时器带编号与独立代号。
 
+use crate::i18n::tr;
 use std::hash::{BuildHasher, RandomState};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -176,7 +177,10 @@ impl Core {
                     error["code"].as_i64().unwrap_or(code::GENERAL_ERROR),
                     error["message"]
                         .as_str()
-                        .unwrap_or("服务端请求处理失败")
+                        .unwrap_or(tr(
+                            "服务端请求处理失败",
+                            "Handling the server request failed",
+                        ))
                         .into(),
                     error.get("data").cloned(),
                 ),

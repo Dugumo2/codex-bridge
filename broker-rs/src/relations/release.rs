@@ -1,6 +1,7 @@
 //! 子线程订阅责任：以本连接最后发出的操作为准，通知不能覆盖操作顺序。
 use super::*;
 use crate::claim::{Event, TimerKey};
+use crate::i18n::trf;
 use crate::runs::ReleaseKind;
 use serde_json::json;
 
@@ -431,7 +432,7 @@ impl Machine {
             crate::claim::send_error(
                 request,
                 crate::proto::code::GENERAL_ERROR,
-                &format!("子代理线程 {child} 恢复订阅失败，请稍后重试或新开线程"),
+                &trf!("子代理线程 {child} 恢复订阅失败，请稍后重试或新开线程", "Resuming the subscription of sub-agent thread {child} failed; try again later or start a new thread"),
                 actions,
             );
         }

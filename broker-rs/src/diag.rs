@@ -1,5 +1,6 @@
 //! 诊断代运行：不初始化 broker 日志、数据根或进程级 Job。
 
+use crate::i18n::{tr, trf};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -30,10 +31,18 @@ pub struct DiagArgs {
 fn status_path(value: &str) -> Result<PathBuf, String> {
     let path = PathBuf::from(value);
     if !path.is_absolute() || path.file_name().is_none() {
-        return Err("状态文件必须为绝对文件路径".into());
+        return Err(tr(
+            "状态文件必须为绝对文件路径",
+            "The status file must be an absolute file path",
+        )
+        .into());
     }
     if !path.parent().is_some_and(Path::is_dir) {
-        return Err("状态文件所在目录必须已存在".into());
+        return Err(tr(
+            "状态文件所在目录必须已存在",
+            "The status file's directory must already exist",
+        )
+        .into());
     }
     Ok(path)
 }
@@ -47,7 +56,10 @@ pub fn validate(args: &DiagArgs) -> Result<(), clap::Error> {
     {
         return Err(clap::Error::raw(
             clap::error::ErrorKind::ValueValidation,
-            "诊断程序必须为绝对路径",
+            tr(
+                "诊断程序必须为绝对路径",
+                "The diagnostic program must be an absolute path",
+            ),
         ));
     }
     Ok(())
@@ -86,10 +98,20 @@ pub fn run(args: &DiagArgs) -> i32 {
     #[cfg(unix)]
     let result = unix::execute(args);
     #[cfg(not(any(windows, unix)))]
-    let result: Result<Outcome, String> = Err("当前平台不支持诊断代运行".into());
+    let result: Result<Outcome, String> = Err(tr(
+        "当前平台不支持诊断代运行",
+        "Running diagnostics on behalf of cxb is not supported on this platform",
+    )
+    .into());
     let outcome = result.unwrap_or_else(|reason| Outcome::Failed { reason });
     if let Err(error) = write_status(&args.status_file, &outcome) {
-        eprintln!("诊断状态文件写入失败：{error}");
+        eprintln!(
+            "{}",
+            trf!(
+                "诊断状态文件写入失败：{error}",
+                "Writing the diagnostic status file failed: {error}"
+            )
+        );
         return 125;
     }
     outcome.code()
@@ -106,7 +128,10 @@ fn write_status(path: &Path, outcome: &Outcome) -> std::io::Result<()> {
         if attempts > 64 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
-                "诊断临时文件连续重名",
+                tr(
+                    "诊断临时文件连续重名",
+                    "Temporary diagnostic file names kept colliding",
+                ),
             ));
         }
         let candidate = parent.join(format!(
@@ -149,7 +174,7 @@ pub fn cmd_line(parts: &[(&str, bool)]) -> Result<String, String> {
     let mut line = String::from("/d /s /c \"");
     for (index, (value, force_quote)) in parts.iter().enumerate() {
         if !cmd_safe(value) {
-            return Err("批处理程序路径或参数含 cmd 元字符、换行或空字符".into());
+            return Err(tr("批处理程序路径或参数含 cmd 元字符、换行或空字符", "The batch program's path or arguments contain cmd metacharacters, line breaks or null characters").into());
         }
         if index != 0 {
             line.push(' ');

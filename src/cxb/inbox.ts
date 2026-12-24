@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { sanitizeForTerminal } from "./terminal-text";
 import { CxbError, EXIT, type InboxItem, type ThreadSummary } from "./contracts";
 import { commandSession } from "./command-session";
@@ -39,7 +40,9 @@ export function presentItem(item: InboxItem, shortId: string) {
 }
 
 export const inbox: CommandHandler = async (ctx) => {
-  if (ctx.parsed.options.all) throw new CxbError("BROKER_UNAVAILABLE", "broker 不支持跨工作区列出事项，请用 -d 指定目录");
+  if (ctx.parsed.options.all) throw new CxbError("BROKER_UNAVAILABLE", tr(
+    "broker 不支持跨工作区列出事项，请用 -d 指定目录",
+    "This broker cannot list items across workspaces; choose a directory with -d"));
   const scope = commandSession(ctx);
   try {
     const rpc = await scope.connect();
@@ -52,11 +55,15 @@ export const inbox: CommandHandler = async (ctx) => {
     const rows = items.map((item) => {
       const shortId = shorts.get(item.threadId) ?? item.threadId.slice(0, 8);
       const view = presentItem(item, shortId);
-      if (ctx.parsed.globals.verbose) ctx.out.progress(`事项参数摘要：${safeLine(JSON.stringify(redactParams(item.params)))}`);
+      if (ctx.parsed.globals.verbose) ctx.out.progress(tr(
+        `事项参数摘要：${safeLine(JSON.stringify(redactParams(item.params)))}`,
+        `Item parameters: ${safeLine(JSON.stringify(redactParams(item.params)))}`));
       return { item, shortId, view };
     });
     ctx.out.result(["ID TYPE THREAD AGE ACTION", ...rows.map(({ item, shortId, view }) =>
-      `${safeLine(item.id)} ${item.kind} ${safeLine(shortId)} ${Math.max(0, Math.floor((Date.now() - item.createdAt) / 1000))}秒 ${item.status === "expired" ? "已过期" : view.action}`)].join("\n"));
+      tr(
+        `${safeLine(item.id)} ${item.kind} ${safeLine(shortId)} ${Math.max(0, Math.floor((Date.now() - item.createdAt) / 1000))}秒 ${item.status === "expired" ? "已过期" : view.action}`,
+        `${safeLine(item.id)} ${item.kind} ${safeLine(shortId)} ${Math.max(0, Math.floor((Date.now() - item.createdAt) / 1000))}s ${item.status === "expired" ? "expired" : view.action}`))].join("\n"));
     ctx.out.resultJson({ ok: true, command: "inbox", items: rows.map((r) => r.view.json), count: rows.length });
     return EXIT.OK;
   } finally { scope.dispose(); }

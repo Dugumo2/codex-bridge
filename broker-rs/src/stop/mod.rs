@@ -1,6 +1,7 @@
 //! 停止操作与启动超时对账：与认领、服务端请求共用一次纯函数迁移。
 //! 只有 confirmed 判断函数可以确认停止；中断回包从不提供完成证据。
 
+use crate::i18n::tr;
 pub mod background;
 pub mod derived;
 pub(crate) mod diagnostics;
@@ -31,7 +32,12 @@ pub const MAX_LATE: usize = 64;
 pub const MAX_UNRESOLVED_STARTS: usize = 64;
 pub const MAX_STOP_WAITERS: usize = 64;
 pub const MAX_RECONCILE_DELAY_MS: u64 = 300_000;
-const STOP_NOT_OWNED: &str = "线程归属未确定或属于其他客户端，不能停止";
+fn stop_not_owned() -> &'static str {
+    tr(
+        "线程归属未确定或属于其他客户端，不能停止",
+        "The thread's attribution is not determined or it belongs to another client, so it cannot be stopped",
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StopTag {
@@ -509,8 +515,14 @@ impl Machine {
     pub(crate) fn stop_diag_status_done(&mut self, done: &StatusDone) {
         if let Some((run, send, method)) = self.take_stop_diag_status_issue(done) {
             let message = match done.result {
-                StatusResult::Unknown(StatusUnknown::Timeout) => "停止核实状态读取总期限已到",
-                StatusResult::Unknown(StatusUnknown::Unresponsive) => "停止核实状态读取请求无响应",
+                StatusResult::Unknown(StatusUnknown::Timeout) => tr(
+                    "停止核实状态读取总期限已到",
+                    "the overall time for reading state to verify the stop has run out",
+                ),
+                StatusResult::Unknown(StatusUnknown::Unresponsive) => tr(
+                    "停止核实状态读取请求无响应",
+                    "the request to read state for verifying the stop got no response",
+                ),
                 _ => unreachable!("仅接受核实超时"),
             };
             self.stop_diag_rpc_issue(&run, &send, &method, StopRpcOutcome::Timeout, message);
@@ -641,12 +653,12 @@ impl Machine {
         let rejection = if self.app_server_unresponsive {
             Some((
                 "appServerUnresponsive",
-                "Codex 无响应，已暂停接收新的流式请求，等待服务器恢复回应",
+                tr("Codex 无响应，已暂停接收新的流式请求，等待服务器恢复回应", "Codex is not responding; new streaming requests are on hold until the server responds again"),
             ))
         } else if self.stream_slots.len() >= MAX_UNRESOLVED_STARTS {
             Some((
                 "tooManyUnresolvedStarts",
-                "尚未落定的启动请求及对账已达到 64 项，暂停接收新的流式请求",
+                tr("尚未落定的启动请求及对账已达到 64 项，暂停接收新的流式请求", "64 start requests and checks have not settled yet; new streaming requests are on hold"),
             ))
         } else {
             None
@@ -824,7 +836,10 @@ impl Machine {
                             request.id,
                             proto::error_object(
                                 code::GENERAL_ERROR,
-                                "启动请求已被停止操作取消",
+                                tr(
+                                    "启动请求已被停止操作取消",
+                                    "The start request was cancelled by a stop",
+                                ),
                                 None,
                             ),
                         ),
@@ -858,7 +873,7 @@ impl Machine {
             stop_error(
                 request,
                 code::INVALID_PARAMS,
-                "停止请求需要字符串 threadId、可选布尔值 clear 和可选非空字符串 runId",
+                tr("停止请求需要字符串 threadId、可选布尔值 clear 和可选非空字符串 runId", "A stop request needs a string threadId, an optional boolean clear and an optional non-empty string runId"),
                 None,
                 actions,
             );
@@ -923,7 +938,10 @@ impl Machine {
                 stop_error(
                     request,
                     code::GENERAL_ERROR,
-                    "线程当前运行与预期 runId 不一致",
+                    tr(
+                        "线程当前运行与预期 runId 不一致",
+                        "The thread's current run does not match the expected runId",
+                    ),
                     Some(json!({"reason":"runMismatch"})),
                     actions,
                 );
@@ -941,7 +959,7 @@ impl Machine {
                 stop_error(
                     request,
                     code::GENERAL_ERROR,
-                    "线程已被后续运行使用，不能用旧 runId 停止",
+                    tr("线程已被后续运行使用，不能用旧 runId 停止", "The thread is already used by a later run and cannot be stopped with the old runId"),
                     Some(json!({"reason":"runMismatch"})),
                     actions,
                 );
@@ -979,7 +997,7 @@ impl Machine {
                 stop_error(
                     request,
                     code::THREAD_BUSY,
-                    "实际执行线程已有其他运行、停止操作或缺少本次运行的认领",
+                    tr("实际执行线程已有其他运行、停止操作或缺少本次运行的认领", "The thread that actually executes has another run or stop in progress, or no claim for this run"),
                     Some(json!({"reason":"stopping"})),
                     actions,
                 );
@@ -1010,7 +1028,7 @@ impl Machine {
                 stop_error(
                     request,
                     code::GENERAL_ERROR,
-                    STOP_NOT_OWNED,
+                    stop_not_owned(),
                     Some(json!({"reason":reason})),
                     actions,
                 );
@@ -1051,7 +1069,7 @@ impl Machine {
                 stop_error(
                     request,
                     code::THREAD_BUSY,
-                    "实际执行线程已有其他运行或停止操作",
+                    tr("实际执行线程已有其他运行或停止操作", "The thread that actually executes already has another run or stop in progress"),
                     Some(json!({"reason":"stopping"})),
                     actions,
                 );
@@ -1247,12 +1265,15 @@ impl Machine {
                 .is_some_and(|c| Some(c.claim_id) != op.claim_id)
             {
                 op.foreign_claim = true;
-                op.background.fail("conflict", "线程所有权已变化".into());
+                op.background.fail(
+                    "conflict",
+                    tr("线程所有权已变化", "the thread's ownership has changed").into(),
+                );
             }
             if self.historical_stop(&op) && self.claims.contains_key(&op.thread) {
                 op.background.fail(
                     "conflict",
-                    "历史核验期间已有新运行取得认领；已结束旧核验".into(),
+                    tr("历史核验期间已有新运行取得认领；已结束旧核验", "a new run claimed the thread during the verification of the past run; the old verification has ended").into(),
                 );
                 self.retire_history_stop(&id, &mut op, actions);
                 continue;
@@ -1363,8 +1384,14 @@ impl Machine {
                         )
                     })
                 {
-                    op.background
-                        .fail("conflict", "终止前命令归属已变化".into());
+                    op.background.fail(
+                        "conflict",
+                        tr(
+                            "终止前命令归属已变化",
+                            "the command's attribution changed before it was ended",
+                        )
+                        .into(),
+                    );
                 }
                 if self.stop_ready(&op) && !op.goal_busy && (!op.clear || op.clear_done) {
                     if op.background.verifying && self.clock.mono_ms < op.background.deadline {
@@ -1585,7 +1612,7 @@ impl Machine {
                 stop_error(
                     waiter.request,
                     code::GENERAL_ERROR,
-                    STOP_NOT_OWNED,
+                    stop_not_owned(),
                     Some(json!({"reason":"joined"})),
                     actions,
                 );
@@ -1729,8 +1756,14 @@ impl Machine {
                 {
                     let runs = op.run_id.iter().cloned().collect();
                     if self.clock.mono_ms >= op.background.deadline {
-                        op.background
-                            .fail("unknown", "清理回包超过本轮总期限".into());
+                        op.background.fail(
+                            "unknown",
+                            tr(
+                                "清理回包超过本轮总期限",
+                                "the cleanup reply came after this cleanup's overall time limit",
+                            )
+                            .into(),
+                        );
                     } else {
                         op.background.reply(result, self.clock.now_ms, |item| {
                             !op.narrow || self.background_item_owned(&op.thread, item, &runs)
@@ -1851,7 +1884,14 @@ impl Machine {
                         None => {
                             if verify && op.background.verifying {
                                 op.brake_version = None;
-                                op.background.fail("unknown", "清理后 goal 无法核验".into());
+                                op.background.fail(
+                                    "unknown",
+                                    tr(
+                                        "清理后 goal 无法核验",
+                                        "the goal cannot be verified after the cleanup",
+                                    )
+                                    .into(),
+                                );
                             }
                             op.goal_done = true;
                             if verify {
@@ -3765,7 +3805,7 @@ impl Machine {
         if op.historical_probe && matches!(done.result, StatusResult::Unknown(_)) {
             op.background.fail(
                 "unknown",
-                "历史线程的当前运行时无法核验；本次核验已释放".into(),
+                tr("历史线程的当前运行时无法核验；本次核验已释放", "the past thread's current runtime cannot be verified; this verification was released").into(),
             );
             self.retire_history_stop(&tag.id, &mut op, actions);
             return;
@@ -3808,8 +3848,14 @@ impl Machine {
             }
             _ => {
                 if op.background.verifying {
-                    op.background
-                        .fail("unknown", "清理后活动轮次无法核验".into());
+                    op.background.fail(
+                        "unknown",
+                        tr(
+                            "清理后活动轮次无法核验",
+                            "active turns cannot be verified after the cleanup",
+                        )
+                        .into(),
+                    );
                 }
                 actions.push(Action::Warn(format!(
                     "线程 {} 的停止核实读取未知，保留占用",

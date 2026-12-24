@@ -3,6 +3,7 @@ use super::{
     Action, Claim, ClaimToken, ClientRequest, ConnId, HeldNotification, HeldRequest, Machine,
     Owner, PendingDetach, State, StopReason, TimerKey, TimerKind,
 };
+use crate::i18n::{tr, trf};
 use crate::notify::registry::NotifyInputValue;
 use crate::{
     inbox::InboxOrigin,
@@ -54,7 +55,10 @@ fn fail(request: &ClientRequest, reason: &str, actions: &mut Vec<Action>) {
             request.id.clone(),
             proto::error_object(
                 -32000,
-                format!("扩展请求未完成：{reason}"),
+                trf!(
+                    "扩展请求未完成：{reason}",
+                    "The extension request was not completed: {reason}"
+                ),
                 Some(json!({"reason":reason})),
             ),
         ),
@@ -65,7 +69,14 @@ fn invalid(request: &ClientRequest, actions: &mut Vec<Action>) {
         conn: request.conn,
         message: proto::response_err(
             request.id.clone(),
-            proto::error_object(-32602, "扩展请求参数不合法或超出大小上限", None),
+            proto::error_object(
+                -32602,
+                tr(
+                    "扩展请求参数不合法或超出大小上限",
+                    "The extension request's parameters are invalid or too large",
+                ),
+                None,
+            ),
         ),
     });
 }
@@ -1041,7 +1052,10 @@ impl Machine {
                     None,
                     self.clock.now_ms,
                     "handoverRevoked",
-                    "发起连接已断开",
+                    tr(
+                        "发起连接已断开",
+                        "the connection that started it was closed",
+                    ),
                     false,
                     actions,
                 );

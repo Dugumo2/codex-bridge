@@ -4,6 +4,7 @@
 // 各命令的处理函数登记进 HANDLERS；没登记的命令报「尚未提供」并退出 1。
 // broker 连接按需建立（ctx.connect），只看帮助、版本或参数出错时不拉起 broker。
 
+import { tr } from "../i18n";
 import { config } from "../config";
 import { parseArgv, prescanArgv, type CommandName, type ParsedCommand } from "./args";
 import { AUTO_ARCHIVE_WORKER, runAutoArchiveWorker, startAutoArchive } from "./auto-archive";
@@ -60,7 +61,7 @@ export async function execute(parsed: ParsedCommand, out: Output, registerCleanu
   deps = { resolveBrokerBin, brokerVersionOf, connectBroker }): Promise<ExitCode> {
   const { globals, command } = parsed;
   for (const warning of parsed.warnings) {
-    if (!warning.verboseOnly || globals.verbose) out.notice(`[cxb] 告警：${warning.message}`);
+    if (!warning.verboseOnly || globals.verbose) out.notice(tr(`[cxb] 告警：${warning.message}`, `[cxb] Warning: ${warning.message}`));
   }
   if (globals.help) {
     const text = renderHelp(command);
@@ -81,15 +82,19 @@ export async function execute(parsed: ParsedCommand, out: Output, registerCleanu
   catch (error) {
     userConfigError = error as CxbError;
     if (["run", "review", "config"].includes(command)) throw error;
-    if (command !== "doctor") out.notice("CLI 配置不可用，本次按内置默认值运行（broker 仍可能按配置或环境变量选择服务器）；详情见 cxb doctor");
+    if (command !== "doctor") out.notice(tr(
+      "CLI 配置不可用，本次按内置默认值运行（broker 仍可能按配置或环境变量选择服务器）；详情见 cxb doctor",
+      "The CLI settings cannot be used, so built-in defaults apply this time (the broker may still pick a server from the config or environment variables); see cxb doctor for details"));
   }
   if (userConfig) {
     applyUserConfig(parsed, userConfig);
-    if (userConfig.unknownKeys.length) out.progress(`未知配置键：${userConfig.unknownKeys.map(safeSummary).join("、")}`);
+    if (userConfig.unknownKeys.length) out.progress(tr(
+      `未知配置键：${userConfig.unknownKeys.map(safeSummary).join("、")}`,
+      `Unknown settings: ${userConfig.unknownKeys.map(safeSummary).join(", ")}`));
   }
 
   const handler = handlers[command];
-  if (!handler) throw new CxbError("LOCAL_ERROR", `cxb ${command} 尚未提供。`);
+  if (!handler) throw new CxbError("LOCAL_ERROR", tr(`cxb ${command} 尚未提供。`, `cxb ${command} is not available yet.`));
 
   let connection: Promise<BrokerConnection> | undefined;
   let connected: BrokerConnection | undefined;
@@ -97,7 +102,9 @@ export async function execute(parsed: ParsedCommand, out: Output, registerCleanu
   // 迟到的连接可能同时被连接流程与清理回调关闭：只关一次，两处等同一个结果。
   const closeConnected = () => (connected ? (closing ??= connected.close()) : Promise.resolve());
   const controller = new AbortController();
-  const interrupted = () => new CxbError("INTERRUPTED", "命令已结束，取消连接 broker");
+  const interrupted = () => new CxbError("INTERRUPTED", tr(
+    "命令已结束，取消连接 broker",
+    "The command has ended; connecting to the broker was cancelled"));
   let handlerDone: Promise<unknown> = Promise.resolve();
   registerCleanup(async () => {
     controller.abort();
@@ -140,7 +147,9 @@ export async function execute(parsed: ParsedCommand, out: Output, registerCleanu
           await closeConnected();
           throw interrupted();
         }
-        if (conn.launched) out.progress(`[cxb] 已拉起本工作区的 broker（${workspace.pipePath}）`);
+        if (conn.launched) out.progress(tr(
+          `[cxb] 已拉起本工作区的 broker（${workspace.pipePath}）`,
+          `[cxb] Started this workspace's broker (${workspace.pipePath})`));
         return conn;
       })();
       // 处理器可以启动连接后提前结束；清理仍会等待它，期间避免未处理拒绝。

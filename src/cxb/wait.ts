@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { showSubagents } from "./subagents";
 import { convergenceFields, resultTurn, selectedResultFields } from "./run-result";
 import { convergenceLines, observeConvergence } from "./convergence";
@@ -40,28 +41,30 @@ async function registerThreadNotify(ctx: CommandContext, rpc: BrokerRpc, threadI
 async function waitInbox(ctx: CommandContext, rpc: BrokerRpc, deadline: number, id?: string) {
   for (;;) {
     const remaining = Math.ceil(deadline - performance.now());
-    if (remaining <= 0) throw new CxbError("TIMEOUT", "等待事项超时", { id });
+    if (remaining <= 0) throw new CxbError("TIMEOUT", tr("等待事项超时", "Waiting for an item timed out"), { id });
     const timeoutMs = Math.min(MAX_WAIT_MS, remaining);
     let event: InboxWaitReply;
     try { event = await rpc.request<InboxWaitReply>("broker/inbox/wait", { ...(id ? { id } : {}), timeoutMs }, { timeoutMs: timeoutMs + 5000 }); }
     catch (cause) {
-      if (["notFound", "expired", "cancelled"].includes(rpcFailure(cause).reason ?? "")) throw new CxbError("NOT_FOUND", "事项不存在、已过期或已撤销", { id, cause });
+      if (["notFound", "expired", "cancelled"].includes(rpcFailure(cause).reason ?? "")) throw new CxbError("NOT_FOUND", tr(
+        "事项不存在、已过期或已撤销",
+        "The item does not exist, has expired or was withdrawn"), { id, cause });
       throw cause;
     }
     // 24 小时分段到期还不能结束整个长等待。
     if (event.event === "timeout") {
       if (remaining > MAX_WAIT_MS) continue;
-      throw new CxbError("TIMEOUT", "等待事项超时", { id });
+      throw new CxbError("TIMEOUT", tr("等待事项超时", "Waiting for an item timed out"), { id });
     }
     if (id) {
-      if (event.event === "expired" || event.event === "cancelled") throw new CxbError("NOT_FOUND", "事项已过期或已撤销", { id });
+      if (event.event === "expired" || event.event === "cancelled") throw new CxbError("NOT_FOUND", tr("事项已过期或已撤销", "The item has expired or was withdrawn"), { id });
       if (event.event !== "resolved") continue;
-      ctx.out.result(`事项 ${safeLine(id)} 已回复。`);
+      ctx.out.result(tr(`事项 ${safeLine(id)} 已回复。`, `Item ${safeLine(id)} has been answered.`));
       ctx.out.resultJson({ ok: true, command: "wait", waitFor: "inbox", id, event: "resolved", resolvedKind: event.item?.kind ?? null });
       return EXIT.OK;
     }
     if (event.event === "idle") {
-      ctx.out.result("当前工作区没有活动运行或待处理事项。");
+      ctx.out.result(tr("当前工作区没有活动运行或待处理事项。", "This workspace has no active runs or pending items."));
       ctx.out.resultJson({ ok: true, command: "wait", waitFor: "inbox", event: "idle" });
       return EXIT.IDLE;
     }
@@ -71,7 +74,9 @@ async function waitInbox(ctx: CommandContext, rpc: BrokerRpc, deadline: number, 
     const { threads } = await rpc.request<{ threads: ThreadSummary[] }>("broker/threads/list", {});
     const shortId = threads.find((t) => t.threadId === item.threadId)?.shortId ?? item.threadId.slice(0, 8);
     const view = presentItem(item, shortId);
-    ctx.out.result(`待处理事项：${safeLine(item.id)}（${item.kind}，线程 ${safeLine(shortId)}）\n${view.action}`);
+    ctx.out.result(tr(
+      `待处理事项：${safeLine(item.id)}（${item.kind}，线程 ${safeLine(shortId)}）\n${view.action}`,
+      `Pending item: ${safeLine(item.id)} (${item.kind}, thread ${safeLine(shortId)})\n${view.action}`));
     ctx.out.resultJson({ ok: true, command: "wait", waitFor: "inbox", event: { type: "added", item: view.json } });
     return EXIT.OK;
   }
@@ -103,7 +108,9 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
     const known = runId ? await finalCoverage(rpc, target(runId), view) : view;
     const { incomplete, unknown } = coverageVerdict(known);
     convergence.settle(known);
-    ctx.out.notice("[cxb] 本次等待已被同一线程的新等待接替，已退出。");
+    ctx.out.notice(tr(
+      "[cxb] 本次等待已被同一线程的新等待接替，已退出。",
+      "[cxb] A newer wait on the same thread took over from this one, which has exited."));
     ctx.out.resultJson({ ok: false, command: "wait", waitFor: "thread", threadId: ref.threadId,
       shortId: ref.shortId, event: "superseded", superseded: true, ...(incomplete || unknown ? coverageJson(known) : {}), ...notifyFields });
     return EXIT.IDLE;
@@ -185,7 +192,7 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
     if (superseded) return await outputSuperseded();
     if (snapshot!.run) snapshot!.run = upstream.apply(snapshot!.run);
     else upstream.refresh();
-    if (!runId) throw new CxbError("NOT_FOUND", "线程没有运行记录", { id });
+    if (!runId) throw new CxbError("NOT_FOUND", tr("线程没有运行记录", "The thread has no run record"), { id });
     const atSnapshot = snapshot!.run ?? readRunRecord(ctx.workspace.workspaceDir, runId);
     const alreadyDone = atSnapshot?.state === "ended" || atSnapshot?.state === "lost";
     notifyFields = await registerThreadNotify(ctx, rpc, ref.threadId, runId, alreadyDone);
@@ -234,7 +241,9 @@ async function waitThread(ctx: CommandContext, rpc: BrokerRpc, signal: AbortSign
     }
     showSubagents(ctx, run, treeMode ? { tree: true } : undefined);
     if (code === EXIT.CODEX_FAILED) {
-      if (run.upstreamError || resultTurn(run)?.error != null) ctx.out.notice("Codex 执行失败，请用 cxb show 查看运行结果");
+      if (run.upstreamError || resultTurn(run)?.error != null) ctx.out.notice(tr(
+        "Codex 执行失败，请用 cxb show 查看运行结果",
+        "Codex failed; see the run's result with cxb show"));
       upstream.failure(run);
     }
     ctx.out.result(resultTurn(run)?.output ?? "");
@@ -281,14 +290,14 @@ async function waitThreadWithin(ctx: CommandContext, rpc: BrokerRpc, signal: Abo
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       expired = true;
-      reject(new CxbError("TIMEOUT", "等待运行超时"));
+      reject(new CxbError("TIMEOUT", tr("等待运行超时", "Waiting for the run timed out")));
       controller.abort();
     }, Math.max(0, deadline - performance.now()));
   });
   const close = () => { clearTimeout(timer); timer = undefined; };
   const selected = () => {
     // 到期后同批排队的事项或结果不得在 finally 取消收束期间追加输出。
-    if (expired) throw new CxbError("TIMEOUT", "等待运行超时");
+    if (expired) throw new CxbError("TIMEOUT", tr("等待运行超时", "Waiting for the run timed out"));
     close();
   };
   const work = waitThread(ctx, rpc, phaseSignal, deadline, id, treeMode, selected);
@@ -313,6 +322,8 @@ export const wait: CommandHandler = async (ctx) => {
     return await waitThreadWithin(ctx, rpc, scope.signal, deadline, id, !!ctx.parsed.options.tree);
   } finally {
     scope.dispose();
-    ctx.out.progress(`等待耗时 ${Math.round(performance.now() - started)} 毫秒`);
+    ctx.out.progress(tr(
+      `等待耗时 ${Math.round(performance.now() - started)} 毫秒`,
+      `Waited ${Math.round(performance.now() - started)} ms`));
   }
 };

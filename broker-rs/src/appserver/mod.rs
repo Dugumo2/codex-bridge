@@ -17,6 +17,7 @@
 //! - app-server 主动发来的通知、服务端请求和连接关闭，按到达顺序进 [`AppEvent`] 通道；
 //!   连接关闭时，在途请求的失败回包排在 [`AppEvent::Closed`] 之前。
 
+use crate::i18n::tr;
 use serde_json::Value;
 use thiserror::Error;
 use tokio::sync::oneshot;
@@ -175,7 +176,7 @@ pub(crate) async fn initialize(client: &rpc::ClientHandle) -> Result<Option<Stri
             None,
         )
         .await
-        .unwrap_or_else(|_| Err(AppError::Closed("initialize 请求结果通道已结束".into())))?;
+        .unwrap_or_else(|_| Err(AppError::Closed(tr("initialize 请求结果通道已结束", "The channel for the initialize result has ended").into())))?;
     client.notify("initialized", None);
     Ok(reply
         .get("userAgent")

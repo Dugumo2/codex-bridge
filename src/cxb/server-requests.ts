@@ -1,4 +1,5 @@
 // 服务端请求策略、托管交接与待答摘要。
+import { tr } from "../i18n";
 import { describeGuardianAction } from "../guardian";
 import { questionSummary, sanitizeForTerminal } from "./terminal-text";
 import { NO_RESPONSE } from "../rpc";
@@ -58,28 +59,28 @@ export const attachServerRequests: AttachServerRequests = (rpc, opts) => {
     if (!active) return NO_RESPONSE;
     const origin = requestOrigin(opts, params);
     if (!origin) {
-      log("忽略不属于当前运行的服务端请求");
+      log(tr("忽略不属于当前运行的服务端请求", "Ignored a server request that does not belong to the current run"));
       return NO_RESPONSE;
     }
-    if (origin === "child") log("服务端请求来自本次运行的子代理线程");
+    if (origin === "child") log(tr("服务端请求来自本次运行的子代理线程", "The server request comes from a sub-agent thread of this run"));
     const decision = decidePolicy(opts.policy, method, params);
     // 未知方法名也可能含任意数据，只记录白名单类别。
-    const kind = method === "item/tool/requestUserInput" ? "提问"
+    const kind = method === "item/tool/requestUserInput" ? tr("提问", "question")
       : method === "mcpServer/elicitation/request" ? "MCP"
-      : method === "item/tool/call" ? "动态工具"
-      : ["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval"].includes(method) ? "审批" : "其他";
-    log(`服务端请求：${kind}`);
+      : method === "item/tool/call" ? tr("动态工具", "dynamic tool")
+      : ["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval"].includes(method) ? tr("审批", "approval") : tr("其他", "other");
+    log(tr(`服务端请求：${kind}`, `Server request: ${kind}`));
     if (decision.kind === "answer") return decision.result;
     if (decision.kind === "methodNotFound") {
       // rpc.ts 的处理器错误以数值 code 编码；这是只送往对端的协议错误，
       // 不交给 Output 的命令错误映射。保留 CxbError 实例及其本地退出码。
-      throw Object.assign(new CxbError("LOCAL_ERROR", "不支持的服务端请求方法"), { code: -32601 });
+      throw Object.assign(new CxbError("LOCAL_ERROR", tr("不支持的服务端请求方法", "Unsupported server request method")), { code: -32601 });
     }
     if (!needsHuman) {
       needsHuman = true;
       try { opts.onNeedsHuman(method); } catch {
         // 即使交接启动回调失败，也不能由 RPC 把异常变成对问题的拒绝回答。
-        log("启动人工处理失败，待答请求保持未回答");
+        log(tr("启动人工处理失败，待答请求保持未回答", "Starting the handover to a person failed; the request stays unanswered"));
       }
     }
     return NO_RESPONSE;
@@ -94,7 +95,7 @@ export const attachServerRequests: AttachServerRequests = (rpc, opts) => {
 export const handover: Handover = async (rpc, args, opts = {}) => {
   const timeoutMs = opts.timeoutMs ?? 30_000;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
-    throw new CxbError("USAGE", "交接期限必须是有效的正数毫秒值");
+    throw new CxbError("USAGE", tr("交接期限必须是有效的正数毫秒值", "The handover timeout must be a positive number of milliseconds"));
   }
   const deadline = performance.now() + timeoutMs;
   // 每次重试使用交接开始时的同一份参数，避免调用方中途修改对象。
@@ -103,9 +104,9 @@ export const handover: Handover = async (rpc, args, opts = {}) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let rejectAttempt: ((error: CxbError) => void) | undefined;
-  const cancelled = () => new CxbError("INTERRUPTED", "交接已取消", { id: args.threadId });
+  const cancelled = () => new CxbError("INTERRUPTED", tr("交接已取消", "The handover was cancelled"), { id: args.threadId });
   const expired = () => new CxbError(disconnected ? "BROKER_UNAVAILABLE" : "TIMEOUT",
-    disconnected ? "连接已断开，无法确认交接结果" : "确认交接结果超时", { retryable: true, id: args.threadId });
+    disconnected ? tr("连接已断开，无法确认交接结果", "The connection is closed, so the handover result cannot be confirmed") : tr("确认交接结果超时", "Confirming the handover result timed out"), { retryable: true, id: args.threadId });
   let abort: () => void = () => {};
   let unsubscribe: () => void = () => {};
   const interrupted = new Promise<never>((_, reject) => {
@@ -119,7 +120,7 @@ export const handover: Handover = async (rpc, args, opts = {}) => {
     if (opts.signal?.aborted) throw cancelled();
     unsubscribe = rpc.onClose(() => {
       disconnected = true;
-      rejectAttempt?.(new CxbError("BROKER_UNAVAILABLE", "交接回包前连接断开"));
+      rejectAttempt?.(new CxbError("BROKER_UNAVAILABLE", tr("交接回包前连接断开", "The connection closed before the handover reply")));
     });
     for (;;) {
       if (opts.signal?.aborted) throw cancelled();
@@ -139,13 +140,17 @@ export const handover: Handover = async (rpc, args, opts = {}) => {
         const retryable = remote.code === -32000 && (remote.reason === "detachPending" || remote.reason === "settlingTimeout");
         if (remote.code !== null && !retryable) {
           const mapping: Record<string, [ErrorCode, string]> = {
-            notOwner: ["THREAD_HELD", "当前连接不是线程所有者，可用 cxb wait 观察"],
-            joined: ["THREAD_HELD", "旁观运行不能交接，可用 cxb wait 观察"],
-            unknownRun: ["NOT_FOUND", "找不到要交接的运行"],
-            runMismatch: ["NOT_FOUND", "要交接的运行不属于该线程"],
+            notOwner: ["THREAD_HELD", tr(
+              "当前连接不是线程所有者，可用 cxb wait 观察",
+              "This connection does not own the thread; watch it with cxb wait")],
+            joined: ["THREAD_HELD", tr(
+              "旁观运行不能交接，可用 cxb wait 观察",
+              "A run that is only observed cannot be handed over; watch it with cxb wait")],
+            unknownRun: ["NOT_FOUND", tr("找不到要交接的运行", "Cannot find the run to hand over")],
+            runMismatch: ["NOT_FOUND", tr("要交接的运行不属于该线程", "The run to hand over does not belong to this thread")],
           };
           const [code, message] = (remote.code === -32000 ? mapping[remote.reason ?? ""] : undefined)
-            ?? ["BROKER_UNAVAILABLE", "broker 拒绝交接请求"];
+            ?? ["BROKER_UNAVAILABLE", tr("broker 拒绝交接请求", "The broker rejected the handover")];
           throw new CxbError(code, message, { id: args.threadId, cause: error });
         }
         if (!retryable && error instanceof CxbError && !["BROKER_UNAVAILABLE", "TIMEOUT"].includes(error.code)) throw error;
@@ -225,27 +230,39 @@ export function itemSummary(item: InboxItem): string {
       const target = params.command ?? params.files ?? (paths.length ? paths : undefined)
         ?? params.file ?? params.path ?? params.grantRoot ?? params.permissions;
       if (target === undefined && item.method === "item/fileChange/requestApproval") {
-        return `审批：文件修改（${line(params.reason ?? params.itemId ?? "未提供路径")}）`;
+        return tr(
+          `审批：文件修改（${line(params.reason ?? params.itemId ?? "未提供路径")}）`,
+          `Approval: file change (${line(params.reason ?? params.itemId ?? "no path given")})`);
       }
-      return `审批：${line(target ?? params.reason ?? "请求授权")}`;
+      return tr(
+        `审批：${line(target ?? params.reason ?? "请求授权")}`,
+        `Approval: ${line(target ?? params.reason ?? "permission requested")}`);
     }
     case "question": {
       const questions = Array.isArray(params.questions) ? params.questions : [];
-      return `提问：${questions.map((value) => {
+      return tr(
+        `提问：${questions.map((value) => {
         const question = object(value);
         const options = Array.isArray(question.options) ? question.options : [];
         return `${questionSummary(line(question.question))}${options.length ? `（选项：${options.map((option) => line(object(option).label)).join(" / ")}）` : ""}`;
-      }).join("；") || "等待回答"}`;
+      }).join("；") || "等待回答"}`,
+        `Question: ${questions.map((value) => {
+        const question = object(value);
+        const options = Array.isArray(question.options) ? question.options : [];
+        return `${questionSummary(line(question.question))}${options.length ? ` (options: ${options.map((option) => line(object(option).label)).join(" / ")})` : ""}`;
+      }).join("; ") || "waiting for an answer"}`);
     }
     case "mcp":
-      return `MCP：${line(params.serverName ?? params.server ?? "未知服务器")} ${params.mode === "url" ? line(params.url) : `表单字段：${Object.keys(object(object(params.requestedSchema).properties)).map(line).join("、") || "（无）"}`}`;
+      return tr(
+        `MCP：${line(params.serverName ?? params.server ?? "未知服务器")} ${params.mode === "url" ? line(params.url) : `表单字段：${Object.keys(object(object(params.requestedSchema).properties)).map(line).join("、") || "（无）"}`}`,
+        `MCP: ${line(params.serverName ?? params.server ?? "unknown server")} ${params.mode === "url" ? line(params.url) : `form fields: ${Object.keys(object(object(params.requestedSchema).properties)).map(line).join(", ") || "(none)"}`}`);
     case "guardian": {
       try {
         const action = describeGuardianAction({ reviewId: String(params.reviewId ?? ""), threadId: item.threadId, receivedAt: "", notification: params });
-        const translated = action.replace(/^command:/, "命令：").replace(/^execve:/, "程序：").replace(/^patch:/, "文件：")
-          .replace(/^network:/, "网络：").replace(/^mcp tool:/, "MCP 工具：").replace(/^permissions request/, "权限请求");
-        return `Guardian 拒绝：${line(translated)}`;
-      } catch { return "Guardian 拒绝：动作详情不可用"; }
+        const translated = action.replace(/^command:/, tr("命令：", "command:")).replace(/^execve:/, tr("程序：", "program:")).replace(/^patch:/, tr("文件：", "file:"))
+          .replace(/^network:/, tr("网络：", "network:")).replace(/^mcp tool:/, tr("MCP 工具：", "MCP tool:")).replace(/^permissions request/, tr("权限请求", "permission request"));
+        return tr(`Guardian 拒绝：${line(translated)}`, `Guardian denial: ${line(translated)}`);
+      } catch { return tr("Guardian 拒绝：动作详情不可用", "Guardian denial: details of the action are not available"); }
     }
   }
 }
@@ -254,9 +271,11 @@ export const renderPending: RenderPending = (items, ctx) => {
   const pending = items.map((item) => ({ ...item, params: redactParams(item.params) }));
   const lines = pending.map((item) => {
     const params = object(item.params);
-    const answer = item.kind === "question" ? '"你的回答"'
-      : item.kind === "mcp" && params.mode !== "url" ? "-（从标准输入提供表单 JSON）" : "yes（接受）或 no（拒绝）";
-    return `${line(item.id)} ${itemSummary(item)}；回答：cxb reply ${line(item.id)} ${answer}${item.kind === "guardian" ? `；同意后用 cxb run --resume ${line(ctx.shortId)} \"继续\" 开启下一轮` : ""}`;
+    const answer = item.kind === "question" ? tr('"你的回答"', "\"your answer\"")
+      : item.kind === "mcp" && params.mode !== "url" ? tr("-（从标准输入提供表单 JSON）", "- (pass the form JSON on stdin)") : tr("yes（接受）或 no（拒绝）", "yes (accept) or no (decline)");
+    return tr(
+      `${line(item.id)} ${itemSummary(item)}；回答：cxb reply ${line(item.id)} ${answer}${item.kind === "guardian" ? `；同意后用 cxb run --resume ${line(ctx.shortId)} \"继续\" 开启下一轮` : ""}`,
+      `${line(item.id)} ${itemSummary(item)}; answer with: cxb reply ${line(item.id)} ${answer}${item.kind === "guardian" ? `; after accepting, start the next turn with cxb run --resume ${line(ctx.shortId)} "continue"` : ""}`);
   });
   lines.push(`cxb wait ${line(ctx.shortId)}`);
   return { text: lines.join("\n"), json: { ok: false, status: "waiting", threadId: ctx.threadId, pending } };

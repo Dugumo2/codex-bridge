@@ -1,6 +1,7 @@
 //! 本连接对线程的普通订阅。每步检查一次：没人用的线程过一会儿退订，没退成就稍后再退。
 //! 对没有订阅的线程退订，上游只回 notSubscribed 或 notLoaded，所以拿不准时也退一次。
 use super::*;
+use crate::i18n::tr;
 
 /// 空闲多久才退订，紧接着的下一次开工不必退订后再恢复。
 const RELEASE_DELAY_MS: u64 = 2_000;
@@ -168,7 +169,7 @@ impl Machine {
             return self.send_resume_barrier(thread, actions);
         }
         if let Some(request) = &claim.pending_start {
-            let message = "线程的订阅在开工前反复被退掉，请稍后重试";
+            let message = tr("线程的订阅在开工前反复被退掉，请稍后重试", "The thread's subscription kept being dropped before work could start; try again later");
             send_error(request, code::GENERAL_ERROR, message, actions);
         }
         self.release_with_kind(thread, ReleaseKind::StartFailed, actions);

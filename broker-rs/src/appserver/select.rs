@@ -8,6 +8,7 @@
 //! - auto：1 → 2 → 3，第 1、2 档各最多 3 秒；shared：只试 1、2，都失败就报错退出；private：只用 3。
 //! - 第 3 档启动前持有 CODEX_HOME 初始化互斥量，握手结束即释放。
 
+use crate::i18n::{tr, trf};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -169,8 +170,11 @@ pub enum Tier {
 impl Tier {
     fn label(self) -> &'static str {
         match self {
-            Tier::Socket => "第 1 档（直连 socket）",
-            Tier::Proxy => "第 2 档（codex app-server proxy）",
+            Tier::Socket => tr("第 1 档（直连 socket）", "step 1 (direct socket)"),
+            Tier::Proxy => tr(
+                "第 2 档（codex app-server proxy）",
+                "step 2 (codex app-server proxy)",
+            ),
         }
     }
 }
@@ -198,16 +202,20 @@ impl std::fmt::Display for ConnectError {
             } => {
                 write!(
                     f,
-                    "连接 Codex 共享 app-server 失败：{source} 要求使用共享服务器，但 {} 上没有可用的服务器",
+                    "{}", trf!("连接 Codex 共享 app-server 失败：{source} 要求使用共享服务器，但 {} 上没有可用的服务器", "Failed to connect to the shared Codex app-server: {source} requires the shared server, but no server is available at {}",
                     socket_path.display()
-                )?;
+                ))?;
                 for (tier, reason) in attempts {
-                    write!(f, "\n  {}：{reason}", tier.label())?;
+                    write!(
+                        f,
+                        "{}",
+                        trf!("\n  {}：{reason}", "\n  {}: {reason}", tier.label())
+                    )?;
                 }
                 write!(
                     f,
-                    "\n可以先用 `codex app-server daemon start` 启动共享服务器，或改用 CXB_SERVER=auto 让 broker 自己启动私有 app-server。"
-                )
+                    "{}", tr("\n可以先用 `codex app-server daemon start` 启动共享服务器，或改用 CXB_SERVER=auto 让 broker 自己启动私有 app-server。", "\nStart the shared server with `codex app-server daemon start` first, or set CXB_SERVER=auto so that the broker starts a private app-server."
+                ))
             }
         }
     }
@@ -245,9 +253,14 @@ pub async fn connect_app_server(
                     return Ok(connection);
                 }
                 Ok(Err(reason)) => attempts.push((tier, reason)),
-                Err(_) => {
-                    attempts.push((tier, format!("{} 秒内没有完成接入", TIER_TIMEOUT.as_secs())))
-                }
+                Err(_) => attempts.push((
+                    tier,
+                    trf!(
+                        "{} 秒内没有完成接入",
+                        "could not connect within {} seconds",
+                        TIER_TIMEOUT.as_secs()
+                    ),
+                )),
             }
         }
         if resolved.mode == ServerMode::Shared {

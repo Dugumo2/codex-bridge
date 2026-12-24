@@ -36,8 +36,10 @@ pwsh -File install.ps1 -FromSource -Prefix <目录>    # 从源码安装到并�
 | `src/test-support/broker-harness.ts`、`src/cxb/test-fixtures/` | 测试夹具（拉起真实 broker、模拟 codex） |
 | `src/cxb/auto-archive.ts` | 自动归档：每天最多一次，由后台进程直接请求 Codex 归档 |
 | `src/cxb/installation.ts`、`install.ps1`、`install.sh` | 更新与卸载；安装脚本（下载安装包或从源码编译） |
-| `src/prompts/*.md` | 内置模板 |
-| `plugin/`、`.claude-plugin/marketplace.json` | Claude Code 插件与插件市场清单；`plugin/skills/cxb/SKILL.md` 是技能的唯一来源，安装包也用它 |
+| `src/i18n.ts`、`broker-rs/src/i18n.rs` | 界面语言的判定与 `tr("中文", "English")`；broker 的语言由 CLI 拉起时用 `--language` 传入 |
+| `src/cxb/log-events.ts` | 运行日志的事件代号与中英文显示名 |
+| `src/prompts/*.md`、`src/prompts/zh-CN/` | 内置模板（英文）与其中文版 |
+| `plugin/`、`.claude-plugin/marketplace.json` | Claude Code 插件与插件市场清单；`plugin/skills/cxb/SKILL.md` 是英文技能，`plugin/SKILL.zh-CN.md` 是中文技能，两份内容要一起改；安装包两份都带，安装脚本按语言注册一份 |
 | `.github/workflows/release.yml` | 推送标签后编译、打包、试装并建立草稿 Release |
 
 ## 架构要点
@@ -48,5 +50,6 @@ pwsh -File install.ps1 -FromSource -Prefix <目录>    # 从源码安装到并�
 - broker 每个工作区一个，空闲 5 分钟退出；CLI 版本与 broker 不符时，在 broker 空闲时替换它。
 - 主动推送按运行登记在 broker 内存里，信箱地址和令牌不写进任何文件、日志或输出，broker 重启即失效。只在整次运行收敛结束、出现新的待答事项时推送；命令自己会展示的事项不重复推，投递失败不重试。正文不带 Codex 的输出。
 - 安装目录里的 `.cxb-install` 是安装标记，记着版本、来源和技能目录。`cxb update` 只负责查新版、请空闲的 broker 退出，再运行新版的安装脚本；替换文件的步骤只在安装脚本里。
+- 给人看的文字只有中文和英文，两种写在一起，漏写英文会被 `src/untranslated.test.ts` 拦下。写盘的事件名、JSON 里供程序判断的值用固定代号，不随语言变；程序不得拿显示文字做判断。内部日志、断言和测试名仍用中文。
 - 退出码见 `src/cxb/contracts.ts` 的 `EXIT`。
 - 只用 bun 运行 TypeScript，不用 npm、yarn、pnpm。

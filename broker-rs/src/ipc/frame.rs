@@ -12,12 +12,13 @@
 use thiserror::Error;
 
 use crate::appserver::envelope::{EnvelopeScanner, OversizeEnvelope};
+use crate::i18n::trf;
 
 /// 单连接未换行数据的上限：10 MiB（上游 rpc.ts:22）。
 pub const MAX_PENDING_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("连接上未换行的数据超过 {limit} 字节")]
+#[error("{}", trf!("连接上未换行的数据超过 {} 字节", "The connection received more than {} bytes without a line break", .limit))]
 pub struct FrameOverflow {
     pub limit: usize,
 }

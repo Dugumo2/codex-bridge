@@ -1,5 +1,6 @@
 //! 第 3 档接入：私有子进程的 JSONL 管道、握手和有界回收。
 
+use crate::i18n::{tr, trf};
 use std::fmt;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -109,35 +110,79 @@ impl StartupError {
 
 impl fmt::Display for StartupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "连接 Codex app-server 失败：")?;
+        write!(
+            f,
+            "{}",
+            tr(
+                "连接 Codex app-server 失败：",
+                "Failed to connect to Codex app-server: "
+            )
+        )?;
         match &self.cause {
-            AppError::Closed(reason) if reason == PROCESS_EXIT => {
-                write!(f, "子进程在启动期间意外退出。")?
-            }
-            AppError::Timeout { method, timeout_ms } => {
-                write!(f, "请求 {method} 超过 {timeout_ms} 毫秒未收到响应。")?
-            }
-            AppError::Rpc { code, message, .. } => write!(f, "JSON-RPC 错误 {code}：{message}。")?,
-            AppError::Closed(reason) => write!(f, "{reason}。")?,
-            AppError::OversizeResult { .. } | AppError::OversizeError { .. } => {
-                write!(f, "上游回包超过消息上限。")?
-            }
+            AppError::Closed(reason) if reason == PROCESS_EXIT => write!(
+                f,
+                "{}",
+                tr(
+                    "子进程在启动期间意外退出。",
+                    "the child process exited unexpectedly during startup."
+                )
+            )?,
+            AppError::Timeout { method, timeout_ms } => write!(
+                f,
+                "{}",
+                trf!(
+                    "请求 {method} 超过 {timeout_ms} 毫秒未收到响应。",
+                    "request {method} got no response within {timeout_ms} ms."
+                )
+            )?,
+            AppError::Rpc { code, message, .. } => write!(
+                f,
+                "{}",
+                trf!(
+                    "JSON-RPC 错误 {code}：{message}。",
+                    "JSON-RPC error {code}: {message}."
+                )
+            )?,
+            AppError::Closed(reason) => write!(f, "{}", trf!("{reason}。", "{reason}."))?,
+            AppError::OversizeResult { .. } | AppError::OversizeError { .. } => write!(
+                f,
+                "{}",
+                tr(
+                    "上游回包超过消息上限。",
+                    "the upstream reply exceeded the message size limit."
+                )
+            )?,
         }
         if self.retried {
-            write!(f, "已重试一次，第二次仍然失败。")?;
+            write!(
+                f,
+                "{}",
+                tr(
+                    "已重试一次，第二次仍然失败。",
+                    " Retried once; the second attempt failed too."
+                )
+            )?;
         }
         let dir = state_directory(&self.stderr_tail);
         match self.state_failure {
             StateFailure::Unopenable => write!(f,
-                "无法打开 {dir} 中的状态数据库。目录可能不存在、不可写或与 Codex 使用的位置不一致；重试无助于解决。请检查目录及 CODEX_HOME，然后运行 cxb doctor。")?,
+                "{}", trf!("无法打开 {dir} 中的状态数据库。目录可能不存在、不可写或与 Codex 使用的位置不一致；重试无助于解决。请检查目录及 CODEX_HOME，然后运行 cxb doctor。", " Cannot open the state database in {dir}. The directory may not exist, may not be writable, or may differ from the one Codex uses; retrying will not help. Check the directory and CODEX_HOME, then run cxb doctor."))?,
             StateFailure::Locked => write!(f,
-                "其他 Codex 进程正在使用 {dir} 中的共享状态数据库。app-server 启动时会独占加锁。请稍等几秒后再运行；若持续失败，请检查卡住的 app-server 进程并运行 cxb doctor。")?,
+                "{}", trf!("其他 Codex 进程正在使用 {dir} 中的共享状态数据库。app-server 启动时会独占加锁。请稍等几秒后再运行；若持续失败，请检查卡住的 app-server 进程并运行 cxb doctor。", " Another Codex process is using the shared state database in {dir}. app-server takes an exclusive lock when it starts. Wait a few seconds and run again; if it keeps failing, look for a stuck app-server process and run cxb doctor."))?,
             StateFailure::Uninitialized => write!(f,
-                "无法初始化 {dir} 中的状态数据库。可能是多个 Codex 同时启动，也可能是目录不可写、磁盘已满或数据库损坏。请根据 app-server stderr 中的底层原因检查运行中的进程，并运行 cxb doctor。")?,
+                "{}", trf!("无法初始化 {dir} 中的状态数据库。可能是多个 Codex 同时启动，也可能是目录不可写、磁盘已满或数据库损坏。请根据 app-server stderr 中的底层原因检查运行中的进程，并运行 cxb doctor。", " Cannot initialize the state database in {dir}. Several Codex processes may be starting at once, or the directory may not be writable, the disk may be full or the database may be corrupt. Check the running processes based on the cause shown in app-server's stderr, and run cxb doctor."))?,
             StateFailure::None => {}
         }
         if !self.stderr_tail.is_empty() {
-            write!(f, "\napp-server stderr：\n{}", self.stderr_tail)?;
+            write!(
+                f,
+                "{}",
+                trf!(
+                    "\napp-server stderr：\n{}",
+                    "\napp-server stderr:\n{}",
+                    self.stderr_tail
+                )
+            )?;
         }
         Ok(())
     }
@@ -187,24 +232,27 @@ pub async fn connect_private(options: PrivateOptions) -> Result<AppConnection, S
 fn spawn_process(options: &PrivateOptions) -> Result<(Child, ChildTree), StartupError> {
     let error = |reason: String| StartupError::new(AppError::Closed(reason), String::new());
     let Some(program) = options.command.first().filter(|s| !s.is_empty()) else {
-        return Err(error("启动命令不能为空".into()));
+        return Err(error(
+            tr("启动命令不能为空", "The start command must not be empty").into(),
+        ));
     };
     #[cfg(windows)]
-    let mut command =
+    let mut command = {
+        // 不拼接 shell 字符串；额外限制 argv，防止 cmd 把配置参数当成命令语法。
+        if options
+            .command
+            .iter()
+            .any(|arg| arg.contains(['&', '|', '<', '>', '^', '%', '!', '(', ')', '"', '\r', '\n']))
         {
-            // 不拼接 shell 字符串；额外限制 argv，防止 cmd 把配置参数当成命令语法。
-            if options.command.iter().any(|arg| {
-                arg.contains(['&', '|', '<', '>', '^', '%', '!', '(', ')', '"', '\r', '\n'])
-            }) {
-                return Err(error(
-                    "启动命令只允许固定字面量参数，不能包含 cmd 元字符".into(),
+            return Err(error(
+                    tr("启动命令只允许固定字面量参数，不能包含 cmd 元字符", "The start command only allows fixed literal arguments and must not contain cmd metacharacters").into(),
                 ));
-            }
-            let mut command = Command::new("cmd.exe");
-            command.arg("/c").arg(program).args(&options.command[1..]);
-            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-            command
-        };
+        }
+        let mut command = Command::new("cmd.exe");
+        command.arg("/c").arg(program).args(&options.command[1..]);
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        command
+    };
     #[cfg(not(windows))]
     let mut command = {
         let mut command = Command::new(program);
@@ -219,11 +267,17 @@ fn spawn_process(options: &PrivateOptions) -> Result<(Child, ChildTree), Startup
         .kill_on_drop(true);
     let mut tree = ChildTree::inherited();
     tree.prepare(&mut command);
-    let child = command
-        .spawn()
-        .map_err(|e| error(format!("无法启动 app-server：{e}。请确认 Codex CLI 已安装")))?;
+    let child = command.spawn().map_err(|e| {
+        error(trf!(
+            "无法启动 app-server：{e}。请确认 Codex CLI 已安装",
+            "Cannot start app-server: {e}. Make sure the Codex CLI is installed"
+        ))
+    })?;
     if let Err(attach) = tree.attach(&child) {
-        return Err(error(format!("登记 app-server 进程树失败：{attach}")));
+        return Err(error(trf!(
+            "登记 app-server 进程树失败：{attach}",
+            "Failed to register the app-server process tree: {attach}"
+        )));
     }
     Ok((child, tree))
 }
@@ -240,7 +294,10 @@ impl MessageWriter for StdinWriter {
             // EPIPE 可能抢先于退出监控就绪，让监控先发布可重试的意外退出原因。
             let _ =
                 tokio::time::timeout(PIPE_DRAIN_WAIT, self.exited.wait_for(|exited| *exited)).await;
-            return Err(format!("app-server stdin：{error}"));
+            return Err(trf!(
+                "app-server stdin：{error}",
+                "app-server stdin: {error}"
+            ));
         }
         Ok(())
     }
@@ -252,7 +309,10 @@ struct StartupGuard(Option<ClientHandle>);
 impl Drop for StartupGuard {
     fn drop(&mut self) {
         if let Some(client) = self.0.take() {
-            client.fail("app-server 握手已取消");
+            client.fail(tr(
+                "app-server 握手已取消",
+                "The app-server handshake was cancelled",
+            ));
         }
     }
 }
@@ -307,7 +367,10 @@ async fn connect_once(options: &PrivateOptions) -> Result<AppConnection, Startup
                         .await
                         .is_err()
                     {
-                        stdout_reporter.fail("app-server stdout 已结束");
+                        stdout_reporter.fail(tr(
+                            "app-server stdout 已结束",
+                            "app-server stdout has ended",
+                        ));
                     }
                     break;
                 }
@@ -326,7 +389,10 @@ async fn connect_once(options: &PrivateOptions) -> Result<AppConnection, Startup
                     }
                 }
                 Err(error) => {
-                    stdout_reporter.fail(format!("读取 app-server stdout 失败：{error}"));
+                    stdout_reporter.fail(trf!(
+                        "读取 app-server stdout 失败：{error}",
+                        "Failed to read app-server stdout: {error}"
+                    ));
                     break;
                 }
             }

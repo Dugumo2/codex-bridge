@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { tr } from "../i18n";
 import { config, interpolateTemplate, loadTemplateWithMeta, resolveModel, validateEffort, type SandboxMode } from "../config";
-import { builtinTemplatesDir } from "./config-cmd";
+import { templateDirs } from "./config-cmd";
 import { sandboxModeOf, sandboxPolicyFor } from "../config";
 import { resolveModelDefaults } from "../models";
 import { resolveRunModel, type ThreadModel } from "./run-model";
@@ -49,19 +50,23 @@ function executionError(error: unknown, id?: string): CxbError {
   if (error instanceof CxbError && (error.code !== "BROKER_UNAVAILABLE" || decided.has(error))) return error;
   const detail = rpcDetail(error);
   // 子线程能力门禁与子代理树屏障：不接受直接输入退出 1，占用与未确认的树停止退出 8。
-  const subagent = subagentRefusal(error, safe(id ?? "<线程ID>"));
+  const subagent = subagentRefusal(error, safe(id ?? tr("<线程ID>", "<thread-id>")));
   if (subagent) return subagent;
   // 归档、删除进行中或待核实的线程被 broker 门禁挡住，提示完成核实的命令而不是 wait。
-  if (detail.code === -32001 && rpcFailure(error).reason === "lifecyclePending") return lifecyclePendingError(error, safe(id ?? "<线程ID>"));
-  if (detail.code === -32001) return new CxbError("THREAD_HELD", `线程被占用，可用 cxb wait ${safe(id ?? "<线程ID>")} 观察`, { id });
+  if (detail.code === -32001 && rpcFailure(error).reason === "lifecyclePending") return lifecyclePendingError(error, safe(id ?? tr("<线程ID>", "<thread-id>")));
+  if (detail.code === -32001) return new CxbError("THREAD_HELD", tr(
+    `线程被占用，可用 cxb wait ${safe(id ?? "<线程ID>")} 观察`,
+    `The thread is in use; watch it with cxb wait ${safe(id ?? "<thread-id>")}`), { id });
   if (detail.code !== undefined) {
     // 0.160.0 恢复不存在的线程报「no rollout found for thread id …」（thread_processor.rs:5916）；broker 私有方法报 data.reason unknownThread。
     if (rpcFailure(error).reason === "unknownThread" || /no rollout found for thread/i.test(detail.message)) {
-      return new CxbError("NOT_FOUND", "找不到指定线程，请检查 ID 与工作区", { id });
+      return new CxbError("NOT_FOUND", tr("找不到指定线程，请检查 ID 与工作区", "Cannot find that thread; check the ID and the workspace"), { id });
     }
-    return new CxbError("CODEX_FAILED", "Codex 请求失败，请检查服务器配置与运行结果", { cause: error, id });
+    return new CxbError("CODEX_FAILED", tr(
+      "Codex 请求失败，请检查服务器配置与运行结果",
+      "The Codex request failed; check the server configuration and the run result"), { cause: error, id });
   }
-  return error instanceof CxbError ? error : new CxbError("LOCAL_ERROR", "执行命令失败", { cause: error, id });
+  return error instanceof CxbError ? error : new CxbError("LOCAL_ERROR", tr("执行命令失败", "The command failed"), { cause: error, id });
 }
 
 function safe(value: string): string { return sanitizeForTerminal(value).replace(/[\r\n\u2028\u2029]/g, " "); }
@@ -70,7 +75,9 @@ function safe(value: string): string { return sanitizeForTerminal(value).replace
 export async function readPrompt(ctx: CommandContext): Promise<string> {
   const { options, positional, globals } = ctx.parsed;
   const stdin = positional.length === 1 && positional[0] === "-";
-  if ((options.file && positional.length) || (positional.includes("-") && !stdin)) throw new CxbError("USAGE", "位置提示词、标准输入和 --file 必须三选一");
+  if ((options.file && positional.length) || (positional.includes("-") && !stdin)) throw new CxbError("USAGE", tr(
+    "位置提示词、标准输入和 --file 必须三选一",
+    "Use exactly one of a positional prompt, stdin and --file"));
   let prompt = positional.join(" ");
   if (stdin || options.file) {
     const stream = stdin ? process.stdin : createReadStream(resolve(globals.dir, options.file!), { encoding: "utf8" });
@@ -93,7 +100,7 @@ export async function readPrompt(ctx: CommandContext): Promise<string> {
       prompt = await bounded(work, globals.timeout > 0 ? globals.timeout * 1000 : 30_000, controller.signal);
     } catch (error) {
       if (error instanceof CxbError) throw error;
-      throw new CxbError("LOCAL_ERROR", "无法读取提示词", { cause: error });
+      throw new CxbError("LOCAL_ERROR", tr("无法读取提示词", "Cannot read the prompt"), { cause: error });
     } finally {
       unregister();
       stream.removeListener("data", onData);
@@ -102,7 +109,7 @@ export async function readPrompt(ctx: CommandContext): Promise<string> {
       if (stdin) stream.pause(); else stream.destroy();
     }
   }
-  if (!prompt.trim()) throw new CxbError("USAGE", "提示词不能为空或只有空白");
+  if (!prompt.trim()) throw new CxbError("USAGE", tr("提示词不能为空或只有空白", "The prompt must not be empty or blank"));
   return prompt;
 }
 
@@ -133,20 +140,28 @@ async function prepareContinue(request: <T>(method: string, params?: unknown) =>
   let from = snapshot.run;
   if (args.fromRunId && from?.runId !== args.fromRunId) from = readRunRecord(workspaceDir, args.fromRunId);
   if (!from) {
-    throw new CxbError("NOT_FOUND", args.fromRunId ? `找不到运行 ${safe(args.fromRunId)}，请用 cxb show ${safe(label)} 确认运行 ID。`
-      : `线程 ${safe(label)} 没有可续跑的运行记录。`, { id: label });
+    throw new CxbError("NOT_FOUND", args.fromRunId ? tr(
+      `找不到运行 ${safe(args.fromRunId)}，请用 cxb show ${safe(label)} 确认运行 ID。`,
+      `Cannot find run ${safe(args.fromRunId)}; check the run ID with cxb show ${safe(label)}.`)
+      : tr(`线程 ${safe(label)} 没有可续跑的运行记录。`, `Thread ${safe(label)} has no run that can be continued.`), { id: label });
   }
-  if (from.threadId !== threadId) throw new CxbError("NOT_FOUND", `运行 ${safe(from.runId)} 不属于线程 ${safe(label)}。`, { id: label });
+  if (from.threadId !== threadId) throw new CxbError("NOT_FOUND", tr(
+    `运行 ${safe(from.runId)} 不属于线程 ${safe(label)}。`,
+    `Run ${safe(from.runId)} does not belong to thread ${safe(label)}.`), { id: label });
   const refusal = localContinueRefusal(from, label);
   if (refusal) throw refusal;
   const chain = resolveRunChain(from, (runId) => readRunRecord(workspaceDir, runId));
-  if (chain.broken) out.notice(`更早的运行记录 ${safe(chain.missingRunId ?? "")} 已缺失，原始要求取自能找到的最早一次运行。`);
+  if (chain.broken) out.notice(tr(
+    `更早的运行记录 ${safe(chain.missingRunId ?? "")} 已缺失，原始要求取自能找到的最早一次运行。`,
+    `The earlier run record ${safe(chain.missingRunId ?? "")} is missing; the original request is taken from the earliest run that could be found.`));
   let goal: unknown = null;
   try { goal = (await request<{ goal: unknown }>("thread/goal/get", { threadId })).goal ?? null; } catch (error) {
     if (rpcDetail(error).code === undefined) throw error;
     const objective = from.meta?.goal ?? chain.original.meta?.goal;
     goal = typeof objective === "string" ? { objective, status: "unknown" } : null;
-    out.progress(objective ? "无法读取目标，改用运行记录里登记的目标" : "无法读取目标，续跑提示省略目标原文");
+    out.progress(objective ? tr("无法读取目标，改用运行记录里登记的目标", "Cannot read the goal; using the one stored in the run record") : tr(
+      "无法读取目标，续跑提示省略目标原文",
+      "Cannot read the goal; the continuation prompt leaves it out"));
   }
   const objective = (goal as { objective?: unknown } | null)?.objective;
   const status = (goal as { status?: unknown } | null)?.status;
@@ -196,7 +211,7 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
     if (stop) await stop;
   });
   const request = async <T = unknown>(method: string, params?: unknown): Promise<T> => {
-    if (controller.signal.aborted) throw new CxbError("INTERRUPTED", "命令已取消");
+    if (controller.signal.aborted) throw new CxbError("INTERRUPTED", tr("命令已取消", "The command was cancelled"));
     // RPC 期限略大于剩余命令期限，确保全局超时稳定映射为三，而非先被 RPC 映射成六。
     const timeout = Math.max(1, Math.min(30_000, (remaining() ?? 30_000) + 1000));
     return bounded(connection!.rpc.request<T>(method, params, { timeoutMs: timeout }), remaining(), controller.signal);
@@ -204,14 +219,16 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
   try {
     connection = await ctx.connect();
     const rpc = connection.rpc;
-    if (controller.signal.aborted) throw new CxbError("INTERRUPTED", "命令已取消");
+    if (controller.signal.aborted) throw new CxbError("INTERRUPTED", tr("命令已取消", "The command was cancelled"));
     let overrides = askOverrides();
     // 版本握手已保证 broker 支持登记；失败说明参数、线程或连接有问题，照常上抛。
     const registerOverrides = (id: string, value: ResumeOverrides | null) =>
       request("broker/threads/resumeOverrides", { threadId: id, overrides: value });
     let warned = false;
     const warnAsk = () => {
-      if (!warned) { warned = true; out.notice("提问工具不可用，将退回文字提问"); }
+      if (!warned) { warned = true; out.notice(tr(
+        "提问工具不可用，将退回文字提问",
+        "The question tool is not available; questions fall back to plain text")); }
     };
     disposers.push(rpc.on("configWarning", (params) => {
       if (JSON.stringify(params)?.includes("default_mode_request_user_input")) warnAsk();
@@ -219,7 +236,7 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
     let model = resolveModel(globals.model);
     let reasoning: string | undefined;
     try { reasoning = validateEffort(globals.reasoning); } catch (error) {
-      throw new CxbError("USAGE", "推理强度无效", { cause: error });
+      throw new CxbError("USAGE", tr("推理强度无效", "Invalid reasoning effort"), { cause: error });
     }
     const rethrow = (error: unknown) => {
       if (controller.signal.aborted || (error instanceof CxbError && error.code === "TIMEOUT")) throw error;
@@ -249,8 +266,10 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
         capability = metadata?.canAcceptDirectInput;
         parent = metadata?.parentThreadId ?? metadata?.source?.subAgent?.thread_spawn?.parent_thread_id ?? parent;
       }
-      if (capability === false) throw new CxbError("LOCAL_ERROR", `子代理线程 ${safe(label)} 不接受直接输入，请从父线程继续`
-        + (parent ? `：cxb run --resume ${safe(parent)} <要求>。` : "。"), { id: label });
+      if (capability === false) throw new CxbError("LOCAL_ERROR", tr(
+        `子代理线程 ${safe(label)} 不接受直接输入，请从父线程继续`,
+        `Sub-agent thread ${safe(label)} does not accept direct input; continue from its parent thread`)
+        + (parent ? tr(`：cxb run --resume ${safe(parent)} <要求>。`, `: cxb run --resume ${safe(parent)} <request>.`) : tr("。", ".")), { id: label });
     }
     const o = ctx.parsed.options;
     const needsMcpConfig = !!(o["mcp-disabled"] || o["no-mcp"] || o.mcp || (policy === "never" && o["mcp-when-never"] === "off"));
@@ -264,16 +283,26 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
     }
     const selection = selectMcp({ configured, disabled: listMcp(o["mcp-disabled"]), extraOff: listMcp(o["no-mcp"]),
       on: listMcp(o.mcp), policy, whenNever: o["mcp-when-never"] ?? "keep" });
-    if (selection.unknown.length) out.notice(`[cxb] 提醒：MCP 服务 ${selection.unknown.map(safe).join("、")} 不在 Codex 已启用的配置里，已忽略。`);
-    if (selection.unverified) out.notice("[cxb] 提醒：读不到 Codex 的 MCP 配置，本次未关闭任何 MCP 服务。");
-    if (selection.dotted.length) out.notice(`[cxb] 提醒：MCP 服务 ${selection.dotted.map(safe).join("、")} 名字含「.」，Codex 的配置覆盖按点切分，无法按线程关闭，已跳过。`);
-    if (selection.off.length) out.progress(`已请求关闭 MCP：${selection.off.map(safe).join("、")}`);
+    if (selection.unknown.length) out.notice(tr(
+      `[cxb] 提醒：MCP 服务 ${selection.unknown.map(safe).join("、")} 不在 Codex 已启用的配置里，已忽略。`,
+      `[cxb] Note: MCP server(s) ${selection.unknown.map(safe).join(", ")} are not enabled in Codex's configuration and were ignored.`));
+    if (selection.unverified) out.notice(tr(
+      "[cxb] 提醒：读不到 Codex 的 MCP 配置，本次未关闭任何 MCP 服务。",
+      "[cxb] Note: Codex's MCP configuration cannot be read, so no MCP servers were turned off this time."));
+    if (selection.dotted.length) out.notice(tr(
+      `[cxb] 提醒：MCP 服务 ${selection.dotted.map(safe).join("、")} 名字含「.」，Codex 的配置覆盖按点切分，无法按线程关闭，已跳过。`,
+      `[cxb] Note: the names of MCP server(s) ${selection.dotted.map(safe).join(", ")} contain "."; Codex splits config overrides at dots, so they cannot be turned off per thread and were skipped.`));
+    if (selection.off.length) out.progress(tr(
+      `已请求关闭 MCP：${selection.off.map(safe).join("、")}`,
+      `Asked to turn off MCP: ${selection.off.map(safe).join(", ")}`));
     const previousMcp = threadId ? registeredMcpOff(ctx.workspace.workspaceDir, threadId) : null;
     const currentMcp = Object.keys(mcpOffConfig(selection.off));
     const mcpChanged = previousMcp === null ? !!(selection.off.length || selection.dotted.length || o.mcp)
       : previousMcp.length !== currentMcp.length || currentMcp.some((key) => !previousMcp.includes(key));
     if (options.resume && mcpChanged) {
-      out.notice("[cxb] 提醒：本次 MCP 开关未确认生效——线程若仍被其他连接使用或正在运行，Codex 会忽略本次覆盖，下次冷恢复时才按登记生效；要确保立即生效请不带 --resume 新开线程。");
+      out.notice(tr(
+        "[cxb] 提醒：本次 MCP 开关未确认生效——线程若仍被其他连接使用或正在运行，Codex 会忽略本次覆盖，下次冷恢复时才按登记生效；要确保立即生效请不带 --resume 新开线程。",
+        "[cxb] Note: this run's MCP switches are not confirmed to be in effect. If the thread is still used by another connection or is running, Codex ignores the override and applies it at the next cold resume; to be sure, start a new thread without --resume."));
     }
     // 审批风险仍按既有范围计算；恢复覆盖可能被忽略，因此已有线程保留全部风险提醒。
     if (plan.command === "run") {
@@ -298,7 +327,7 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
         reasoning ??= defaults?.effort;
       } catch (error) {
         rethrow(error);
-        out.progress("无法读取模型列表，使用服务器默认模型");
+        out.progress(tr("无法读取模型列表，使用服务器默认模型", "Cannot read the model list; using the server's default model"));
       }
     }
     if (reasoning) overrides.config!.model_reasoning_effort = reasoning;
@@ -308,13 +337,15 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
     let prompt = plan.prompt;
     if (plan.continue) {
       // 续跑不发 thread/start、thread/resume：恢复订阅由 broker 在条件核实里做，并按登记补传覆盖。
-      if (!threadId) throw new CxbError("USAGE", "--continue 必须与 --resume 同用。");
+      if (!threadId) throw new CxbError("USAGE", tr("--continue 必须与 --resume 同用。", "--continue needs --resume."));
       continued = await prepareContinue(request, out, { workspaceDir: ctx.workspace.workspaceDir, threadId, label,
         fromRunId: plan.continue.fromRunId, supplement: plan.continue.supplement, rpc, deadline, signal: controller.signal });
     } else {
       if (plan.command === "run" && threadId) {
         const handoff = await collectSubagentHandoff({ workspaceDir: ctx.workspace.workspaceDir, threadId, rpc, deadline, signal: controller.signal });
-        if (handoff) prompt = `${prompt}\n\n【子代理历史参考】\n以下交接单仅作历史参考；本次用户输入才是任务本身，请按本次要求判断是否采用历史成果或复用子代理。\n${handoff}`;
+        if (handoff) prompt = tr(
+          `${prompt}\n\n【子代理历史参考】\n以下交接单仅作历史参考；本次用户输入才是任务本身，请按本次要求判断是否采用历史成果或复用子代理。\n${handoff}`,
+          `${prompt}\n\n[Sub-agent history for reference]\nThe handover sheet below is only for reference. The user's input for this turn is the task itself; decide from it whether to use earlier results or reuse sub-agents.\n${handoff}`);
       }
       const method = threadId ? "thread/resume" : "thread/start";
       const params = { ...(threadId ? { threadId, excludeTurns: true } : { ephemeral: false }), cwd: ctx.workspace.root,
@@ -332,8 +363,10 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
       if (method === "thread/resume" && plan.command === "review") {
         const actual = response as { sandbox?: unknown; approvalPolicy?: unknown };
         if (sandboxModeOf(actual.sandbox) !== "read-only" || actual.approvalPolicy !== "never") {
-          throw new CxbError("LOCAL_ERROR", "该线程恢复后的权限不是只读（可能正被其他客户端使用，只读覆盖未生效），无法保证审查只读；"
-            + "请等它空闲后再试，或不带 --resume 新开审查。", { id: options.resume });
+          throw new CxbError("LOCAL_ERROR", tr(
+            "该线程恢复后的权限不是只读（可能正被其他客户端使用，只读覆盖未生效），无法保证审查只读；",
+            "The resumed thread's permissions are not read-only (another client may be using it, so the read-only override did not take effect), and a read-only review cannot be guaranteed; ")
+            + tr("请等它空闲后再试，或不带 --resume 新开审查。", "try again when it is idle, or start a new review without --resume."), { id: options.resume });
         }
       }
       threadId = response.thread.id;
@@ -351,15 +384,23 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
     } });
     shortId = annotation.shortId;
     label = shortId;
-    out.progress(continued ? `续跑线程：${safe(shortId)}，接运行 ${safe(continued.from.runId)}` : `thread started：${safe(shortId)}`);
+    out.progress(continued ? tr(
+      `续跑线程：${safe(shortId)}，接运行 ${safe(continued.from.runId)}`,
+      `Continuing thread: ${safe(shortId)}, from run ${safe(continued.from.runId)}`) : tr(
+      `thread started：${safe(shortId)}`,
+      `thread started: ${safe(shortId)}`));
     // 续跑不继承原运行的权限：每次都显示本次实际生效的沙箱与审批。
-    out.progress(`本次权限：沙箱 ${plan.sandbox}，审批 ${policy}`);
+    out.progress(tr(
+      `本次权限：沙箱 ${plan.sandbox}，审批 ${policy}`,
+      `Permissions for this run: sandbox ${plan.sandbox}, approval ${policy}`));
     if (!options.resume && !options.memory) await request("thread/memoryMode/set", { threadId, mode: "disabled" });
     if (options.goal) {
       try { await request("thread/goal/set", { threadId, objective: options.goal, ...(options.budget ? { tokenBudget: options.budget } : {}) }); } catch (error) {
         // broker 的占用类错误（-32001，含归档或删除待核实的门禁）交统一分类器，不能报成目标能力问题。
         if (rpcDetail(error).code === -32001) throw error;
-        if (rpcDetail(error).code !== undefined) throw new CxbError("LOCAL_ERROR", "无法设置目标，请确认 Codex 已开启目标能力", { cause: error });
+        if (rpcDetail(error).code !== undefined) throw new CxbError("LOCAL_ERROR", tr(
+          "无法设置目标，请确认 Codex 已开启目标能力",
+          "Cannot set the goal; make sure goals are enabled in Codex"), { cause: error });
         throw error;
       }
     }
@@ -396,9 +437,9 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
       detachRouter = deps.attachServerRequests(routerRpc, { threadId: id, logicalRootThreadId: logicalRoot,
         getRunId: () => runId || undefined, policy, onNeedsHuman(method) {
         // 仅记录方法名，不回显 params 或外部日志文本。
-        out.progress(`需要回应的请求类型：${safe(method)}`);
+        out.progress(tr(`需要回应的请求类型：${safe(method)}`, `Kind of request that needs an answer: ${safe(method)}`));
         human();
-      }, log() { out.progress("收到服务端请求"); } });
+      }, log() { out.progress(tr("收到服务端请求", "a server request was received")); } });
     };
     attach(threadId);
     const convergence = observeConvergence(rpc, () => runId, (line) => out.notice(line));
@@ -441,12 +482,14 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
       settlementWaiters.add(check);
       check();
     });
-    disposers.push(rpc.onClose(() => startFailed(new CxbError("BROKER_UNAVAILABLE", "broker 连接断开"))));
+    disposers.push(rpc.onClose(() => startFailed(new CxbError("BROKER_UNAVAILABLE", tr("broker 连接断开", "The broker disconnected")))));
     // 等定案时 startedPromise、startReply 都已兑现，断线必须另有一路把等待及时结束（退出 6，而不是拖到全局期限）。
     let disconnected!: (error: unknown) => void;
     const connectionLost = new Promise<never>((_, reject) => { disconnected = reject; });
     void connectionLost.catch(() => {});
-    disposers.push(rpc.onClose(() => disconnected(new CxbError("BROKER_UNAVAILABLE", "等待续跑定案时 broker 连接断开", { retryable: true }))));
+    disposers.push(rpc.onClose(() => disconnected(new CxbError("BROKER_UNAVAILABLE", tr(
+      "等待续跑定案时 broker 连接断开",
+      "The broker disconnected while waiting for the continuation to be settled"), { retryable: true }))));
     const startMethod = plan.command === "review" ? "review/start" : "turn/start";
     const cxbRunPolicy: RunPolicy = {
       stallTimeoutMs: (options["stall-timeout"] ?? 600) * 1000,
@@ -469,14 +512,14 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
       if (reply.reviewThreadId && reply.reviewThreadId !== threadId) { executionThread = reply.reviewThreadId; attach(executionThread); }
       reviewReady();
       if (!runId && reply.runId) { runId = reply.runId; shortId = reply.shortId ?? shortId; started(runId); }
-      if (!runId) throw new CxbError("BROKER_UNAVAILABLE", "broker 未返回运行标识");
+      if (!runId) throw new CxbError("BROKER_UNAVAILABLE", tr("broker 未返回运行标识", "The broker did not return a run ID"));
       upstream.refresh();
       return reply;
     });
     // 审批可能卡住启动回包：通知已经给出 runId 时必须能立即交接。
     void startReply.catch((error) => { startFailed(error); reviewFailed(error); });
     await bounded(startedPromise, remaining(), controller.signal);
-    out.progress(`turn started：${safe(runId)}`);
+    out.progress(tr(`turn started：${safe(runId)}`, `turn started: ${safe(runId)}`));
     if (continued && connection.handshake.server.kind === "shared") {
       // 共享服务器上新一轮可能被别的客户端的 turn 吸收：回包带 absorbedBy 就以它为准，没带就等 broker/run/settled，
       // 收到之前不宣布续跑成功。私有服务器没有别的客户端，不定案也不发这条通知。
@@ -499,7 +542,9 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
           convergence.accept({ ...view.run, ...view, runId });
           if (view.run) upstream.apply(view.run);
           const health = await request<{ survivesParentJob: boolean }>("broker/health", {});
-          if (!health.survivesParentJob) out.notice("当前环境下 broker 可能随本命令所在的进程组一起退出，托管不保证可靠");
+          if (!health.survivesParentJob) out.notice(tr(
+            "当前环境下 broker 可能随本命令所在的进程组一起退出，托管不保证可靠",
+            "In this environment the broker may exit together with this command's process group, so hosting is not guaranteed"));
         } catch (error) { if (error instanceof CxbError && error.code === "INTERRUPTED") throw error; }
       }
       return [result, handoverNotifyFields(resolution, result.notify)];
@@ -514,7 +559,7 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
         const fields = upstream.fields();
         const known = await finalCoverage(rpc, target(), convergence.view());
         convergence.settle(known);
-        out.result(`${threadId} ${shortId} ${runId} 运行中\n`);
+        out.result(tr(`${threadId} ${shortId} ${runId} 运行中\n`, `${threadId} ${shortId} ${runId} running\n`));
         const notifyNotice = handoverNotifyNotice(notifyFields);
         if (notifyNotice) out.notice(notifyNotice);
         out.resultJson({ threadId, shortId, runId, status: "running", ...convergenceFields(known), ...fields, ...notifyFields });
@@ -573,8 +618,12 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
     }
     showSubagents(ctx, result);
     const last = resultTurn(result);
-    if (result.loopGuard) out.notice(`自动续跑刹车：${result.loopGuard.kind === "noAction" ? "连续无动作" : "轮数上限"}，${result.loopGuard.count} 轮`);
-    else if (result.interruptReason === "goalLoop") out.notice(`自动续跑刹车：goalLoop，${result.turnsTotal} 轮`);
+    if (result.loopGuard) out.notice(tr(
+      `自动续跑刹车：${result.loopGuard.kind === "noAction" ? "连续无动作" : "轮数上限"}，${result.loopGuard.count} 轮`,
+      `Automatic continuation brake: ${result.loopGuard.kind === "noAction" ? "repeated turns without action" : "turn limit"}, ${result.loopGuard.count} turns`));
+    else if (result.interruptReason === "goalLoop") out.notice(tr(
+      `自动续跑刹车：goalLoop，${result.turnsTotal} 轮`,
+      `Automatic continuation brake: goalLoop, ${result.turnsTotal} turns`));
     if (code === EXIT.CODEX_FAILED) {
       const detail = JSON.stringify(last?.error ?? "");
       if (policy === "never" && /mcp/i.test(detail)) {
@@ -587,11 +636,15 @@ export async function executeRun(ctx: CommandContext, deps: ServerRequestDeps, p
           : /MCP\s+(?:server|服务器)\s+[`'"]?([\p{L}\p{N}_.-]{1,128})/iu.exec(message)?.[1];
         const names = reported && /^[\p{L}\p{N}_.-]{1,128}$/u.test(reported) ? [reported]
           : report.servers.filter((server) => server.risk && detail.includes(server.name)).map((server) => safe(server.name));
-        out.notice(`Codex 的 MCP 请求失败${names.length ? `（服务器：${names.join("、")}）` : ""}；需要搜索/MCP 时请加 --approval auto。`);
-      } else out.notice("Codex 执行失败，请用 cxb show 查看运行结果");
+        out.notice(tr(
+          `Codex 的 MCP 请求失败${names.length ? `（服务器：${names.join("、")}）` : ""}；需要搜索/MCP 时请加 --approval auto。`,
+          `Codex's MCP request failed${names.length ? ` (server: ${names.join(", ")})` : ""}; add --approval auto if you need search or MCP.`));
+      } else out.notice(tr("Codex 执行失败，请用 cxb show 查看运行结果", "Codex failed; see the run's result with cxb show"));
       upstream.failure(result);
     }
-    out.progress(`运行结束：${result.status ?? result.state}，耗时 ${Math.max(0, (result.endedAt ?? Date.now()) - result.startedAt)} 毫秒`);
+    out.progress(tr(
+      `运行结束：${result.status ?? result.state}，耗时 ${Math.max(0, (result.endedAt ?? Date.now()) - result.startedAt)} 毫秒`,
+      `Run ended: ${result.status ?? result.state}, took ${Math.max(0, (result.endedAt ?? Date.now()) - result.startedAt)} ms`));
     out.result(last?.output ?? "");
     const common = { ok: code === EXIT.OK, command: plan.command, thread: { id: result.threadId, shortId: result.shortId },
       runId: result.runId, status: result.status ?? result.state, result: last?.output ?? "", ...convergenceFields(result), ...selectedResultFields(result), ...upstreamResultFields(result),
@@ -633,20 +686,18 @@ export function createRunHandler(deps: ServerRequestDeps): CommandHandler {
     const name = ctx.parsed.options.template;
     if (name) {
       try {
-        // 数据根下的用户模板优先于同名内置模板。
-        const userDir = join(ctx.workspace.dataRoot, "templates");
-        const builtinDir = builtinTemplatesDir();
-        const { body, meta } = loadTemplateWithMeta(name, existsSync(join(userDir, `${name}.md`)) ? userDir : builtinDir);
+        const dirs = templateDirs(ctx.workspace.dataRoot).map((entry) => entry.directory);
+        const { body, meta } = loadTemplateWithMeta(name, dirs.findLast((dir) => existsSync(join(dir, `${name}.md`))) ?? dirs[0]!);
         prompt = interpolateTemplate(body, { PROMPT: prompt });
         if (meta.sandbox && !ctx.parsed.explicit.has("sandbox")) {
-          if (!(config.sandboxModes as readonly string[]).includes(meta.sandbox)) throw new CxbError("LOCAL_ERROR", "模板的沙箱建议无效");
+          if (!(config.sandboxModes as readonly string[]).includes(meta.sandbox)) throw new CxbError("LOCAL_ERROR", tr("模板的沙箱建议无效", "The template's suggested sandbox is invalid"));
           sandbox = meta.sandbox as SandboxMode;
         }
       } catch (error) {
-        throw new CxbError("LOCAL_ERROR", "无法加载模板或模板配置无效", { cause: error });
+        throw new CxbError("LOCAL_ERROR", tr("无法加载模板或模板配置无效", "Cannot load the template, or its configuration is invalid"), { cause: error });
       }
     }
-    if (!prompt.trim()) throw new CxbError("USAGE", "模板生成的提示词不能为空");
+    if (!prompt.trim()) throw new CxbError("USAGE", tr("模板生成的提示词不能为空", "The prompt produced by the template must not be empty"));
     return executeRun(ctx, deps, { command: "run", sandbox, prompt });
   };
 }

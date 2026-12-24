@@ -1,6 +1,7 @@
 //! 子结果队列与父结果账本分离，固定批次期限、四路并发和逐页代号。
 use crate::claim::subagent_reconcile::evidence::{build_batch, prefix};
 use crate::claim::{Action, Machine, Operation, RequestContext, TimerKey, TimerKind};
+use crate::i18n::tr;
 use crate::runs::OutputSource;
 use crate::subagent_join::*;
 use serde_json::{json, Value};
@@ -196,7 +197,13 @@ impl Machine {
                 output_source: OutputSource::None,
                 locator,
                 truncated: false,
-                unavailable_reason: unavailable.then(|| "结果定位或输出不可用".into()),
+                unavailable_reason: unavailable.then(|| {
+                    tr(
+                        "结果定位或输出不可用",
+                        "the result cannot be located or its output is unavailable",
+                    )
+                    .into()
+                }),
             };
             if crate::claim::subagent_reconcile::evidence::json_bounded(
                 &item,
@@ -319,7 +326,7 @@ impl Machine {
                 let (text, source) = std::mem::take(&mut child.output).finish();
                 if source == OutputSource::None {
                     // 读完了但没有任何输出条目（含合法空末页）：如实披露缺失，活动终态保持不变。
-                    unavailable(child, "活动没有输出");
+                    unavailable(child, tr("活动没有输出", "the activity has no output"));
                 } else {
                     child.item.output = text.value;
                     child.item.truncated = text.truncated;
@@ -328,7 +335,13 @@ impl Machine {
                 }
             }
             Some(false) => {}
-            None => unavailable(child, "分页失败或数据不完整"),
+            None => unavailable(
+                child,
+                tr(
+                    "分页失败或数据不完整",
+                    "reading pages failed or the data is incomplete",
+                ),
+            ),
         }
         self.pump_child_results(*read_id, actions);
         self.drive_child_results(actions);
@@ -351,7 +364,13 @@ impl Machine {
             if self.clock.mono_ms >= read.deadline {
                 for child in &mut read.children {
                     if !child.done {
-                        unavailable(child, "批次读取期限已到");
+                        unavailable(
+                            child,
+                            tr(
+                                "批次读取期限已到",
+                                "the time for reading this batch has run out",
+                            ),
+                        );
                     }
                 }
             }

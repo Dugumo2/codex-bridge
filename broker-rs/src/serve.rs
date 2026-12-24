@@ -8,6 +8,7 @@
 //!    失败时写明原因、以 1 退出，排队的连接随进程退出断开；
 //! 5. 把 app-server 事件接进同一个邮箱，启动 core，直到关闭完成。
 
+use crate::i18n::trf;
 use tokio::sync::mpsc;
 
 use crate::appserver::private::PrivateOptions;
@@ -103,7 +104,7 @@ async fn serve(config: ServeConfig, launched_breakaway: Option<bool>) -> Result<
     let listener = match PipeListener::bind_first(&transport_name) {
         Ok(listener) => listener,
         Err(BindError::Taken) => {
-            eprintln!("[cxb-broker] {transport_name} 已被另一个 broker 占用，本进程退出");
+            eprintln!("{}", trf!("[cxb-broker] {transport_name} 已被另一个 broker 占用，本进程退出", "[cxb-broker] {transport_name} is already used by another broker; this process exits"));
             return Ok(0);
         }
         Err(BindError::Io(e)) => return Err(e.into()),
@@ -263,8 +264,9 @@ async fn open_store(
     })
     .await
     .map_err(|error| {
-        StoreError::Io(std::io::Error::other(format!(
-            "存储初始化任务退出：{error}"
+        StoreError::Io(std::io::Error::other(trf!(
+            "存储初始化任务退出：{error}",
+            "The storage initialization task exited: {error}"
         )))
     })??;
     let (handle, loaded) = store::open(StoreConfig {

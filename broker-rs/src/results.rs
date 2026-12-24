@@ -1,22 +1,26 @@
 //! 从条目生成输出、降级快照与条目摘要；纯函数，不读取时钟或随机源。
 //! 输出优先级与旧版 CLI 保持一致。
 
+use crate::i18n::tr;
 use crate::runs::types::{OutputSource, ProgressItem};
 use serde_json::Value;
 
 /// 输入、单轮输出及每份降级文本的 UTF-8 字节上限（含截断提示）。
 pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
-const TRUNCATED: &str = "（输出过长，已截断）";
+fn truncated_note() -> &'static str {
+    tr("（输出过长，已截断）", " (output too long, truncated)")
+}
 
 pub(crate) fn limit_text(text: &str) -> String {
     if text.len() <= MAX_TEXT_BYTES {
         return text.to_owned();
     }
-    let mut end = MAX_TEXT_BYTES - TRUNCATED.len();
+    let note = truncated_note();
+    let mut end = MAX_TEXT_BYTES - note.len();
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}{TRUNCATED}", &text[..end])
+    format!("{}{note}", &text[..end])
 }
 
 // 只暂存上限多一个完整字符，既能判断截断，也避免先拼接整个超长输出。
@@ -262,7 +266,7 @@ pub fn summarize_item_with_truncation(item: &Value) -> Option<(ProgressItem, boo
                 .take(8)
                 .map(|path| take(path, 80))
                 .collect::<Vec<_>>()
-                .join("、");
+                .join(tr("、", ", "));
             truncated |= paths.len() > 8;
             summary
         }
@@ -274,13 +278,13 @@ pub fn summarize_item_with_truncation(item: &Value) -> Option<(ProgressItem, boo
         "dynamicToolCall" => take(item.get("tool").or_else(|| item.get("name"))?.as_str()?, 80),
         "webSearch" => take(item.get("query")?.as_str()?, 80),
         "imageView" => take(item.get("path")?.as_str()?, 80),
-        "enteredReviewMode" => "开始审查".into(),
-        "exitedReviewMode" => "审查完成".into(),
-        "contextCompaction" => "压缩上下文".into(),
+        "enteredReviewMode" => tr("开始审查", "review started").into(),
+        "exitedReviewMode" => tr("审查完成", "review finished").into(),
+        "contextCompaction" => tr("压缩上下文", "context compacted").into(),
         _ if item_type.ends_with("ToolCall") => take(
             item.get("tool")
                 .and_then(Value::as_str)
-                .unwrap_or("工具调用"),
+                .unwrap_or(tr("工具调用", "tool call")),
             80,
         ),
         _ => return None,
@@ -316,7 +320,7 @@ mod paging_tests {
         output.extend(&[json!({"type":"commandExecution"})]);
         let (text, source) = output.finish().unwrap();
         assert!(text.len() <= MAX_TEXT_BYTES);
-        assert!(text.ends_with(TRUNCATED));
+        assert!(text.ends_with(truncated_note()));
         assert_eq!(source, OutputSource::FinalAnswer);
         assert!(output.activity.action);
         assert!(output.final_answer.len() <= MAX_TEXT_BYTES + 4);
@@ -355,6 +359,6 @@ mod paging_tests {
         output.extend(&[json!({"type":"agentMessage","text":"大".repeat(4*1024*1024)})]);
         let (text, _) = output.finish().unwrap();
         assert!(text.len() <= MAX_TEXT_BYTES);
-        assert!(text.ends_with(TRUNCATED));
+        assert!(text.ends_with(truncated_note()));
     }
 }

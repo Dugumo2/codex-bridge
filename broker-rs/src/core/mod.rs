@@ -6,6 +6,7 @@
 //! - 所有输入只有一个入口：客户端连接事件、app-server 事件、回包、关闭进度，都进同一个邮箱，按到达顺序处理。
 //! - 客户端请求的回包与认领无关：转发时登记 (连接, 客户端 id)，回包一定送回原连接（连接还在的话）。
 
+use crate::i18n::tr;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -271,7 +272,11 @@ impl Core {
 
     pub fn with_store(mut self, store: Option<StoreHandle>, mut loaded: Loaded) -> Self {
         if store.is_none() && loaded.lifecycle.is_none() {
-            loaded.lifecycle = Some(Err("存储初始化失败，无法核实旧生命周期记录".into()));
+            loaded.lifecycle = Some(Err(tr(
+                "存储初始化失败，无法核实旧生命周期记录",
+                "Storage initialization failed, so old lifecycle records cannot be verified",
+            )
+            .into()));
         }
         self.epoch = loaded.epoch;
         self.machine.runs.epoch = loaded.epoch;
@@ -593,7 +598,7 @@ impl Core {
                                 id,
                                 proto::error_object(
                                     -32602,
-                                    "扩展请求参数不合法或超出大小上限",
+                                    tr("扩展请求参数不合法或超出大小上限", "The extension request's parameters are invalid or too large"),
                                     None,
                                 ),
                             ),
@@ -822,7 +827,13 @@ impl Core {
                 self.app_disconnected = true;
                 if self.phase == Phase::Running {
                     tracing::error!(%reason, "app-server 意外退出，broker 关闭");
-                    eprintln!("[cxb-broker] app-server 意外退出，正在关闭");
+                    eprintln!(
+                        "{}",
+                        tr(
+                            "[cxb-broker] app-server 意外退出，正在关闭",
+                            "[cxb-broker] app-server exited unexpectedly; shutting down"
+                        )
+                    );
                     self.begin_shutdown(1);
                 } else if self.shutdown_stage == Some(ShutdownStage::Collecting) {
                     self.finalize_shutdown();
@@ -885,7 +896,13 @@ impl Core {
             return;
         }
         tracing::info!("空闲超时，broker 关闭");
-        eprintln!("[cxb-broker] 空闲超时，正在关闭");
+        eprintln!(
+            "{}",
+            tr(
+                "[cxb-broker] 空闲超时，正在关闭",
+                "[cxb-broker] Idle timeout; shutting down"
+            )
+        );
         self.begin_shutdown(0);
     }
 

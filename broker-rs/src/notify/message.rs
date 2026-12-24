@@ -2,6 +2,7 @@
 //!
 //! 这里只接受枚举、计数和线程短 ID：上游输出原文没有进入正文的通道。
 
+use crate::i18n::{tr, trf};
 use crate::runs::types::{InterruptReason, RunStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,14 +36,14 @@ pub fn ended_kind(status: RunStatus, reason: Option<InterruptReason>) -> EndedKi
 
 pub fn render_ended(short_id: &str, kind: EndedKind) -> String {
     let result = match kind {
-        EndedKind::Completed => "完成",
-        EndedKind::Failed => "失败",
-        EndedKind::GoalBlocked => "目标受阻",
-        EndedKind::Stopped => "已停止",
-        EndedKind::Braked => "刹车",
-        EndedKind::Interrupted => "中断",
+        EndedKind::Completed => tr("完成", "completed"),
+        EndedKind::Failed => tr("失败", "failed"),
+        EndedKind::GoalBlocked => tr("目标受阻", "goal blocked"),
+        EndedKind::Stopped => tr("已停止", "stopped"),
+        EndedKind::Braked => tr("刹车", "stopped by a brake"),
+        EndedKind::Interrupted => tr("中断", "interrupted"),
     };
-    format!("[cxb] 线程 {short_id} 运行已结束：{result}。查看结果：cxb show {short_id}")
+    trf!("[cxb] 线程 {short_id} 运行已结束：{result}。查看结果：cxb show {short_id}", "[cxb] The run on thread {short_id} has ended: {result}. See the result: cxb show {short_id}")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,10 +61,10 @@ pub fn render_pending(short_id: &str, counts: &PendingCounts) -> String {
         + u64::from(counts.guardian);
     let mut parts = Vec::new();
     if counts.approval != 0 {
-        parts.push(format!("审批 {}", counts.approval));
+        parts.push(trf!("审批 {}", "approval {}", counts.approval));
     }
     if counts.question != 0 {
-        parts.push(format!("提问 {}", counts.question));
+        parts.push(trf!("提问 {}", "question {}", counts.question));
     }
     if counts.mcp != 0 {
         parts.push(format!("MCP {}", counts.mcp));
@@ -71,9 +72,9 @@ pub fn render_pending(short_id: &str, counts: &PendingCounts) -> String {
     if counts.guardian != 0 {
         parts.push(format!("Guardian {}", counts.guardian));
     }
-    format!(
-        "[cxb] 线程 {short_id} 有 {total} 个待答事项（{}）。查看：cxb inbox",
-        parts.join("、")
+    trf!(
+        "[cxb] 线程 {short_id} 有 {total} 个待答事项（{}）。查看：cxb inbox", "[cxb] Thread {short_id} has {total} item(s) waiting for an answer ({}). See them: cxb inbox",
+        parts.join(tr("、", ", "))
     )
 }
 

@@ -93,13 +93,22 @@ pub async fn acquire(codex_home: &Path, wait: Duration) -> InitGuard {
                 hold_mutex(&name, wait.min(INIT_LOCK_WAIT), result, released);
             })
         {
-            guard.acquired = Acquired::Failed(format!("启动初始化互斥量线程失败：{error}"));
+            guard.acquired = Acquired::Failed(crate::i18n::trf!(
+                "启动初始化互斥量线程失败：{error}",
+                "Failed to start the initialization mutex thread: {error}"
+            ));
             guard.release.take();
             return guard;
         }
-        guard.acquired = received
-            .await
-            .unwrap_or_else(|_| Acquired::Failed("初始化互斥量线程提前退出".into()));
+        guard.acquired = received.await.unwrap_or_else(|_| {
+            Acquired::Failed(
+                crate::i18n::tr(
+                    "初始化互斥量线程提前退出",
+                    "The initialization mutex thread exited early",
+                )
+                .into(),
+            )
+        });
         guard
     }
     #[cfg(unix)]
@@ -115,7 +124,10 @@ pub async fn acquire(codex_home: &Path, wait: Duration) -> InitGuard {
             .name("cxb-init-lock".into())
             .spawn(move || hold_file_lock(&home, wait.min(INIT_LOCK_WAIT), result))
         {
-            guard.acquired = Acquired::Failed(format!("启动初始化文件锁线程失败：{error}"));
+            guard.acquired = Acquired::Failed(crate::i18n::trf!(
+                "启动初始化文件锁线程失败：{error}",
+                "Failed to start the initialization file lock thread: {error}"
+            ));
             return guard;
         }
         match received.await {
@@ -124,7 +136,13 @@ pub async fn acquire(codex_home: &Path, wait: Duration) -> InitGuard {
                 guard.file = file;
             }
             Err(_) => {
-                guard.acquired = Acquired::Failed("初始化文件锁线程提前退出".into());
+                guard.acquired = Acquired::Failed(
+                    crate::i18n::tr(
+                        "初始化文件锁线程提前退出",
+                        "The initialization file lock thread exited early",
+                    )
+                    .into(),
+                );
             }
         }
         guard
@@ -151,19 +169,42 @@ fn lock_file_path(codex_home: &Path) -> Result<std::path::PathBuf, String> {
     let created = match builder.create(&dir) {
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
-        Err(error) => return Err(format!("创建初始化文件锁目录失败：{error}")),
+        Err(error) => {
+            return Err(crate::i18n::trf!(
+                "创建初始化文件锁目录失败：{error}",
+                "Failed to create the initialization file lock directory: {error}"
+            ))
+        }
     };
     if created {
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|error| format!("设置初始化文件锁目录权限失败：{error}"))?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(
+            |error| {
+                crate::i18n::trf!(
+                    "设置初始化文件锁目录权限失败：{error}",
+                    "Failed to set permissions on the initialization file lock directory: {error}"
+                )
+            },
+        )?;
     }
-    let metadata = std::fs::symlink_metadata(&dir)
-        .map_err(|error| format!("读取初始化文件锁目录失败：{error}"))?;
+    let metadata = std::fs::symlink_metadata(&dir).map_err(|error| {
+        crate::i18n::trf!(
+            "读取初始化文件锁目录失败：{error}",
+            "Failed to read the initialization file lock directory: {error}"
+        )
+    })?;
     if !metadata.file_type().is_dir() {
-        return Err("初始化文件锁路径存在但不是目录".into());
+        return Err(crate::i18n::tr(
+            "初始化文件锁路径存在但不是目录",
+            "The initialization file lock path exists but is not a directory",
+        )
+        .into());
     }
     if !crate::unix_dir::user_private_directory(&metadata, uid) {
-        return Err("初始化文件锁目录必须归当前用户所有且权限为 0700".into());
+        return Err(crate::i18n::tr(
+            "初始化文件锁目录必须归当前用户所有且权限为 0700",
+            "The initialization file lock directory must belong to the current user with mode 0700",
+        )
+        .into());
     }
     Ok(dir.join(format!("init-{}.lock", home_hash(codex_home))))
 }
@@ -180,7 +221,12 @@ fn open_lock_file(codex_home: &Path) -> Result<std::fs::File, String> {
         .truncate(false)
         .mode(0o600)
         .open(&path)
-        .map_err(|error| format!("打开初始化文件锁失败：{error}"))
+        .map_err(|error| {
+            crate::i18n::trf!(
+                "打开初始化文件锁失败：{error}",
+                "Failed to open the initialization file lock: {error}"
+            )
+        })
 }
 
 #[cfg(unix)]
@@ -217,7 +263,10 @@ fn hold_file_lock(
             }
             Err(std::fs::TryLockError::Error(error)) => {
                 let _ = result.send((
-                    Acquired::Failed(format!("等待初始化文件锁失败：{error}")),
+                    Acquired::Failed(crate::i18n::trf!(
+                        "等待初始化文件锁失败：{error}",
+                        "Failed to wait for the initialization file lock: {error}"
+                    )),
                     None,
                 ));
                 return;
@@ -241,8 +290,9 @@ fn hold_mutex(
     // 句柄不跨线程；每一个创建成功的出口都 CloseHandle。
     let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     if handle.is_null() {
-        let _ = result.send(Acquired::Failed(format!(
+        let _ = result.send(Acquired::Failed(crate::i18n::trf!(
             "创建初始化互斥量失败：{}",
+            "Failed to create the initialization mutex: {}",
             std::io::Error::last_os_error()
         )));
         return;
@@ -266,8 +316,9 @@ fn hold_mutex(
             WAIT_TIMEOUT if start.elapsed() < wait => continue,
             WAIT_TIMEOUT => break Acquired::TimedOut,
             _ => {
-                break Acquired::Failed(format!(
+                break Acquired::Failed(crate::i18n::trf!(
                     "等待初始化互斥量失败：{}",
+                    "Failed to wait for the initialization mutex: {}",
                     std::io::Error::last_os_error()
                 ))
             }

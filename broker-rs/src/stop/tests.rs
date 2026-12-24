@@ -2710,7 +2710,7 @@ fn 已受理停止转加入统一回复全部等待者并清理不报告确认()
             )
         };
         for id in [2, 3] {
-            assert!(a.iter().any(|a|matches!(a,Action::Send {message,..} if message["id"]==id && message["error"]["code"] == -32000 && message["error"]["data"]["reason"]=="joined" && message["error"]["message"]==STOP_NOT_OWNED)));
+            assert!(a.iter().any(|a|matches!(a,Action::Send {message,..} if message["id"]==id && message["error"]["code"] == -32000 && message["error"]["data"]["reason"]=="joined" && message["error"]["message"]==stop_not_owned())));
         }
         assert!(m.stops.operations.is_empty());
         assert!(requests(&a, "turn/interrupt").is_empty());

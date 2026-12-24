@@ -51,6 +51,7 @@ beforeAll(async () => {
     cpSync(BROKER_BIN, join(stage, "scripts", brokerExeName()));
     cpSync(join(repo, "src/prompts"), join(stage, "prompts"), { recursive: true });
     cpSync(join(repo, "plugin/skills/cxb"), join(stage, "skill/cxb"), { recursive: true });
+    cpSync(join(repo, "plugin/SKILL.zh-CN.md"), join(stage, "skill/cxb/SKILL.zh-CN.md"));
     writeFileSync(join(stage, "skill/cxb/LICENSE.txt"), `版本 ${version}\n`);
     const out = join(releases, version);
     mkdirSync(out);
@@ -146,6 +147,23 @@ test("更新会先让空闲的 broker 退出，换成新版并更新注册的技
   expect(marker()).toEqual({ version: NEW, source: "release", skillDir: skills });
   expect([license(join(prefix, "skill")), license(skills)]).toEqual([`版本 ${NEW}\n`, `版本 ${NEW}\n`]);
   expect(existsSync(join(prefix, "用户文件.txt"))).toBe(true);
+}, LIMIT);
+
+test("安装脚本和注册的技能跟着界面语言走，cxb 的 language 设置优先", async () => {
+  const skill = () => readFileSync(join(skills, "cxb", "SKILL.md"), "utf8");
+  const source = (path: string) => readFileSync(join(repo, path), "utf8");
+  await installed();
+  expect(skill()).toBe(source("plugin/SKILL.zh-CN.md"));
+  expect(readdirSync(join(skills, "cxb")).sort()).toEqual(["LICENSE.txt", "SKILL.md"]);
+  const english = await installFromWeb(OLD, { LC_ALL: "en_US.UTF-8" });
+  expect(english.code).toBe(0);
+  expect(english.stdout).toContain(`Installed: ${prefix}`);
+  expect(english.stdout.replaceAll(prefix, "").replaceAll(skills, "")).not.toMatch(/\p{Script=Han}/u);
+  expect(skill()).toBe(source("plugin/skills/cxb/SKILL.md"));
+  mkdirSync(data, { recursive: true });
+  writeFileSync(join(data, "config.json"), '{\n  "language": "zh"\n}\n');
+  expect((await installFromWeb(OLD, { LC_ALL: "en_US.UTF-8" })).stdout).toContain(`安装完成：${prefix}`);
+  expect(skill()).toBe(source("plugin/SKILL.zh-CN.md"));
 }, LIMIT);
 
 test("安装包或安装脚本的校验和不对时停止，原有安装不变", async () => {

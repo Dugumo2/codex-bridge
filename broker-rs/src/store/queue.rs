@@ -2,6 +2,7 @@
 
 use super::disk::{Disk, Gate};
 use super::*;
+use crate::i18n::{tr, trf};
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -121,8 +122,9 @@ impl Shared {
         if let StoreOp::Lifecycle(mut work) = op {
             let mut state = self.lock();
             if state.draining || state.terminal {
-                work.ticket
-                    .finish(lifecycle::ResultValue::Failed("存储已关闭".into()));
+                work.ticket.finish(lifecycle::ResultValue::Failed(
+                    tr("存储已关闭", "The storage is closed").into(),
+                ));
                 return;
             }
             if let lifecycle::WorkKind::Scan { seeds } = &mut work.kind {
@@ -155,8 +157,9 @@ impl Shared {
         if let StoreOp::Purge(mut work) = op {
             let mut state = self.lock();
             if state.draining || state.terminal {
-                work.ticket
-                    .finish(purge::PurgeResult::Failed("存储已关闭".into()));
+                work.ticket.finish(purge::PurgeResult::Failed(
+                    tr("存储已关闭", "The storage is closed").into(),
+                ));
                 return;
             }
             if work.index.is_none() {
@@ -368,12 +371,21 @@ impl Shared {
         for pending in state.pending.values() {
             if let Content::Lifecycle(work) = &pending.content {
                 work.ticket.finish(lifecycle::ResultValue::Failed(
-                    "存储任务未完成即关闭".into(),
+                    tr(
+                        "存储任务未完成即关闭",
+                        "The storage was closed before the task finished",
+                    )
+                    .into(),
                 ));
             }
             if let Content::Purge(work) = &pending.content {
-                work.ticket
-                    .finish(purge::PurgeResult::Failed("存储任务未完成即关闭".into()));
+                work.ticket.finish(purge::PurgeResult::Failed(
+                    tr(
+                        "存储任务未完成即关闭",
+                        "The storage was closed before the task finished",
+                    )
+                    .into(),
+                ));
             }
         }
         state.pending.clear();
@@ -556,8 +568,9 @@ fn worker_with_interval(disk: &mut Disk, shared: &Shared, cleanup_interval: Dura
                             Ok(())
                         }
                         Err(error) => {
-                            work.ticket.finish(lifecycle::ResultValue::Failed(format!(
-                                "生命周期存储失败：{error}"
+                            work.ticket.finish(lifecycle::ResultValue::Failed(trf!(
+                                "生命周期存储失败：{error}",
+                                "Lifecycle storage failed: {error}"
                             )));
                             if matches!(error, StoreError::Superseded { .. }) {
                                 Err(error)
@@ -590,8 +603,9 @@ fn worker_with_interval(disk: &mut Disk, shared: &Shared, cleanup_interval: Dura
                                 Ok(())
                             }
                             Err(error) => {
-                                work.ticket.finish(purge::PurgeResult::Failed(format!(
-                                    "存储操作失败：{error}"
+                                work.ticket.finish(purge::PurgeResult::Failed(trf!(
+                                    "存储操作失败：{error}",
+                                    "The storage operation failed: {error}"
                                 )));
                                 if matches!(error, StoreError::Superseded { .. }) {
                                     Err(error)
@@ -612,8 +626,12 @@ fn worker_with_interval(disk: &mut Disk, shared: &Shared, cleanup_interval: Dura
                             .and_then(|(_, line)| line.split_once(' ').map(|(ts, _)| ts))
                             .unwrap_or(&log.dropped_at);
                         bytes.extend_from_slice(
-                            format!("{timestamp} - droppedLines 丢了 {} 行\n", log.dropped)
-                                .as_bytes(),
+                            trf!(
+                                "{timestamp} - droppedLines 丢了 {} 行\n",
+                                "{timestamp} - droppedLines {} line(s) lost\n",
+                                log.dropped
+                            )
+                            .as_bytes(),
                         );
                     }
                     for (_, line) in &log.lines {
@@ -773,14 +791,20 @@ async fn open_with_initializer(
             if result.is_err() {
                 tracing::error!("存储写入线程意外退出");
                 background.finish(Some(StoreEvent::WriterDied {
-                    reason: "存储写入线程发生异常".into(),
+                    reason: tr("存储写入线程发生异常", "The storage writer thread failed").into(),
                 }));
             }
         })?;
     let (loaded, prepared_log) =
         match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), receiver).await {
             Ok(Ok(result)) => result?,
-            Ok(Err(_)) => return Err(io::Error::other("存储初始化线程意外退出").into()),
+            Ok(Err(_)) => {
+                return Err(io::Error::other(tr(
+                    "存储初始化线程意外退出",
+                    "The storage initialization thread exited unexpectedly",
+                ))
+                .into())
+            }
             Err(_) => return Err(StoreError::Timeout(timeout)),
         };
     if Instant::now() >= deadline {

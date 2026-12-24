@@ -2,6 +2,7 @@
 //
 // broker 写的运行记录带 `children`（受管子线程）与 `childrenStop`（整树停止报告）；这里只读、只展示，
 // 不改已有 JSON 字段。文案按报告生成：未确认或有冲突时不能写「已停止它们」，屏障未解除时提示先 wait/stop 核实。
+import { tr } from "../i18n";
 import { sanitizeForTerminal } from "./terminal-text";
 import { CxbError, rpcData, rpcFailure, type BackgroundCleanup, type ChildrenStopReport, type ExitCode, type InboxItem, type RunResult } from "./contracts";
 import { readPendingInbox, readThreadIndex, type ThreadIndexEntry } from "./ledger";
@@ -23,44 +24,74 @@ export function subagentThreads(run: RunResult): string[] {
 
 /** API 只证明受管列表状态，不扩大为操作系统进程退出保证。 */
 export function backgroundLines(thread: string, report: BackgroundCleanup): string[] {
-  const states: Record<string, string> = { pending: "待核验", listing: "正在列举", terminating: "正在终止受管命令", verifying: "后置核验",
-    confirmed: "已核验为空", capabilityLimited: "能力受限", notLoaded: "线程未加载，无法核验", unknown: "未知", conflict: "归属冲突", unconfirmed: "尚未确认" };
+  const states: Record<string, string> = { pending: tr("待核验", "to be verified"), listing: tr("正在列举", "listing"), terminating: tr("正在终止受管命令", "ending managed commands"), verifying: tr("后置核验", "final verification"),
+    confirmed: tr("已核验为空", "verified as empty"), capabilityLimited: tr("能力受限", "limited by server capability"), notLoaded: tr(
+      "线程未加载，无法核验",
+      "the thread is not loaded, so this cannot be verified"), unknown: tr("未知", "unknown"), conflict: tr("归属冲突", "attribution conflict"), unconfirmed: tr("尚未确认", "not confirmed") };
   const basis = report.verificationBasis;
   if (basis && report.state === "notLoaded") states.notLoaded = basis.source === "thread/closed"
-    ? "运行时已关闭，受管后台命令无存活登记" : "当前连接未加载运行时，无存活受管后台命令登记";
-  return [`  ${safe(thread)}：${safe(report.scope)}，${states[report.state] ?? "未知"}（${safe(report.state)}）；发现 ${report.discovered}，剩余 ${report.remaining.map(safe).join("、") || "无"}`,
-    `    终止回包：${safe(JSON.stringify(report.terminationResults))}；最后核验：${report.lastVerifiedAt == null ? "尚未核验" : new Date(report.lastVerifiedAt).toISOString()}${basis ? `；依据 ${safe(basis.source)}（连接代际 ${basis.connectionEpoch}，观察于 ${new Date(basis.observedAt).toISOString()}）` : ""}${report.failureReason ? `；${safe(report.failureReason)}` : ""}`];
+    ? tr("运行时已关闭，受管后台命令无存活登记", "the runtime is closed; no managed background commands are registered as alive") : tr(
+      "当前连接未加载运行时，无存活受管后台命令登记",
+      "the runtime is not loaded on this connection; no managed background commands are registered as alive");
+  return [tr(
+    `  ${safe(thread)}：${safe(report.scope)}，${states[report.state] ?? "未知"}（${safe(report.state)}）；发现 ${report.discovered}，剩余 ${report.remaining.map(safe).join("、") || "无"}`,
+    `  ${safe(thread)}: ${safe(report.scope)}, ${states[report.state] ?? "unknown"} (${safe(report.state)}); found ${report.discovered}, remaining ${report.remaining.map(safe).join(", ") || "none"}`),
+    tr(
+      `    终止回包：${safe(JSON.stringify(report.terminationResults))}；最后核验：${report.lastVerifiedAt == null ? "尚未核验" : new Date(report.lastVerifiedAt).toISOString()}${basis ? `；依据 ${safe(basis.source)}（连接代际 ${basis.connectionEpoch}，观察于 ${new Date(basis.observedAt).toISOString()}）` : ""}${report.failureReason ? `；${safe(report.failureReason)}` : ""}`,
+      `    Termination replies: ${safe(JSON.stringify(report.terminationResults))}; last verified: ${report.lastVerifiedAt == null ? "not verified yet" : new Date(report.lastVerifiedAt).toISOString()}${basis ? `; based on ${safe(basis.source)} (connection generation ${basis.connectionEpoch}, observed at ${new Date(basis.observedAt).toISOString()})` : ""}${report.failureReason ? `; ${safe(report.failureReason)}` : ""}`)];
 }
 
 /** 停止报告的一行摘要：「父线程已停；3 个子代理已停；1 个尚未确认」，冲突、失败与能力限制另起一行列出。 */
 export function stopReportLines(report: ChildrenStopReport): string[] {
-  const parts = [report.root.phase === "confirmed" ? "父线程已停" : "父线程尚未确认停下"];
-  if (report.stopped.length) parts.push(`${report.stopped.length} 个子代理已停`);
-  if (report.unconfirmed.length) parts.push(`${report.unconfirmed.length} 个尚未确认`);
-  if (report.failed.length) parts.push(`${report.failed.length} 个核实失败`);
-  const lines = [parts.join("；")];
-  if (report.cleanupState === "released") lines.push("  历史清理核验已释放：未加载成员缺少完整停止证据；本次不再占用线程或周期重试。");
-  if (report.cleanupState === "abandoned") lines.push(`  清理已放弃：${safe(report.abandonReason ?? "显式放弃")}；可能仍有子代理或命令在运行，请换新线程，必要时换隔离工作目录。`);
-  if (report.cleanupState === "abandoned" && report.rootRelease) lines.push(`  本次放弃时根线程 ${safe(report.rootRelease.thread)}${report.rootRelease.released ? "已释放，可在同线程发起新运行" : "仍被占用"}：${safe(report.rootRelease.reason)}。`);
+  const parts = [report.root.phase === "confirmed" ? tr("父线程已停", "Parent thread stopped") : tr("父线程尚未确认停下", "Parent thread not confirmed as stopped")];
+  if (report.stopped.length) parts.push(tr(`${report.stopped.length} 个子代理已停`, `${report.stopped.length} sub-agent(s) stopped`));
+  if (report.unconfirmed.length) parts.push(tr(`${report.unconfirmed.length} 个尚未确认`, `${report.unconfirmed.length} not confirmed`));
+  if (report.failed.length) parts.push(tr(`${report.failed.length} 个核实失败`, `${report.failed.length} failed verification`));
+  const lines = [parts.join(tr("；", "; "))];
+  if (report.cleanupState === "released") lines.push(tr(
+    "  历史清理核验已释放：未加载成员缺少完整停止证据；本次不再占用线程或周期重试。",
+    "  Verification of past cleanup was released: members that are not loaded lack complete evidence of having stopped; the thread is no longer held and there are no periodic retries."));
+  if (report.cleanupState === "abandoned") lines.push(tr(
+    `  清理已放弃：${safe(report.abandonReason ?? "显式放弃")}；可能仍有子代理或命令在运行，请换新线程，必要时换隔离工作目录。`,
+    `  Cleanup was given up: ${safe(report.abandonReason ?? "given up explicitly")}; sub-agents or commands may still be running. Use a new thread, and a separate working directory if needed.`));
+  if (report.cleanupState === "abandoned" && report.rootRelease) lines.push(tr(
+    `  本次放弃时根线程 ${safe(report.rootRelease.thread)}${report.rootRelease.released ? "已释放，可在同线程发起新运行" : "仍被占用"}：${safe(report.rootRelease.reason)}。`,
+    `  When this was given up, root thread ${safe(report.rootRelease.thread)} ${report.rootRelease.released ? "was released, so the same thread can start a new run" : "was still held"}: ${safe(report.rootRelease.reason)}.`));
   for (const member of [report.root, ...Object.values(report.members ?? {})]) {
-    if (member.step || member.lastVerifiedAt != null || member.error) lines.push(`  成员 ${safe(member.thread)}：步骤 ${safe(member.step ?? "未知")}；检查 ${safe(JSON.stringify(member.check))}；最近核实 ${member.lastVerifiedAt == null ? "无" : new Date(member.lastVerifiedAt).toISOString()}${member.error ? `；错误 ${safe(member.error)}` : ""}`);
+    if (member.step || member.lastVerifiedAt != null || member.error) lines.push(tr(
+      `  成员 ${safe(member.thread)}：步骤 ${safe(member.step ?? "未知")}；检查 ${safe(JSON.stringify(member.check))}；最近核实 ${member.lastVerifiedAt == null ? "无" : new Date(member.lastVerifiedAt).toISOString()}${member.error ? `；错误 ${safe(member.error)}` : ""}`,
+      `  Member ${safe(member.thread)}: step ${safe(member.step ?? "unknown")}; checks ${safe(JSON.stringify(member.check))}; last verified ${member.lastVerifiedAt == null ? "none" : new Date(member.lastVerifiedAt).toISOString()}${member.error ? `; error ${safe(member.error)}` : ""}`));
     if (member.backgroundCleanup) lines.push(...backgroundLines(member.thread, member.backgroundCleanup));
   }
-  for (const [thread, missing] of Object.entries(report.discovery.missing ?? {})) lines.push(`  缺证据：${safe(thread)}（${missing.map(safe).join("、")}）`);
+  for (const [thread, missing] of Object.entries(report.discovery.missing ?? {})) lines.push(tr(
+    `  缺证据：${safe(thread)}（${missing.map(safe).join("、")}）`,
+    `  Missing evidence: ${safe(thread)} (${missing.map(safe).join(", ")})`));
   for (const conflict of report.conflicts) {
     const member = report.members?.[conflict.thread];
-    const outcome = member?.check.turnEnded && member.backgroundCleanup?.state === "conflict" ? "后台命令清理未确认" : "未中断";
-    lines.push(`  冲突：子线程 ${safe(conflict.thread)}（${safe(conflict.reason)}），${outcome}`);
+    const outcome = member?.check.turnEnded && member.backgroundCleanup?.state === "conflict" ? tr("后台命令清理未确认", "cleanup of background commands not confirmed") : tr("未中断", "not interrupted");
+    lines.push(tr(
+      `  冲突：子线程 ${safe(conflict.thread)}（${safe(conflict.reason)}），${outcome}`,
+      `  Conflict: sub-thread ${safe(conflict.thread)} (${safe(conflict.reason)}), ${outcome}`));
   }
   for (const thread of report.capabilityLimited) {
-    lines.push(`  能力限制：子线程 ${safe(thread)} 存在能力限制，目标或受管后台命令尚未核验${report.root.clearRequested ? "，未能清除" : ""}`);
+    lines.push(tr(
+      `  能力限制：子线程 ${safe(thread)} 存在能力限制，目标或受管后台命令尚未核验${report.root.clearRequested ? "，未能清除" : ""}`,
+      `  Limited capability: sub-thread ${safe(thread)} is limited by the server; its goal or managed background commands are not verified${report.root.clearRequested ? " and could not be cleared" : ""}`));
   }
-  for (const thread of report.unconfirmed) lines.push(`  未确认：子线程 ${safe(thread)}`);
-  for (const thread of report.failed) lines.push(`  核实失败：子线程 ${safe(thread)}`);
+  for (const thread of report.unconfirmed) lines.push(tr(
+    `  未确认：子线程 ${safe(thread)}`,
+    `  Not confirmed: sub-thread ${safe(thread)}`));
+  for (const thread of report.failed) lines.push(tr(
+    `  核实失败：子线程 ${safe(thread)}`,
+    `  Verification failed: sub-thread ${safe(thread)}`));
   if (!report.discovery.complete) {
-    lines.push(`  子代理发现不完整${report.discovery.incompleteReasons.length ? `：${safe(report.discovery.incompleteReasons.join("；"))}` : ""}`);
+    lines.push(tr(
+      `  子代理发现不完整${report.discovery.incompleteReasons.length ? `：${safe(report.discovery.incompleteReasons.join("；"))}` : ""}`,
+      `  Sub-agent discovery is incomplete${report.discovery.incompleteReasons.length ? `: ${safe(report.discovery.incompleteReasons.join("; "))}` : ""}`));
   }
-  if (report.unsettledSpawns) lines.push(`  还有 ${report.unsettledSpawns} 个派生尚未落定`);
+  if (report.unsettledSpawns) lines.push(tr(
+    `  还有 ${report.unsettledSpawns} 个派生尚未落定`,
+    `  ${report.unsettledSpawns} spawns have not settled yet`));
   return lines;
 }
 
@@ -72,21 +103,29 @@ function fullyStopped(report: ChildrenStopReport): boolean {
 /** 因子代理未完成而中断时的说明，按报告分别显示已确认、未确认、冲突与能力限制。 */
 export function unfinishedNotice(run: RunResult, label: string): string[] {
   const report = run.childrenStop;
-  const lines = ["父线程在子代理完成之前结束了本轮，运行已标为中断（子代理未完成），父轮输出已保留。"];
-  if (!report) return [...lines, `子代理的停止报告不可用，请先 cxb wait ${label} 或 cxb stop ${label} 核实。`];
+  const lines = [tr(
+    "父线程在子代理完成之前结束了本轮，运行已标为中断（子代理未完成），父轮输出已保留。",
+    "The parent thread ended its turn before its sub-agents finished; the run is marked as interrupted (sub-agents not finished) and the parent turn's output is kept.")];
+  if (!report) return [...lines, tr(
+    `子代理的停止报告不可用，请先 cxb wait ${label} 或 cxb stop ${label} 核实。`,
+    `The sub-agents' stop report is not available; run cxb wait ${label} or cxb stop ${label} to verify it first.`)];
   if (fullyStopped(report)) {
-    lines.push(report.stopped.length ? `仍在运行的 ${report.stopped.length} 个子代理已停止。` : "子代理已全部停下。");
+    lines.push(report.stopped.length ? tr(
+      `仍在运行的 ${report.stopped.length} 个子代理已停止。`,
+      `${report.stopped.length} sub-agent(s) that were still running have been stopped.`) : tr("子代理已全部停下。", "All sub-agents have stopped."));
   } else {
-    lines.push("部分子代理尚未确认停下，不能当作已经停下：");
+    lines.push(tr("部分子代理尚未确认停下，不能当作已经停下：", "Some sub-agents are not confirmed as stopped; do not treat them as stopped:"));
   }
   lines.push(...stopReportLines(report));
-  if (report.phase !== "confirmed" && report.cleanupState !== "abandoned" && report.cleanupState !== "released") lines.push(`子代理树的停止尚未确认，请先 cxb wait ${label} 或 cxb stop ${label} 核实，再决定是否继续。`);
+  if (report.phase !== "confirmed" && report.cleanupState !== "abandoned" && report.cleanupState !== "released") lines.push(tr(
+    `子代理树的停止尚未确认，请先 cxb wait ${label} 或 cxb stop ${label} 核实，再决定是否继续。`,
+    `The sub-agent tree's stop is not confirmed; run cxb wait ${label} or cxb stop ${label} to verify it before deciding whether to continue.`));
   return lines;
 }
 
 /** `show P`、`wait`：子代理数量、待答数、未确认的停止明细；因子代理未完成而中断时显示说明。 */
 export function showSubagents(ctx: CommandContext, run: RunResult, options?: { tree?: boolean }): void {
-  if (run.finalTurnId !== undefined && resultReady(run) === "unavailable") ctx.out.notice("最终结果不可用（unavailable）");
+  if (run.finalTurnId !== undefined && resultReady(run) === "unavailable") ctx.out.notice(tr("最终结果不可用（unavailable）", "The final result is unavailable"));
   for (const line of convergenceLines(run, pendingCount(ctx, run) ?? 0)) ctx.out.notice(line);
   if (run.backgroundCleanup && !run.childrenStop) for (const line of backgroundLines(run.threadId, run.backgroundCleanup)) ctx.out.notice(line);
   const children = subagentThreads(run);
@@ -95,7 +134,9 @@ export function showSubagents(ctx: CommandContext, run: RunResult, options?: { t
   const label = safe(run.shortId || run.threadId);
   if (children.length && !options?.tree) {
     const pending = pendingCount(ctx, run);
-    ctx.out.notice(`子代理 ${children.length} 个${pending === null ? "" : `，待答 ${pending} 项`}`);
+    ctx.out.notice(tr(
+      `子代理 ${children.length} 个${pending === null ? "" : `，待答 ${pending} 项`}`,
+      `${children.length} sub-agent(s)${pending === null ? "" : `, ${pending} item(s) waiting for an answer`}`));
   }
   if (run.interruptReason === "subagentsUnfinished") {
     for (const line of unfinishedNotice(run, label)) ctx.out.notice(line);
@@ -129,16 +170,20 @@ export function childEntry(workspaceDir: string, threadId: string): ThreadIndexE
 export async function showChildThread(ctx: CommandContext, entry: ThreadIndexEntry,
   readServer: (() => Promise<ExitCode>) | null): Promise<ExitCode> {
   const parent = safe(entry.parentThreadId ?? "");
-  const capability = entry.canAcceptDirectInput === true ? "可以" : entry.canAcceptDirectInput === false ? "不能" : "未知是否能";
-  ctx.out.notice(`子代理线程（父线程 ${parent}，${entry.agentVersion ?? "版本未知"}），${capability}直接输入；它没有自己的 cxb 运行记录，`
-    + `受管运行与停止报告见 cxb show ${parent}`);
-  if (entry.canAcceptDirectInput === false) ctx.out.notice(`继续工作请从父线程发起：cxb run --resume ${parent} <要求>`);
+  const capability = entry.canAcceptDirectInput === true ? tr("可以", "accepts") : entry.canAcceptDirectInput === false ? tr("不能", "does not accept") : tr("未知是否能", "may or may not accept");
+  ctx.out.notice(tr(
+    `子代理线程（父线程 ${parent}，${entry.agentVersion ?? "版本未知"}），${capability}直接输入；它没有自己的 cxb 运行记录，`,
+    `Sub-agent thread (parent thread ${parent}, ${entry.agentVersion ?? "version unknown"}); it ${capability} direct input. It has no cxb run record of its own; `)
+    + tr(`受管运行与停止报告见 cxb show ${parent}`, `see cxb show ${parent} for the managed run and stop report`));
+  if (entry.canAcceptDirectInput === false) ctx.out.notice(tr(
+    `继续工作请从父线程发起：cxb run --resume ${parent} <要求>`,
+    `To continue the work, start from the parent thread: cxb run --resume ${parent} <request>`));
   if (readServer) {
     try { return await readServer(); } catch (error) {
       const { code, reason } = rpcFailure(error);
       if (!(error instanceof CxbError && error.code === "BROKER_UNAVAILABLE"
         && (code === null || reason === "shuttingDown"))) throw error;
-      ctx.out.notice("无法从服务器读取子线程的结果");
+      ctx.out.notice(tr("无法从服务器读取子线程的结果", "Cannot read the sub-thread's result from the server"));
     }
   }
   ctx.out.resultJson({ ok: true, command: "show", threadId: entry.threadId, shortId: entry.shortId, mode: "child",
@@ -159,13 +204,19 @@ export function subagentRefusal(error: unknown, label: string): CxbError | null 
   const opts = { id: label, cause: error };
   switch (reason) {
     case "subagentNoDirectInput":
-      return new CxbError("LOCAL_ERROR", `子代理线程 ${label} 不接受直接输入，请从父线程继续`
-        + `${parent ? `：cxb run --resume ${parent} <要求>` : ""}。`, opts);
+      return new CxbError("LOCAL_ERROR", tr(
+        `子代理线程 ${label} 不接受直接输入，请从父线程继续`,
+        `Sub-agent thread ${label} does not accept direct input; continue from its parent thread`)
+        + tr(`${parent ? `：cxb run --resume ${parent} <要求>` : ""}。`, `${parent ? `: cxb run --resume ${parent} <request>` : ""}.`), opts);
     case "subagentBusy":
-      return new CxbError("THREAD_HELD", `子代理线程 ${label} 仍在活动或属于尚未结束的运行，请先 cxb wait ${parent ?? label}`
-        + ` 或 cxb stop ${parent ?? label}。`, opts);
+      return new CxbError("THREAD_HELD", tr(
+        `子代理线程 ${label} 仍在活动或属于尚未结束的运行，请先 cxb wait ${parent ?? label}`,
+        `Sub-agent thread ${label} is still active or belongs to a run that has not ended; run cxb wait ${parent ?? label}`)
+        + tr(` 或 cxb stop ${parent ?? label}。`, ` or cxb stop ${parent ?? label} first.`), opts);
     case "treeStopping":
-      return new CxbError("THREAD_HELD", `子代理树的停止尚未确认，暂不接受新工作；请先 cxb wait ${label} 或 cxb stop ${label} 核实。`, opts);
+      return new CxbError("THREAD_HELD", tr(
+        `子代理树的停止尚未确认，暂不接受新工作；请先 cxb wait ${label} 或 cxb stop ${label} 核实。`,
+        `The sub-agent tree's stop is not confirmed, so new work is not accepted yet; run cxb wait ${label} or cxb stop ${label} to verify it first.`), opts);
     default:
       return null;
   }

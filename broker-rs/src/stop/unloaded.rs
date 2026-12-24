@@ -1,5 +1,6 @@
 //! 当前 app-server 连接观察到的运行时关闭证据；不是操作系统进程退出证明。
 use crate::claim::{Action, HeldNotification, Machine, TimerKey};
+use crate::i18n::{tr, trf};
 use crate::runs::RunState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -128,19 +129,19 @@ impl Machine {
         if let Some(proof) = proof {
             op.background.confirm_closed(proof, self.clock.now_ms);
         } else {
-            op.background.report.failure_reason = Some(format!(
-                "{}；未观察到本连接代际的运行时关闭证据；历史核验已释放，不作周期重试",
+            op.background.report.failure_reason = Some(trf!(
+                "{}；未观察到本连接代际的运行时关闭证据；历史核验已释放，不作周期重试", "{}; no evidence was seen that the runtime closed on this connection generation; the past verification was released and is not retried periodically",
                 op.background
                     .report
                     .failure_reason
                     .as_deref()
-                    .unwrap_or("线程未加载")
+                    .unwrap_or(tr("线程未加载", "the thread is not loaded"))
             ));
         }
         if op.clear && !op.clear_done {
             op.background.confirmed = false;
             op.background.report.failure_reason =
-                Some("运行时未加载，目标清除尚未核验；历史核验已释放".into());
+                Some(tr("运行时未加载，目标清除尚未核验；历史核验已释放", "the runtime is not loaded and clearing the goal is not verified; the past verification was released").into());
         }
         self.retire_history_stop(id, op, actions);
         true

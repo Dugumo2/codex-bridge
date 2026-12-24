@@ -2,6 +2,7 @@
 
 import { join } from "path";
 import { existsSync, readFileSync } from "fs";
+import { tr } from "./i18n";
 import pkg from "../package.json";
 
 // ─── Model aliases ──────────────────────────────────────────────────────────
@@ -103,7 +104,9 @@ export const EFFORT_PATTERN = /^[a-zA-Z0-9._-]+$/;
 /** 校验推理强度的写法；undefined 原样返回，非法写法抛错。 */
 export function validateEffort(effort: string | undefined): ReasoningEffort | undefined {
   if (effort === undefined) return undefined;
-  if (!EFFORT_PATTERN.test(effort)) throw new Error("推理强度只允许字母、数字及 . _ -");
+  if (!EFFORT_PATTERN.test(effort)) throw new Error(tr(
+    "推理强度只允许字母、数字及 . _ -",
+    "A reasoning effort may only contain letters, digits and . _ -"));
   return effort;
 }
 

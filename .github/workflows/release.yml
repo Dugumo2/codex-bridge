@@ -95,6 +95,7 @@ jobs:
           bun build src/cxb/main.ts --target bun --outfile stage/scripts/cxb.js
           cp -R src/prompts stage/prompts
           cp -R plugin/skills/cxb stage/skill/cxb
+          cp plugin/SKILL.zh-CN.md stage/skill/cxb/SKILL.zh-CN.md
           cp LICENSE stage/skill/cxb/LICENSE.txt
           for package in windows-x64 macos-arm64 macos-x64 linux-x64 linux-arm64; do
             rm -f stage/scripts/cxb-broker*

@@ -6,6 +6,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { tr } from "../i18n";
 import { modelTurn } from "./run-result";
 import { CxbError, type LifecycleInfo, type RunMeta, type RunResult, type RunModelSummary, type ModelRun } from "./contracts";
 import { eventCode, eventLabel } from "./log-events";
@@ -102,7 +103,7 @@ function readPayload(path: string, label: string): unknown {
   try {
     return (JSON.parse(readFileSync(path, "utf8")) as { payload?: unknown }).payload;
   } catch (cause) {
-    throw new CxbError("LOCAL_ERROR", `${label}无法解析`, { cause });
+    throw new CxbError("LOCAL_ERROR", tr(`${label}无法解析`, `${label} cannot be parsed`), { cause });
   }
 }
 
@@ -116,14 +117,18 @@ export interface LifecycleRecord extends LifecycleInfo {
 export function readLifecycle(workspaceDir: string): LifecycleRecord[] {
   const path = join(workspaceDir, "lifecycle.json");
   if (!existsSync(path)) return [];
-  const payload = readPayload(path, "生命周期记录 lifecycle.json ") as { records?: unknown } | undefined;
+  const payload = readPayload(path, tr("生命周期记录 lifecycle.json ", "Lifecycle record lifecycle.json")) as { records?: unknown } | undefined;
   const records = payload?.records;
-  if (!isObject(records)) throw new CxbError("LOCAL_ERROR", "生命周期记录 lifecycle.json 缺少 records");
+  if (!isObject(records)) throw new CxbError("LOCAL_ERROR", tr(
+    "生命周期记录 lifecycle.json 缺少 records",
+    "Lifecycle record lifecycle.json has no records"));
   return Object.entries(records).map(([key, record]) => {
     if (!isObject(record) || record.threadId !== key || typeof record.operationId !== "string"
       || (record.kind !== "archive" && record.kind !== "delete") || typeof record.phase !== "string"
       || typeof record.updatedAt !== "number" || !optionalString(record.shortId) || !optionalString(record.preview)) {
-      throw new CxbError("LOCAL_ERROR", `生命周期记录 lifecycle.json 的条目 ${key} 损坏`);
+      throw new CxbError("LOCAL_ERROR", tr(
+        `生命周期记录 lifecycle.json 的条目 ${key} 损坏`,
+        `Entry ${key} in lifecycle record lifecycle.json is corrupt`));
     }
     return { threadId: key, operationId: record.operationId, kind: record.kind as LifecycleInfo["kind"], phase: record.phase,
       shortId: (record.shortId as string | null | undefined) ?? null, preview: (record.preview as string | null | undefined) ?? null,
@@ -169,15 +174,19 @@ export function readChildRecords(run: RunResult): { records: import("./contracts
 export function readThreadIndex(workspaceDir: string): ThreadIndexEntry[] {
   const path = join(workspaceDir, "threads.json");
   if (!existsSync(path)) return [];
-  const payload = readPayload(path, "线程索引 threads.json ") as { threads?: unknown } | undefined;
+  const payload = readPayload(path, tr("线程索引 threads.json ", "Thread index threads.json")) as { threads?: unknown } | undefined;
   const threads = payload?.threads;
-  if (!isObject(threads)) throw new CxbError("LOCAL_ERROR", "线程索引 threads.json 缺少 threads");
+  if (!isObject(threads)) throw new CxbError("LOCAL_ERROR", tr(
+    "线程索引 threads.json 缺少 threads",
+    "Thread index threads.json has no threads"));
   return Object.entries(threads)
     .map(([key, entry]) => {
       // 坏条目不能静默跳过：否则损坏会被报成「线程不存在」或空列表。
       if (!isObject(entry) || typeof entry.threadId !== "string" || entry.shortId !== key || typeof entry.updatedAt !== "number"
         || !optionalString(entry.lastRunId)) {
-        throw new CxbError("LOCAL_ERROR", `线程索引 threads.json 的条目 ${key} 损坏`);
+        throw new CxbError("LOCAL_ERROR", tr(
+          `线程索引 threads.json 的条目 ${key} 损坏`,
+          `Entry ${key} in thread index threads.json is corrupt`));
       }
       return entry as unknown as ThreadIndexEntry;
     })
@@ -201,7 +210,7 @@ export function readPendingInbox(workspaceDir: string): import("./contracts").In
   const path = join(workspaceDir, "inbox.json");
   if (!existsSync(path)) return null;
   try {
-    const items = (readPayload(path, "收件箱 inbox.json ") as { items?: unknown } | undefined)?.items;
+    const items = (readPayload(path, tr("收件箱 inbox.json ", "Inbox file inbox.json")) as { items?: unknown } | undefined)?.items;
     if (!Array.isArray(items)) return null;
     return items.filter((item): item is import("./contracts").InboxItem => isObject(item) && typeof item.id === "string"
       && typeof item.threadId === "string" && (item.status === "pending" || item.status === "resolving"));
@@ -212,8 +221,8 @@ export function readPendingInbox(workspaceDir: string): import("./contracts").In
 export function readRunRecord(workspaceDir: string, runId: string): RunResult | null {
   const path = join(workspaceDir, "runs", `${runId}.json`);
   if (!existsSync(path)) return null;
-  const payload = readPayload(path, `运行记录 ${runId} `);
-  if (!isRunRecord(payload, runId)) throw new CxbError("LOCAL_ERROR", `运行记录 ${runId} 无法解析`);
+  const payload = readPayload(path, tr(`运行记录 ${runId} `, `Run record ${runId}`));
+  if (!isRunRecord(payload, runId)) throw new CxbError("LOCAL_ERROR", tr(`运行记录 ${runId} 无法解析`, `Run record ${runId} cannot be parsed`));
   return payload;
 }
 
@@ -266,8 +275,8 @@ export function readModelRuns(workspaceDir: string, notice: (message: string) =>
     const runId = name.slice(0, -5);
     let payload: unknown;
     try {
-      payload = readPayload(join(dir, name), `运行记录 ${runId} `);
-      if (!isRunRecord(payload, runId)) throw new CxbError("LOCAL_ERROR", "运行记录结构损坏");
+      payload = readPayload(join(dir, name), tr(`运行记录 ${runId} `, `Run record ${runId}`));
+      if (!isRunRecord(payload, runId)) throw new CxbError("LOCAL_ERROR", tr("运行记录结构损坏", "The run record's structure is corrupt"));
       // 逐文件丢弃正文，避免保留整个工作区的历史输出。
       const last = modelTurn(payload);
       runs.push({ runId, threadId: payload.threadId, reviewThreadId: payload.reviewThreadId, state: payload.state,
@@ -281,7 +290,7 @@ export function readModelRuns(workspaceDir: string, notice: (message: string) =>
       const threadId = isObject(payload) && payload.runId === runId && typeof payload.threadId === "string" && payload.threadId
         ? payload.threadId : null;
       unreadable.push({ runId, threadId });
-      notice(`运行记录 ${name} 无法解析，已跳过模型沿用读取`);
+      notice(tr(`运行记录 ${name} 无法解析，已跳过模型沿用读取`, `Run record ${name} cannot be parsed; skipped when reading the model to keep`));
     }
   }
   return { runs, unreadable };
@@ -298,14 +307,14 @@ function parseLog(text: string, label: string): LogLine[] {
     const [ts, run, name, ...rest] = line.split(" ");
     let content = rest.join(" ");
     if (!TIMESTAMP.test(ts!) || run === undefined || (run !== "-" && !RUN_ID.test(run)) || !name) {
-      throw new CxbError("LOCAL_ERROR", `${label}有损坏的行`);
+      throw new CxbError("LOCAL_ERROR", tr(`${label}有损坏的行`, `${label} has a corrupt line`));
     }
     let source: TreeLogPayload | undefined;
     // 旧 writer 会移除正文的所有控制字符，只有实际 TAB 前缀才能无歧义地区分新格式。
     // 候选版裸 @cxb2 行保留为旧正文，不能据其内容恢复结构来源。
     if (/^\t@cxb2(?:\s|$)/.test(content)) {
       try {
-        if (!content.startsWith("\t@cxb2 ")) throw new Error("结构化日志边界损坏");
+        if (!content.startsWith("\t@cxb2 ")) throw new Error(tr("结构化日志边界损坏", "The structured log boundary is corrupt"));
         const value: unknown = JSON.parse(content.slice(7));
         const nullable = (v: unknown) => v === null || typeof v === "string";
         if (!isObject(value) || !["eventId", "rootThreadId", "threadId"].every((key) => typeof value[key] === "string" && value[key] !== "")
@@ -315,11 +324,11 @@ function parseLog(text: string, label: string): LogLine[] {
           || (value.late !== undefined && typeof value.late !== "boolean")
           || (value.summaryId !== undefined && (typeof value.summaryId !== "string" || value.summaryId === ""))
           || (value.coverageIssue !== undefined && !["beforeBindingUnknown", "discoveryIncomplete"].includes(value.coverageIssue as string))) {
-          throw new Error("结构化日志字段损坏");
+          throw new Error(tr("结构化日志字段损坏", "The structured log fields are corrupt"));
         }
         source = value as unknown as TreeLogPayload;
         content = source.summary;
-      } catch (cause) { throw new CxbError("LOCAL_ERROR", `${label}有损坏的 @cxb2 行`, { cause }); }
+      } catch (cause) { throw new CxbError("LOCAL_ERROR", tr(`${label}有损坏的 @cxb2 行`, `${label} has a corrupt @cxb2 line`), { cause }); }
     }
     const event = eventCode(name);
     const shown = eventLabel(event);
@@ -332,14 +341,14 @@ function parseLog(text: string, label: string): LogLine[] {
 /** 旧模式单次读取已保留的完整行；正常追加不要求稳定快照，也不重读或重新去重。 */
 export function readRunLog(workspaceDir: string, shortId: string, io: LogReadIO = legacyLogIO): LogLine[] | null {
   const base = join(workspaceDir, "runs", `${shortId}.log`);
-  const label = `线程 ${shortId} 的日志`;
+  const label = tr(`线程 ${shortId} 的日志`, `The log of thread ${shortId}`);
   try {
     const parts = [`${base}.1`, base].filter((path) => io.fingerprint(path) !== null);
     if (!parts.length) return null;
     return parts.flatMap((path) => parseLog(io.read(path), label));
   } catch (cause) {
     if (cause instanceof CxbError) throw cause;
-    throw new CxbError("LOCAL_ERROR", `${label}无法读取`, { cause });
+    throw new CxbError("LOCAL_ERROR", tr(`${label}无法读取`, `${label} cannot be read`), { cause });
   }
 }
 
@@ -371,7 +380,7 @@ export function readRunLogSnapshot(workspaceDir: string, shortId: string, io: Lo
 } {
   const base = join(workspaceDir, "runs", `${shortId}.log`);
   const parts = [`${base}.1`, base];
-  const label = `线程 ${shortId} 的日志`;
+  const label = tr(`线程 ${shortId} 的日志`, `The log of thread ${shortId}`);
   let rotation = false;
   let active: string | undefined;
   const inspect = () => {
@@ -407,10 +416,12 @@ export function readRunLogSnapshot(workspaceDir: string, shortId: string, io: Lo
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code === "ENOENT") continue;
       if (cause instanceof CxbError) throw cause;
-      throw new CxbError("LOCAL_ERROR", `${label}无法读取`, { cause });
+      throw new CxbError("LOCAL_ERROR", tr(`${label}无法读取`, `${label} cannot be read`), { cause });
     }
   }
-  throw new CxbError("LOCAL_ERROR", `${label}持续变化，无法取得稳定快照，请重试`);
+  throw new CxbError("LOCAL_ERROR", tr(
+    `${label}持续变化，无法取得稳定快照，请重试`,
+    `${label} keeps changing, so no stable snapshot could be taken; try again`));
 }
 
 /** 旧 show 的事件范围：必须在 limit、摘要筛选和补发去重之前调用。 */

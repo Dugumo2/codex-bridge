@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 A Chinese version is available in [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## [0.8.3] - 2026-12-24
+
+cxb now speaks English as well as Chinese.
+
+### Added
+
+- Commands, help, errors, notifications, run logs, the installers and the skill are available in English and Chinese. cxb uses the `language` setting if there is one, then `LC_ALL`, `LC_MESSAGES` or `LANG`, then the system language: Chinese systems get Chinese, everything else gets English. Choose one with `cxb config language en` or `cxb config language zh`.
+- The rules and continuation prompts cxb sends to Codex, and the `collab` template, use the same language.
+
+### Changed
+
+- On systems that are not set to Chinese, output that used to be Chinese is now English. Run `cxb config language zh` to keep Chinese.
+- In JSON output, `modelSource` and `reasoningSource` of `cxb run`, and the event names in `kind` of `cxb show --log`, `--tail`, `--follow` and `--tree`, are now fixed codes such as `thread` and `turnStarted` instead of Chinese text. Scripts that compare the old values need to be updated. Logs written by earlier versions can still be read; text already in them stays Chinese.
+- The skill in the Claude Code plugin is now in English. The installer registers the Chinese or English one to match the language.
+
 ## [0.8.2] - 2026-12-24
 
 This release can archive threads you have not touched for a long time, and fixes a reply that was reported as failed after it had been delivered.

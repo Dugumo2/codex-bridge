@@ -9,6 +9,7 @@
 // Keeping this logic in one place avoids drift between hand-maintained
 // copies.
 
+import { tr } from "./i18n";
 import type {
   JsonRpcMessage,
   JsonRpcRequest,
@@ -370,7 +371,9 @@ export function createRpcEndpoint(opts: RpcEndpointOptions): RpcEndpoint {
     return new Promise<T>((resolve, reject) => {
       const limit = requestOpts?.timeoutMs ?? requestTimeout;
       if (!Number.isFinite(limit) || limit <= 0 || limit > 2_147_483_647) {
-        reject(new RangeError("RPC 请求期限必须是大于 0 且不超过 2147483647 的有限毫秒数"));
+        reject(new RangeError(tr(
+          "RPC 请求期限必须是大于 0 且不超过 2147483647 的有限毫秒数",
+          "An RPC request timeout must be a finite number of milliseconds greater than 0 and at most 2147483647")));
         return;
       }
       if (closed) { reject(new Error("Client is closed")); return; }

@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs, { realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { tr } from "../i18n";
 import { CxbError, CXB_HOME_ENV, type ResolveWorkspace } from "./contracts";
 
 /** 对齐 Rust canonicalize → 去掉开头的 \\?\；UNC 不能还原成普通双反斜杠。 */
@@ -91,7 +92,9 @@ function unixFallbackDirectory(uid: number): string {
 
 function checkFallbackDirectory(directory: string, stats: fs.Stats, uid: number): void {
   if (!stats.isDirectory() || stats.uid !== uid || (stats.mode & 0o777) !== 0o700) {
-    throw new CxbError("LOCAL_ERROR", `Unix 套接字回退目录不安全：${directory}（必须归当前用户所有且权限为 0700）`);
+    throw new CxbError("LOCAL_ERROR", tr(
+      `Unix 套接字回退目录不安全：${directory}（必须归当前用户所有且权限为 0700）`,
+      `The fallback directory for Unix sockets is not safe: ${directory} (it must belong to the current user with mode 0700)`));
   }
 }
 
@@ -110,7 +113,9 @@ export function unixBrokerSocketPath(dataRoot: string, key: string): string {
   try { stats = fs.lstatSync(directory); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw new CxbError("LOCAL_ERROR", `无法检查 Unix 套接字回退目录：${directory}`, { cause: error });
+      throw new CxbError("LOCAL_ERROR", tr(
+        `无法检查 Unix 套接字回退目录：${directory}`,
+        `Cannot check the fallback directory for Unix sockets: ${directory}`), { cause: error });
     }
   }
   if (stats) checkFallbackDirectory(directory, stats, uid);
@@ -135,7 +140,9 @@ export function secureUnixSocketDirectory(socketPath: string, create: boolean): 
       fs.chmodSync(directory, 0o700);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-        throw new CxbError("LOCAL_ERROR", `无法创建 Unix 套接字回退目录：${directory}`, { cause: error });
+        throw new CxbError("LOCAL_ERROR", tr(
+          `无法创建 Unix 套接字回退目录：${directory}`,
+          `Cannot create the fallback directory for Unix sockets: ${directory}`), { cause: error });
       }
     }
   }
@@ -143,7 +150,9 @@ export function secureUnixSocketDirectory(socketPath: string, create: boolean): 
   try { stats = fs.lstatSync(directory); }
   catch (error) {
     if (!create && (error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw new CxbError("LOCAL_ERROR", `无法检查 Unix 套接字回退目录：${directory}`, { cause: error });
+    throw new CxbError("LOCAL_ERROR", tr(
+      `无法检查 Unix 套接字回退目录：${directory}`,
+      `Cannot check the fallback directory for Unix sockets: ${directory}`), { cause: error });
   }
   checkFallbackDirectory(directory, stats, uid);
   return true;
@@ -153,20 +162,22 @@ export const resolveWorkspace: ResolveWorkspace = (dir, env = process.env) => {
   let absolute: string;
   try {
     absolute = resolve(dir);
-    if (!statSync(absolute).isDirectory()) throw new Error("不是目录");
+    if (!statSync(absolute).isDirectory()) throw new Error(tr("不是目录", "not a directory"));
   } catch (cause) {
-    throw new CxbError("USAGE", `工作区目录不存在或不是目录：${dir}`, { cause });
+    throw new CxbError("USAGE", tr(`工作区目录不存在或不是目录：${dir}`, `The workspace directory does not exist or is not a directory: ${dir}`), { cause });
   }
 
   const configured = env[CXB_HOME_ENV];
   let dataRoot: string;
   if (configured) {
-    if (!isAbsolute(configured)) throw new CxbError("USAGE", "CXB_HOME 必须是绝对路径。");
+    if (!isAbsolute(configured)) throw new CxbError("USAGE", tr("CXB_HOME 必须是绝对路径。", "CXB_HOME must be an absolute path."));
     dataRoot = process.platform === "win32" ? configured : physicalPath(configured);
   } else {
     const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME";
     const home = env[homeVariable];
-    if (!home) throw new CxbError("LOCAL_ERROR", `无法确定数据目录：CXB_HOME 和 ${homeVariable} 均未设置。`);
+    if (!home) throw new CxbError("LOCAL_ERROR", tr(
+      `无法确定数据目录：CXB_HOME 和 ${homeVariable} 均未设置。`,
+      `Cannot determine the data directory: neither CXB_HOME nor ${homeVariable} is set.`));
     dataRoot = process.platform === "win32" ? join(home, ".codex-bridge") : physicalPath(`${home}/.codex-bridge`);
   }
 

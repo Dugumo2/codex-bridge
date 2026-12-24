@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::claim::{ClaimToken, TimerKind};
+use crate::i18n::tr;
 use crate::store::{StoreOp, RETENTION_MS};
 use std::collections::HashSet;
 
@@ -20,10 +21,12 @@ struct MetaBudget(usize);
 
 impl std::io::Write for MetaBudget {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_sub(bytes.len())
-            .ok_or_else(|| std::io::Error::other("线程索引元数据序列化后超过 4 KiB"))?;
+        self.0 = self.0.checked_sub(bytes.len()).ok_or_else(|| {
+            std::io::Error::other(tr(
+                "线程索引元数据序列化后超过 4 KiB",
+                "The thread index metadata exceeds 4 KiB when serialized",
+            ))
+        })?;
         Ok(bytes.len())
     }
 

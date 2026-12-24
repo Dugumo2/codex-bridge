@@ -1,6 +1,7 @@
 // src/cxb/stop-thread.ts — `broker/threads/stop` 的调用与错误归类（stop 命令与 rm 的隐式停止共用）。
 // run 的信号清理有自己的写法（只带 runId 停本次运行），不走这里。
 
+import { tr } from "../i18n";
 import { CxbError, rpcFailure, type BrokerRpc, type StopReply } from "./contracts";
 import { bounded } from "./wait-run";
 
@@ -13,7 +14,7 @@ export const STOP_SETTLING_LIMIT_MS = 10_000;
 /** 可取消的等待：取消时同时清掉定时器，不留到点才释放的资源。 */
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const abort = () => { clearTimeout(timer); reject(new CxbError("INTERRUPTED", "停止已取消")); };
+    const abort = () => { clearTimeout(timer); reject(new CxbError("INTERRUPTED", tr("停止已取消", "The stop was cancelled"))); };
     const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve(); }, ms);
     if (signal?.aborted) { abort(); return; }
     signal?.addEventListener("abort", abort, { once: true });
@@ -33,7 +34,7 @@ export async function stopThread(rpc: BrokerRpc, args: { threadId: string; clear
   const params = { ...(args.abandon ? { abandon: true } : {}), threadId: args.threadId, ...(args.clear ? { clear: true } : {}), ...(args.runId ? { runId: args.runId } : {}) };
   for (;;) {
     // 已取消就不再发：停止有副作用，bounded 只能拒绝等待，挡不住已发出的请求。
-    if (opts.signal?.aborted) throw new CxbError("INTERRUPTED", "停止已取消", { id: args.threadId });
+    if (opts.signal?.aborted) throw new CxbError("INTERRUPTED", tr("停止已取消", "The stop was cancelled"), { id: args.threadId });
     try {
       return await bounded(rpc.request<StopReply>("broker/threads/stop", params, { timeoutMs: STOP_TIMEOUT_MS }),
         STOP_TIMEOUT_MS, opts.signal);
@@ -41,7 +42,9 @@ export async function stopThread(rpc: BrokerRpc, args: { threadId: string; clear
       if (error instanceof CxbError && error.code === "INTERRUPTED") throw error;
       // broker 在 40 秒窗口内必回（未确认也回），45 秒没回包是 broker 的问题，不是「停止中」。
       if (error instanceof CxbError && error.code === "TIMEOUT") {
-        throw new CxbError("BROKER_UNAVAILABLE", "broker 未在 45 秒内回复停止请求", { id: args.threadId, cause: error, retryable: true });
+        throw new CxbError("BROKER_UNAVAILABLE", tr(
+          "broker 未在 45 秒内回复停止请求",
+          "The broker did not answer the stop request within 45 seconds"), { id: args.threadId, cause: error, retryable: true });
       }
       const { reason } = rpcFailure(error);
       if (reason === "settling" && Date.now() + STOP_SETTLING_RETRY_MS < deadline) {
@@ -49,15 +52,19 @@ export async function stopThread(rpc: BrokerRpc, args: { threadId: string; clear
         continue;
       }
       if (reason === "joined" || reason === "settling" || reason === "stopping") {
-        throw new CxbError("THREAD_HELD", reason === "joined" ? "线程上的运行属于其他客户端，cxb 不会中断它"
-          : reason === "settling" ? "线程正在判定归属，稍后再试"
+        throw new CxbError("THREAD_HELD", reason === "joined" ? tr(
+          "线程上的运行属于其他客户端，cxb 不会中断它",
+          "The run on this thread belongs to another client; cxb does not interrupt it")
+          : reason === "settling" ? tr("线程正在判定归属，稍后再试", "The thread's attribution is being determined; try again later")
           // 失联 review 的实际执行线程上已有别的运行或停止操作（stop/mod.rs 的 lost 核实）。
-          : "实际执行线程上已有其他运行或停止操作，稍后再试", { id: args.threadId, cause: error, retryable: reason !== "joined" });
+          : tr(
+            "实际执行线程上已有其他运行或停止操作，稍后再试",
+            "The thread that actually executes already has another run or stop in progress; try again later"), { id: args.threadId, cause: error, retryable: reason !== "joined" });
       }
-      if (reason === "runMismatch") throw new CxbError("NOT_FOUND", "指定的运行不是该线程当前的运行", { id: args.threadId, cause: error });
-      if (reason === "shuttingDown") throw new CxbError("BROKER_UNAVAILABLE", "broker 正在关闭", { id: args.threadId, cause: error, retryable: true });
+      if (reason === "runMismatch") throw new CxbError("NOT_FOUND", tr("指定的运行不是该线程当前的运行", "The given run is not the thread's current run"), { id: args.threadId, cause: error });
+      if (reason === "shuttingDown") throw new CxbError("BROKER_UNAVAILABLE", tr("broker 正在关闭", "The broker is shutting down"), { id: args.threadId, cause: error, retryable: true });
       if (error instanceof CxbError) throw error;
-      throw new CxbError("BROKER_UNAVAILABLE", "停止请求失败", { id: args.threadId, cause: error, retryable: true });
+      throw new CxbError("BROKER_UNAVAILABLE", tr("停止请求失败", "The stop request failed"), { id: args.threadId, cause: error, retryable: true });
     }
   }
 }

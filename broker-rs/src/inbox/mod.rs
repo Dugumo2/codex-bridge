@@ -4,6 +4,7 @@ use crate::claim::{
     Action, ClaimToken, ClientRequest, ConnId, HeldRequest, Machine, Operation, RequestContext,
     TimerKey, TimerKind,
 };
+use crate::i18n::tr;
 use crate::{proto, requests, store::StoreOp};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -266,14 +267,23 @@ fn status_event(status: InboxStatus) -> &'static str {
 }
 fn error(reason: &str) -> Value {
     let message = match reason {
-        "notFound" => "事项不存在",
-        "alreadyResolved" => "事项已提交其他答案",
-        "expired" => "事项已过期",
-        "cancelled" => "事项已撤销",
-        "tooManyWaiters" => "等待者数量已达上限",
-        "shuttingDown" => "服务正在关闭",
-        "capacityFull" => "待回应事项容量已满",
-        _ => "提交回答失败",
+        "notFound" => tr("事项不存在", "The item does not exist"),
+        "alreadyResolved" => tr(
+            "事项已提交其他答案",
+            "A different answer was already submitted for the item",
+        ),
+        "expired" => tr("事项已过期", "The item has expired"),
+        "cancelled" => tr("事项已撤销", "The item was withdrawn"),
+        "tooManyWaiters" => tr(
+            "等待者数量已达上限",
+            "The number of waiters has reached its limit",
+        ),
+        "shuttingDown" => tr("服务正在关闭", "The service is shutting down"),
+        "capacityFull" => tr(
+            "待回应事项容量已满",
+            "There is no room for more pending items",
+        ),
+        _ => tr("提交回答失败", "Submitting the answer failed"),
     };
     proto::error_object(-32000, message, Some(json!({"reason":reason})))
 }
@@ -289,7 +299,11 @@ fn reply(to: Recipient, result: Result<Value, Value>, actions: &mut Vec<Action>)
 fn invalid(to: Recipient, actions: &mut Vec<Action>) {
     reply(
         to,
-        Err(proto::error_object(-32602, "请求参数不合法", None)),
+        Err(proto::error_object(
+            -32602,
+            tr("请求参数不合法", "The request parameters are invalid"),
+            None,
+        )),
         actions,
     );
 }
@@ -346,7 +360,11 @@ impl Machine {
             }
             _ => reply(
                 to,
-                Err(proto::error_object(-32601, "未知的待回应事项方法", None)),
+                Err(proto::error_object(
+                    -32601,
+                    tr("未知的待回应事项方法", "Unknown method for pending items"),
+                    None,
+                )),
                 actions,
             ),
         }

@@ -8,6 +8,7 @@
 // result 只在非 JSON 模式写出、resultJson 只在 JSON 模式写出，命令可以两个都调，由模式决定实际输出哪一个。
 
 import { createWriteStream } from "node:fs";
+import { tr } from "../i18n";
 import { CxbError, EXIT, type CxbErrorJson, type ExitCode } from "./contracts";
 
 const DEFAULT_TIMEOUT_MS = 5_000;
@@ -42,7 +43,7 @@ export interface Output {
 function asCxbError(err: unknown): CxbError {
   if (err instanceof CxbError) return err;
   // 未知异常可能把提示词、凭据或路径内容放进 message；默认只给稳定的摘要。
-  return new CxbError("LOCAL_ERROR", "发生本地错误", { cause: err });
+  return new CxbError("LOCAL_ERROR", tr("发生本地错误", "A local error occurred"), { cause: err });
 }
 
 function safeErrorDetails(err: Error): string {
@@ -60,7 +61,7 @@ function safeErrorDetails(err: Error): string {
     const location = line.match(/(?:[\\/]|\bat\s)([\p{L}\p{N}_.-]+\.[cm]?[jt]sx?:\d+:\d+)\)?\s*$/u)?.[1];
     if (location) frames.push(`    at ${location}`);
   }
-  return [`[cxb] 异常类型：${type}`, ...frames].join("\n");
+  return [tr(`[cxb] 异常类型：${type}`, `[cxb] Exception type: ${type}`), ...frames].join("\n");
 }
 
 export function toErrorJson(err: unknown, command: string | null): CxbErrorJson {
@@ -79,7 +80,7 @@ export function toErrorJson(err: unknown, command: string | null): CxbErrorJson 
 
 function validateTimeout(timeoutMs: number): void {
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
-    throw new CxbError("LOCAL_ERROR", "输出与清理期限必须是有效的正整数毫秒数");
+    throw new CxbError("LOCAL_ERROR", tr("输出与清理期限必须是有效的正整数毫秒数", "Output and cleanup timeouts must be positive whole milliseconds"));
   }
 }
 
@@ -108,11 +109,11 @@ function createWriter(stream: NodeJS.WritableStream, name: string, ownedStream: 
     waiters.clear();
   };
   const fail = (cause: unknown) => {
-    failure ??= new OutputError(`${name} 写出失败`, ownedStream, cause);
+    failure ??= new OutputError(tr(`${name} 写出失败`, `Writing to ${name} failed`), ownedStream, cause);
     wake();
   };
   const onClose = () => {
-    if (pending > 0) fail(new CxbError("LOCAL_ERROR", `${name} 在写出完成前关闭`));
+    if (pending > 0) fail(new CxbError("LOCAL_ERROR", tr(`${name} 在写出完成前关闭`, `${name} closed before the write finished`)));
     detach();
   };
   const attach = () => {
@@ -158,7 +159,7 @@ function createWriter(stream: NodeJS.WritableStream, name: string, ownedStream: 
           waiter = resolve;
           waiters.add(resolve);
         });
-        await withDeadline(waiting, timeoutMs, `${name} 写出超时`);
+        await withDeadline(waiting, timeoutMs, tr(`${name} 写出超时`, `Writing to ${name} timed out`));
         // Writable 的 error 事件可能在写回调之后才派发，保留监听到下一轮。
         await new Promise<void>((resolve) => setImmediate(resolve));
         if (failure) throw failure;
@@ -186,8 +187,8 @@ function ownStream(fd: 1 | 2, std: NodeJS.WriteStream): NodeJS.WritableStream {
 export function createOutput(opts: OutputOptions): Output {
   const timeoutMs = opts.flushTimeoutMs ?? DEFAULT_TIMEOUT_MS;
   validateTimeout(timeoutMs);
-  const stdout = createWriter(opts.stdout ?? ownStream(1, process.stdout), "标准输出", opts.stdout === undefined);
-  const stderr = createWriter(opts.stderr ?? ownStream(2, process.stderr), "标准错误输出", opts.stderr === undefined);
+  const stdout = createWriter(opts.stdout ?? ownStream(1, process.stdout), tr("标准输出", "stdout"), opts.stdout === undefined);
+  const stderr = createWriter(opts.stderr ?? ownStream(2, process.stderr), tr("标准错误输出", "stderr"), opts.stderr === undefined);
   const line = (text: string) => text.endsWith("\n") ? text : `${text}\n`;
   const flush = async () => {
     // 一路失败也要等另一路写完，尤其要保证 stderr 的诊断能送达。
@@ -212,10 +213,10 @@ export function createOutput(opts: OutputOptions): Output {
       try {
         serialized = JSON.stringify(obj);
         if (serialized === undefined || !serialized.startsWith("{")) {
-          throw new CxbError("LOCAL_ERROR", "结果必须能序列化为 JSON 对象");
+          throw new CxbError("LOCAL_ERROR", tr("结果必须能序列化为 JSON 对象", "The result must be serializable as a JSON object"));
         }
       } catch (err) {
-        throw new CxbError("LOCAL_ERROR", "结果无法序列化为 JSON 对象", { cause: err });
+        throw new CxbError("LOCAL_ERROR", tr("结果无法序列化为 JSON 对象", "The result cannot be serialized as a JSON object"), { cause: err });
       }
       stdout.write(`${serialized}\n`);
     },
@@ -263,9 +264,9 @@ export function registerSignalHandlers(out: Output, opts: { cleanupTimeoutMs?: n
         Promise.resolve().then(() => callback(signal))));
       callbacks.clear();
       if (results.some((result) => result.status === "rejected")) {
-        throw new CxbError("LOCAL_ERROR", "清理资源失败");
+        throw new CxbError("LOCAL_ERROR", tr("清理资源失败", "Cleaning up resources failed"));
       }
-    })(), timeoutMs, "清理资源超时");
+    })(), timeoutMs, tr("清理资源超时", "Cleaning up resources timed out"));
     return cleanupPromise;
   };
   const report = (err: unknown) => {
@@ -293,7 +294,9 @@ export function registerSignalHandlers(out: Output, opts: { cleanupTimeoutMs?: n
   process.on("SIGTERM", onTerm);
   return {
     registerCleanup: ((callback) => {
-      if (cleanupPromise) throw new CxbError("LOCAL_ERROR", "清理开始后不能再注册回调");
+      if (cleanupPromise) throw new CxbError("LOCAL_ERROR", tr(
+        "清理开始后不能再注册回调",
+        "No more callbacks can be registered once cleanup has started"));
       callbacks.add(callback);
       return () => { callbacks.delete(callback); };
     }) satisfies RegisterCleanup,

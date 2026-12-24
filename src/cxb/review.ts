@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { getDefaultBranch } from "../git";
 import { CxbError, type ServerRequestDeps } from "./contracts";
 import type { CommandContext, CommandHandler } from "./main";
@@ -8,12 +9,14 @@ export function reviewPlan(ctx: CommandContext): ExecutionPlan {
   let mode = options.mode ?? "pr";
   const instructions = positional.join(" ");
   if (positional.length) {
-    if (explicit.has("mode") && mode !== "custom") throw new CxbError("USAGE", "此审查模式不接受位置说明");
+    if (explicit.has("mode") && mode !== "custom") throw new CxbError("USAGE", tr(
+      "此审查模式不接受位置说明",
+      "This review mode does not take positional instructions"));
     mode = "custom";
   }
-  if (mode === "custom" && !instructions.trim()) throw new CxbError("USAGE", "custom 审查需要说明");
-  if ((options.ref && mode !== "commit") || (options.base && mode !== "pr")) throw new CxbError("USAGE", "审查引用与模式不匹配");
-  if (options.goal || options.budget !== undefined) throw new CxbError("USAGE", "审查不接受目标或预算");
+  if (mode === "custom" && !instructions.trim()) throw new CxbError("USAGE", tr("custom 审查需要说明", "A custom review needs instructions"));
+  if ((options.ref && mode !== "commit") || (options.base && mode !== "pr")) throw new CxbError("USAGE", tr("审查引用与模式不匹配", "The review ref does not match the mode"));
+  if (options.goal || options.budget !== undefined) throw new CxbError("USAGE", tr("审查不接受目标或预算", "A review does not take a goal or budget"));
   const ref = mode === "commit" ? options.ref ?? "HEAD" : null;
   const base = mode === "pr" ? options.base ?? getDefaultBranch(ctx.workspace.root) : null;
   const target = mode === "custom" ? { type: "custom", instructions }

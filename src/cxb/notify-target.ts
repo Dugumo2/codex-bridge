@@ -1,13 +1,14 @@
 // 主动推送目标解析：全仓只有这里读取 Claude Code 交给 Bash 的两个信箱变量值。
+import { tr } from "../i18n";
 import type { NotifyDetachParam, NotifyStatus } from "./contracts";
 
 export const NOTIFY_REASONS = Object.freeze({
-  off: "开关关闭",
-  missingSocket: "缺少 CLAUDE_CODE_MESSAGING_SOCKET",
-  missingToken: "缺少 CLAUDE_CODE_MESSAGING_TOKEN",
-  badEndpoint: "地址格式不符",
-  badToken: "令牌格式不符",
-  brokerUnsupported: "broker 不支持推送",
+  off: tr("开关关闭", "turned off"),
+  missingSocket: tr("缺少 CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_SOCKET is missing"),
+  missingToken: tr("缺少 CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_MESSAGING_TOKEN is missing"),
+  badEndpoint: tr("地址格式不符", "the address format is not valid"),
+  badToken: tr("令牌格式不符", "the token format is not valid"),
+  brokerUnsupported: tr("broker 不支持推送", "the broker does not support notifications"),
 });
 
 export interface NotifyTarget { endpoint: string; token: string }
@@ -59,7 +60,9 @@ export function handoverNotifyFields(resolution: NotifyResolution, echo: "regist
 
 /** run 的文本提醒：off 保持基线输出不加行。 */
 export function handoverNotifyNotice(fields: NotifyOutputFields): string | null {
-  if (fields.notify === "registered") return "推送：已登记";
-  if (fields.notify === "unavailable") return `推送：不可用（${fields.notifyReason ?? NOTIFY_REASONS.brokerUnsupported}）`;
+  if (fields.notify === "registered") return tr("推送：已登记", "Notification: registered");
+  if (fields.notify === "unavailable") return tr(
+    `推送：不可用（${fields.notifyReason ?? NOTIFY_REASONS.brokerUnsupported}）`,
+    `Notification: unavailable (${fields.notifyReason ?? NOTIFY_REASONS.brokerUnsupported})`);
   return null;
 }

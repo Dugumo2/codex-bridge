@@ -1,5 +1,6 @@
 //! 先启用 stderr；文件日志在 store 有期限的初始化成功后才接入。
 
+use crate::i18n::trf;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
@@ -71,7 +72,12 @@ fn build_file(workspace: &Path) -> Result<RollingFileAppender, String> {
         .filename_suffix("log")
         .max_log_files(crate::store::BROKER_LOG_DAYS)
         .build(workspace.join("logs"))
-        .map_err(|error| format!("创建文件日志失败：{error}"))
+        .map_err(|error| {
+            trf!(
+                "创建文件日志失败：{error}",
+                "Creating the log file failed: {error}"
+            )
+        })
 }
 
 pub(crate) fn install_file(file: Option<RollingFileAppender>) {

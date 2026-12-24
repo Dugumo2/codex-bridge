@@ -5,6 +5,7 @@
 use super::tree::TREE_VERIFY_MS;
 use crate::claim::status_read::{StatusCaller, StatusDone, StatusQuery, StatusResult};
 use crate::claim::{Action, ClaimToken, Machine, Operation, RequestContext, TimerKey, TimerKind};
+use crate::i18n::{tr, trf};
 use crate::relations::{RelationKind, MAX_DEPTH};
 use crate::runs::{LateTurnOutcome, LateTurnStop};
 use serde_json::{json, Value};
@@ -299,7 +300,7 @@ impl Machine {
             &run,
             thread,
             turn,
-            format!("确认停止后线程 {thread} 又自动开了一轮 {turn}（根轮 {root}），已发出补停"),
+            trf!("确认停止后线程 {thread} 又自动开了一轮 {turn}（根轮 {root}），已发出补停", "after the stop was confirmed, thread {thread} started another turn {turn} by itself (root turn {root}); a stop was sent"),
             actions,
         );
     }
@@ -394,7 +395,7 @@ impl Machine {
             let message = error
                 .get("message")
                 .and_then(Value::as_str)
-                .unwrap_or("未知错误");
+                .unwrap_or(tr("未知错误", "unknown error"));
             let message = super::diagnostics::issue_message(message)
                 .chars()
                 .take(MAX_INTERRUPT_ERROR_CHARS)
@@ -404,7 +405,10 @@ impl Machine {
                 thread,
                 turn,
                 LateTurnOutcome::Unconfirmed,
-                Some(format!("中断失败：{message}")),
+                Some(trf!(
+                    "中断失败：{message}",
+                    "interrupting failed: {message}"
+                )),
                 actions,
             );
         }
@@ -489,7 +493,13 @@ impl Machine {
                     &thread,
                     &turn,
                     LateTurnOutcome::Unconfirmed,
-                    Some("15 秒后本轮仍在进行".into()),
+                    Some(
+                        tr(
+                            "15 秒后本轮仍在进行",
+                            "the turn was still in progress after 15 seconds",
+                        )
+                        .into(),
+                    ),
                     actions,
                 ),
             StatusResult::Active(_) => {
@@ -506,7 +516,7 @@ impl Machine {
                         &thread,
                         &turn,
                         LateTurnOutcome::Unconfirmed,
-                        Some("线程仍在活动，未能核实本轮已结束".into()),
+                        Some(tr("线程仍在活动，未能核实本轮已结束", "the thread is still active; the end of this turn could not be verified").into()),
                         actions,
                     );
                 } else {
@@ -533,7 +543,10 @@ impl Machine {
                 &thread,
                 &turn,
                 LateTurnOutcome::Unconfirmed,
-                Some(format!("核实失败：{reason:?}")),
+                Some(trf!(
+                    "核实失败：{reason:?}",
+                    "verification failed: {reason:?}"
+                )),
                 actions,
             ),
             _ => self.stop_guard_settle(
@@ -541,7 +554,13 @@ impl Machine {
                 &thread,
                 &turn,
                 LateTurnOutcome::Unconfirmed,
-                Some("核实失败：结果不适用".into()),
+                Some(
+                    tr(
+                        "核实失败：结果不适用",
+                        "verification failed: the result does not apply",
+                    )
+                    .into(),
+                ),
                 actions,
             ),
         }
@@ -596,11 +615,11 @@ impl Machine {
         }
         let text = match outcome {
             LateTurnOutcome::Stopped => {
-                format!("确认停止后线程 {thread} 又自动开了一轮 {turn}，已补停")
+                trf!("确认停止后线程 {thread} 又自动开了一轮 {turn}，已补停", "after the stop was confirmed, thread {thread} started another turn {turn} by itself; it was stopped as well")
             }
-            LateTurnOutcome::Unconfirmed => format!(
-                "确认停止后线程 {thread} 又自动开了一轮 {turn}，补停未确认（{}）",
-                reason.as_deref().unwrap_or("原因未知")
+            LateTurnOutcome::Unconfirmed => trf!(
+                "确认停止后线程 {thread} 又自动开了一轮 {turn}，补停未确认（{}）", "after the stop was confirmed, thread {thread} started another turn {turn} by itself; it is not confirmed as stopped ({})",
+                reason.as_deref().unwrap_or(tr("原因未知", "reason unknown"))
             ),
             LateTurnOutcome::Stopping => return,
         };
@@ -643,7 +662,7 @@ impl Machine {
                 &thread,
                 &turn,
                 LateTurnOutcome::Unconfirmed,
-                Some("看守已解除".into()),
+                Some(tr("看守已解除", "the watch was lifted").into()),
                 actions,
             );
         }
@@ -686,7 +705,7 @@ impl Machine {
                     &thread,
                     &turn,
                     LateTurnOutcome::Unconfirmed,
-                    Some("broker 关闭".into()),
+                    Some(tr("broker 关闭", "the broker shut down").into()),
                     actions,
                 );
             }
@@ -728,7 +747,7 @@ impl Machine {
                     thread,
                     &turn,
                     LateTurnOutcome::Unconfirmed,
-                    Some("线程已遗忘".into()),
+                    Some(tr("线程已遗忘", "the thread was forgotten").into()),
                     actions,
                 );
             }

@@ -13,6 +13,7 @@
 //!   避免「cleanup 等桥接线程、桥接线程等读半释放」的互等；
 //! - 入站队列与私有档一致（rpc 的入站 mpsc），单条受 [`MAX_MESSAGE_BYTES`] 约束，不另设总量。
 
+use crate::i18n::{tr, trf};
 use std::future::Future;
 use std::time::Duration;
 
@@ -76,7 +77,10 @@ where
         Ok((socket, _)) => socket,
         Err(error) => {
             cleanup.finish().await;
-            return Err(format!("WebSocket 握手失败：{error}"));
+            return Err(trf!(
+                "WebSocket 握手失败：{error}",
+                "WebSocket handshake failed: {error}"
+            ));
         }
     };
     let (sink, mut source) = socket.split();
@@ -104,7 +108,11 @@ where
                             Err(error) => {
                                 tracing::warn!(%error, "不是 UTF-8 的 WebSocket 二进制消息，报告观察缺口");
                                 rpc::Inbound::ObservationGap(
-                                    "WebSocket 二进制消息不是 UTF-8".into(),
+                                    tr(
+                                        "WebSocket 二进制消息不是 UTF-8",
+                                        "A binary WebSocket message is not UTF-8",
+                                    )
+                                    .into(),
                                 )
                             }
                         }
@@ -167,7 +175,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> MessageWriter for WsWri
             .expect("写半尚未释放")
             .send(Message::Text(text.into()))
             .await
-            .map_err(|error| format!("写入 WebSocket 失败：{error}"))
+            .map_err(|error| {
+                trf!(
+                    "写入 WebSocket 失败：{error}",
+                    "Writing to the WebSocket failed: {error}"
+                )
+            })
     }
 }
 
@@ -214,7 +227,10 @@ pub(super) struct StartupGuard(pub Option<ClientHandle>);
 impl Drop for StartupGuard {
     fn drop(&mut self) {
         if let Some(client) = self.0.take() {
-            client.fail("共享 app-server 初始化已取消");
+            client.fail(tr(
+                "共享 app-server 初始化已取消",
+                "Initializing the shared app-server was cancelled",
+            ));
         }
     }
 }

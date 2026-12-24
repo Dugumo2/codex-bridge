@@ -331,7 +331,7 @@ fn open_consumes_only_own_meta_and_uses_injected_clock() {
     assert_eq!(index_puts(&actions), 1);
     assert_eq!(m.latest_run("线程").unwrap().run_id, "运行");
     assert_eq!(m.run_snapshot("运行").unwrap()["turnsTotal"], 0);
-    assert!(actions.iter().any(|a| matches!(a, Action::Store(StoreOp::AppendLog { lines, .. }) if lines[0].starts_with("1970-01-01T00:00:01.000Z 运行 运行开始"))));
+    assert!(actions.iter().any(|a| matches!(a, Action::Store(StoreOp::AppendLog { lines, .. }) if lines[0].starts_with("1970-01-01T00:00:01.000Z 运行 runStarted"))));
     assert!(open(&mut m, "运行", "线程").is_empty());
 }
 

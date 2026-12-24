@@ -1,5 +1,6 @@
 //! Unix 诊断代运行：诊断程序自成进程组，收尾时结束整组。
 
+use crate::i18n::{tr, trf};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -14,7 +15,11 @@ fn validate_nul(args: &DiagArgs) -> Result<(), String> {
         .iter()
         .any(|value| value.as_os_str().as_bytes().contains(&0))
     {
-        return Err("程序路径或参数含空字符".into());
+        return Err(tr(
+            "程序路径或参数含空字符",
+            "The program path or arguments contain null characters",
+        )
+        .into());
     }
     Ok(())
 }
@@ -30,7 +35,11 @@ fn exit_outcome(status: ExitStatus) -> Result<Outcome, String> {
             exit_code: 128 + signal as u32,
         });
     }
-    Err("诊断进程退出状态不可识别".into())
+    Err(tr(
+        "诊断进程退出状态不可识别",
+        "The diagnostic process's exit status is not recognizable",
+    )
+    .into())
 }
 
 fn kill_process_group_error(error: std::io::Error) -> Result<(), String> {
@@ -39,7 +48,10 @@ fn kill_process_group_error(error: std::io::Error) -> Result<(), String> {
     if error.raw_os_error() == Some(libc::ESRCH) || already_fatal {
         Ok(())
     } else {
-        Err(format!("终止诊断进程组失败：{error}"))
+        Err(trf!(
+            "终止诊断进程组失败：{error}",
+            "Ending the diagnostic process group failed: {error}"
+        ))
     }
 }
 
@@ -62,8 +74,9 @@ fn install_terminate_handlers() -> Result<(), String> {
     let handler = request_terminate as extern "C" fn(libc::c_int) as libc::sighandler_t;
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         if unsafe { libc::signal(signal, handler) } == libc::SIG_ERR {
-            return Err(format!(
+            return Err(trf!(
                 "登记终止信号失败：{}",
+                "Registering termination signals failed: {}",
                 std::io::Error::last_os_error()
             ));
         }
@@ -94,11 +107,20 @@ fn reap_child(child: &mut Child, deadline: Instant) -> Result<ExitStatus, String
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    return Err("诊断主进程收尾超过 2 秒".into());
+                    return Err(tr(
+                        "诊断主进程收尾超过 2 秒",
+                        "The main diagnostic process took more than 2 seconds to finish",
+                    )
+                    .into());
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(error) => return Err(format!("读取诊断进程收尾失败：{error}")),
+            Err(error) => {
+                return Err(trf!(
+                    "读取诊断进程收尾失败：{error}",
+                    "Reading how the diagnostic process finished failed: {error}"
+                ))
+            }
         }
     }
 }
@@ -109,11 +131,20 @@ fn wait_group_empty(pgid: libc::pid_t, deadline: Instant) -> Result<(), String> 
             Ok(false) => return Ok(()),
             Ok(true) => {
                 if Instant::now() >= deadline {
-                    return Err("诊断进程组收尾超过 2 秒".into());
+                    return Err(tr(
+                        "诊断进程组收尾超过 2 秒",
+                        "The diagnostic process group took more than 2 seconds to finish",
+                    )
+                    .into());
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(error) => return Err(format!("查询诊断进程组收尾失败：{error}")),
+            Err(error) => {
+                return Err(trf!(
+                    "查询诊断进程组收尾失败：{error}",
+                    "Querying how the diagnostic process group finished failed: {error}"
+                ))
+            }
         }
     }
 }
@@ -137,10 +168,13 @@ enum Ended {
 
 pub(super) fn execute(args: &DiagArgs) -> Result<Outcome, String> {
     validate_nul(args)?;
-    let program = args
-        .command
-        .first()
-        .ok_or_else(|| "诊断命令不能为空".to_owned())?;
+    let program = args.command.first().ok_or_else(|| {
+        tr(
+            "诊断命令不能为空",
+            "The diagnostic command must not be empty",
+        )
+        .to_owned()
+    })?;
     install_terminate_handlers()?;
     let mut command = Command::new(program);
     command
@@ -149,9 +183,12 @@ pub(super) fn execute(args: &DiagArgs) -> Result<Outcome, String> {
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .process_group(0);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("创建诊断进程失败：{error}"))?;
+    let mut child = command.spawn().map_err(|error| {
+        trf!(
+            "创建诊断进程失败：{error}",
+            "Creating the diagnostic process failed: {error}"
+        )
+    })?;
     let pgid = child.id() as libc::pid_t;
     let deadline = Instant::now() + Duration::from_millis(args.timeout_ms);
     let ended = loop {
@@ -166,7 +203,12 @@ pub(super) fn execute(args: &DiagArgs) -> Result<Outcome, String> {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(error) => break Ended::Failed(format!("等待诊断进程失败：{error}")),
+            Err(error) => {
+                break Ended::Failed(trf!(
+                    "等待诊断进程失败：{error}",
+                    "Waiting for the diagnostic process failed: {error}"
+                ))
+            }
         }
     };
     // 正常退出同样要结束后代；先确认进程组归零，再允许发布状态。
@@ -174,7 +216,7 @@ pub(super) fn execute(args: &DiagArgs) -> Result<Outcome, String> {
     match ended {
         Ended::Exited => exit_outcome(status),
         Ended::Timeout => Ok(Outcome::Timeout),
-        Ended::Terminated => Err("调用方已终止诊断".into()),
+        Ended::Terminated => Err(tr("调用方已终止诊断", "The caller ended the diagnosis").into()),
         Ended::Failed(reason) => Err(reason),
     }
 }

@@ -4,6 +4,21 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。英文版见 [CHANGELOG.md](CHANGELOG.md)。
 
+## [0.8.3] - 2026-12-24
+
+cxb 现在除了中文，也能用英文。
+
+### 新增
+
+- 命令、帮助、报错、推送、运行日志、安装脚本和技能都有中英文两种。先看 `language` 设置，再看 `LC_ALL`、`LC_MESSAGES`、`LANG`，最后看系统语言：系统是中文就用中文，其余用英文。用 `cxb config language zh` 或 `cxb config language en` 指定。
+- cxb 写给 Codex 的规则和续跑说明，以及 `collab` 模板，跟着同一种语言。
+
+### 变更
+
+- 系统语言不是中文时，原来的中文输出会变成英文；想继续用中文，运行 `cxb config language zh`。
+- JSON 输出里，`cxb run` 的 `modelSource`、`reasoningSource`，以及 `cxb show --log`、`--tail`、`--follow`、`--tree` 的事件名 `kind`，从中文改成了固定代号，如 `thread`、`turnStarted`。拿旧值做比较的脚本需要跟着改。以前版本写的日志照常可读，里面已有的文字仍是中文。
+- Claude Code 插件里的技能改为英文版；安装脚本按语言注册中文版或英文版。
+
 ## [0.8.2] - 2026-12-24
 
 本版可以自动归档很久没动的对话，并修正回答已送达却报失败的问题。

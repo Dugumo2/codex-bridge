@@ -1,5 +1,6 @@
 //! 生命周期的专用单次存储票据；终结失败后绝不重试同一版本。
 use super::{disk::read_envelope_limited, disk::Disk, purge::RunHeader, StoreError};
+use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -324,7 +325,11 @@ impl Disk {
             }
             bytes += entry.metadata()?.len();
             if bytes > super::load::MAX_INITIALIZATION_BYTES {
-                return Err(std::io::Error::other("运行头扫描超过字节预算").into());
+                return Err(std::io::Error::other(tr(
+                    "运行头扫描超过字节预算",
+                    "Scanning run headers exceeded the byte budget",
+                ))
+                .into());
             }
             if let Some(header) = read_envelope_limited::<RunHeader>(
                 &entry.path(),
@@ -345,7 +350,11 @@ impl Disk {
         match &work.kind {
             WorkKind::Write { version, file } => {
                 if *version <= self.lifecycle_version {
-                    return Err(std::io::Error::other("拒绝过期生命周期版本").into());
+                    return Err(std::io::Error::other(tr(
+                        "拒绝过期生命周期版本",
+                        "An outdated lifecycle version was refused",
+                    ))
+                    .into());
                 }
                 self.lifecycle_version = *version;
                 self.write_json(
@@ -363,7 +372,7 @@ impl Disk {
             }
             WorkKind::ReadRun(id) => {
                 if !super::queue::valid_id(id) {
-                    return Err(std::io::Error::other("运行编号无效").into());
+                    return Err(std::io::Error::other(tr("运行编号无效", "Invalid run ID")).into());
                 }
                 let record = read_envelope_limited::<crate::runs::RunRecord>(
                     &self.dir.join(super::run_file(id)),

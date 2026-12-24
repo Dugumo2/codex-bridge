@@ -10,6 +10,7 @@
 //! - epoch：启动时读 broker.json 的 epoch 加一写回；之后写任何状态文件前读出目标文件外壳的 epoch，
 //!   比自己大就放弃写，发 [`StoreEvent::Superseded`]，由 core 关闭。
 
+use crate::i18n::trf;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -132,13 +133,13 @@ pub struct Loaded {
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    #[error("无法确定数据目录：{0}")]
+    #[error("{}", trf!("无法确定数据目录：{}", "Cannot determine the data directory: {}", .0))]
     NoHome(String),
-    #[error("数据目录读写失败：{0}")]
+    #[error("{}", trf!("数据目录读写失败：{}", "Reading or writing the data directory failed: {}", .0))]
     Io(#[from] std::io::Error),
-    #[error("已有更新的 broker（{file} 的 epoch 更大），本进程不再写入")]
+    #[error("{}", trf!("已有更新的 broker（{} 的 epoch 更大），本进程不再写入", "A newer broker exists (the epoch in {} is higher); this process no longer writes", .file))]
     Superseded { file: String },
-    #[error("打开数据目录超时（{0:?}），本次不写盘")]
+    #[error("{}", trf!("打开数据目录超时（{:?}），本次不写盘", "Opening the data directory timed out ({:?}); nothing will be written this time", .0))]
     Timeout(Duration),
 }
 
@@ -155,7 +156,12 @@ fn data_root_from(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Pa
     get(home)
         .filter(|value| !value.is_empty())
         .map(|value| PathBuf::from(value).join(".codex-bridge"))
-        .ok_or_else(|| StoreError::NoHome(format!("{HOME_ENV} 和 {home} 均未设置")))
+        .ok_or_else(|| {
+            StoreError::NoHome(trf!(
+                "{HOME_ENV} 和 {home} 均未设置",
+                "neither {HOME_ENV} nor {home} is set"
+            ))
+        })
 }
 
 /// `<root>/workspaces/<sha256(规范化 cwd) 前 16 位>`。

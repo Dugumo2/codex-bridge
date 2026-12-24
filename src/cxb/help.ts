@@ -1,9 +1,10 @@
-// src/cxb/help.ts — 由 args.ts 的选项表生成中文帮助，保证帮助与解析规则一致；每行不超过 100 显示列。
+// src/cxb/help.ts — 由 args.ts 的选项表生成帮助，保证帮助与解析规则一致；每行不超过 100 显示列。
 
+import { tr } from "../i18n";
 import { COMMANDS, GLOBAL_OPTIONS, type CommandName, type OptionSpec } from "./args";
 import { CxbError } from "./contracts";
 
-/** 中文按两列保守折行，保持帮助在 100 列终端中可读。 */
+/** 中文按两列计、可在任意字间折行；英文单词整个移到下一行。每行不超过 100 列。 */
 function wrap(line: string): string[] {
   const lines: string[] = [];
   let current = "";
@@ -11,9 +12,12 @@ function wrap(line: string): string[] {
   for (const char of line) {
     const width = char.codePointAt(0)! > 0xff ? 2 : 1;
     if (columns + width > 100) {
-      lines.push(current);
-      current = "    ";
-      columns = 4;
+      const word = /[!-~]/.test(char) ? /[!-~]+$/.exec(current)?.[0] ?? "" : "";
+      const head = current.slice(0, current.length - word.length).trimEnd();
+      lines.push(head || current);
+      current = head ? `    ${word}` : "    ";
+      columns = current.length;
+      if (char === " ") continue;
     }
     current += char;
     columns += width;
@@ -33,23 +37,37 @@ function optionLines(options: readonly OptionSpec[]): string[] {
 export function renderHelp(command: CommandName | null = null): string {
   const lines: string[] = [];
   if (command === null) {
-    lines.push("cxb：Codex 协作命令行", "", "用法：cxb <命令> [选项] [--] [位置参数 ...]", "", "命令：");
+    lines.push(tr("cxb：Codex 协作命令行", "cxb: command line for working with Codex"), "", tr(
+      "用法：cxb <命令> [选项] [--] [位置参数 ...]",
+      "Usage: cxb <command> [options] [--] [arguments ...]"), "", tr("命令：", "Commands:"));
     for (const [name, spec] of Object.entries(COMMANDS)) lines.push(`  ${name}  ${spec.description}`);
-    lines.push("", "全局选项（适用命令见各命令帮助）：", ...optionLines(GLOBAL_OPTIONS));
+    lines.push("", tr("全局选项（适用命令见各命令帮助）：", "Global options (see each command's help for the ones that apply):"), ...optionLines(GLOBAL_OPTIONS));
   } else {
-    if (!Object.hasOwn(COMMANDS, command)) throw new CxbError("USAGE", "未知命令；请用 cxb --help 查看可用命令。");
+    if (!Object.hasOwn(COMMANDS, command)) throw new CxbError("USAGE", tr(
+      "未知命令；请用 cxb --help 查看可用命令。",
+      "Unknown command; run cxb --help to see the available ones."));
     const spec = COMMANDS[command];
-    lines.push(`cxb ${command}：${spec.description}`, "", "用法：", ...spec.usage.map((line) => `  ${line}`));
-    lines.push("", "通用选项：", ...optionLines(GLOBAL_OPTIONS.filter((o) => spec.globals.some((key) => key === o.key))));
-    if (spec.options.length) lines.push("", "命令选项：", ...optionLines(spec.options));
-    lines.push("", "规则：", ...spec.rules.map((line) => `  ${line}`));
+    lines.push(tr(`cxb ${command}：${spec.description}`, `cxb ${command}: ${spec.description}`), "", tr("用法：", "Usage:"), ...spec.usage.map((line) => `  ${line}`));
+    lines.push("", tr("通用选项：", "Common options:"), ...optionLines(GLOBAL_OPTIONS.filter((o) => spec.globals.some((key) => key === o.key))));
+    if (spec.options.length) lines.push("", tr("命令选项：", "Command options:"), ...optionLines(spec.options));
+    lines.push("", tr("规则：", "Rules:"), ...spec.rules.map((line) => `  ${line}`));
   }
-  lines.push("", "全局选项可放在命令前或后；命令专属选项放在命令后。",
-    "--名称=值 与 --名称 值 等价；-- 后的所有内容作为位置参数。",
-    "--timeout 不可重复；model/reasoning/sandbox/approval 后值覆盖，并在 -v 下告警。",
-    "其余带值选项和命令开关不可重复；通用布尔开关可重复。",
-    "默认结果写标准输出；过程与告警写标准错误。-v 表示详细输出，不表示版本。",
-    "--help 与 --version 跳过执行参数的必填与组合校验；未知选项或非法值仍报错。",
-    "使用 cxb <命令> --help 查看详细帮助。");
+  lines.push("", tr(
+    "全局选项可放在命令前或后；命令专属选项放在命令后。",
+    "Global options may come before or after the command; command options come after it."),
+    tr(
+      "--名称=值 与 --名称 值 等价；-- 后的所有内容作为位置参数。",
+      "--name=value and --name value are equivalent; everything after -- is a positional argument."),
+    tr(
+      "--timeout 不可重复；model/reasoning/sandbox/approval 后值覆盖，并在 -v 下告警。",
+      "--timeout cannot be repeated; for model/reasoning/sandbox/approval the last value wins, with a warning under -v."),
+    tr("其余带值选项和命令开关不可重复；通用布尔开关可重复。", "Other options with values and command switches cannot be repeated; common switches can."),
+    tr(
+      "默认结果写标准输出；过程与告警写标准错误。-v 表示详细输出，不表示版本。",
+      "Results go to stdout; progress and warnings go to stderr. -v means verbose, not version."),
+    tr(
+      "--help 与 --version 跳过执行参数的必填与组合校验；未知选项或非法值仍报错。",
+      "--help and --version skip the checks for required arguments and combinations; unknown options and invalid values are still errors."),
+    tr("使用 cxb <命令> --help 查看详细帮助。", "Run cxb <command> --help for details."));
   return lines.flatMap(wrap).join("\n") + "\n";
 }

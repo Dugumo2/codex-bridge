@@ -4,6 +4,7 @@
 //! 通知 `{method,params?}`，响应 `{id,result}` 或 `{id,error}`。
 //! 透传部分一律保留为 `serde_json::Value`，只解析路由需要的字段。
 
+use crate::i18n::{tr, trf};
 use serde_json::{json, Map, Value};
 
 /// JSON-RPC 错误码。app-server 返回的错误码与 detail 原样透传，不在此列。
@@ -124,15 +125,15 @@ pub fn oversize_reply_error(
     data.insert("limit".into(), json!(limit));
     let message = match reply {
         UpstreamReply::Result => {
-            let base = "上游已返回结果，但正文超过 10 MiB 已丢弃；业务结果未知，不要盲目重试，请改用分页或只读元数据的接口确认";
+            let base = tr("上游已返回结果，但正文超过 10 MiB 已丢弃；业务结果未知，不要盲目重试，请改用分页或只读元数据的接口确认", "Upstream returned a result, but its body exceeded 10 MiB and was dropped. The outcome is unknown: do not retry blindly; check it through an interface that returns pages or only metadata");
             if method == "thread/fork" {
                 data.insert("effect".into(), json!("threadCreated"));
                 let find = if attach_to_source {
-                    "用 `thread/list` 加 `attachedToThreadId`（填源线程号）找到它"
+                    tr("用 `thread/list` 加 `attachedToThreadId`（填源线程号）找到它", "find it with `thread/list` and `attachedToThreadId` (set to the source thread ID)")
                 } else {
-                    "用 `thread/list` 找到它"
+                    tr("用 `thread/list` 找到它", "find it with `thread/list`")
                 };
-                format!("{base}；新线程已创建，重试会再建一个；{find}，再分页读")
+                trf!("{base}；新线程已创建，重试会再建一个；{find}，再分页读", "{base}. A new thread was created and retrying would create another one; {find}, then read it page by page")
             } else {
                 base.to_owned()
             }
@@ -141,7 +142,7 @@ pub fn oversize_reply_error(
             if let Some(code) = upstream_code {
                 data.insert("upstreamCode".into(), json!(code));
             }
-            "上游返回了错误，详情超过上限已丢弃；不代表上游没有产生副作用".to_owned()
+            tr("上游返回了错误，详情超过上限已丢弃；不代表上游没有产生副作用", "Upstream returned an error whose details exceeded the size limit and were dropped; this does not mean upstream had no side effects").to_owned()
         }
     };
     error_object(code::GENERAL_ERROR, message, Some(Value::Object(data)))

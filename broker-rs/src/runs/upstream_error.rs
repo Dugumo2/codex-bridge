@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const MAX_ERROR_BYTES: usize = 4096;
-const REDACTED: &str = "[已隐藏]";
+fn redacted() -> &'static str {
+    crate::i18n::tr("[已隐藏]", "[hidden]")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -327,7 +329,7 @@ fn redact_headers(text: &str) -> String {
                     (value, line.len())
                 };
                 out.push_str(&line[copied..start]);
-                out.push_str(REDACTED);
+                out.push_str(redacted());
                 copied = end;
             }
             out.push_str(&line[copied..]);
@@ -475,7 +477,7 @@ fn replace_spans(text: &str, spans: Vec<(usize, usize)>) -> String {
             continue;
         }
         output.push_str(&text[cursor..start]);
-        output.push_str(REDACTED);
+        output.push_str(redacted());
         cursor = end;
     }
     output.push_str(&text[cursor..]);
@@ -843,7 +845,10 @@ mod tests {
             "Aq9+Q3/aAq9+Q3/aAq9+Q3/aAq9+Q3/a",
         ] {
             let (redacted, truncated) = sanitize(input);
-            assert!(redacted.contains(REDACTED), "{input} => {redacted}");
+            assert!(
+                redacted.contains(super::redacted()),
+                "{input} => {redacted}"
+            );
             assert!(!redacted.contains("abcdef"), "{input} => {redacted}");
             assert!(!truncated);
         }

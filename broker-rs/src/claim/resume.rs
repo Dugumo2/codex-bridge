@@ -15,6 +15,7 @@
 
 use super::status_read::{StatusCaller, StatusQuery, StatusResult};
 use super::*;
+use crate::i18n::tr;
 use crate::runs::{RunLookup, RunState};
 
 /// 续跑失败时 `data.reason` 的取值。-32000：
@@ -137,7 +138,14 @@ fn fail(request: &ClientRequest, reason: &str, actions: &mut Vec<Action>) {
         conn: request.conn,
         message: proto::response_err(
             request.id.clone(),
-            proto::error_object(code, "续跑条件未满足", Some(json!({"reason": reason}))),
+            proto::error_object(
+                code,
+                tr(
+                    "续跑条件未满足",
+                    "The conditions for continuing are not met",
+                ),
+                Some(json!({"reason": reason})),
+            ),
         ),
     });
 }
@@ -214,7 +222,7 @@ impl Machine {
             send_error(
                 &request,
                 code::INVALID_PARAMS,
-                "续跑需要字符串 threadId、fromRunId 和可选布尔值 resumeGoal",
+                tr("续跑需要字符串 threadId、fromRunId 和可选布尔值 resumeGoal", "Continuing needs string threadId and fromRunId, and an optional boolean resumeGoal"),
                 actions,
             );
             return;
@@ -587,7 +595,10 @@ impl Machine {
                 } else {
                     code::GENERAL_ERROR
                 },
-                "续跑条件未满足",
+                tr(
+                    "续跑条件未满足",
+                    "The conditions for continuing are not met",
+                ),
                 Some(json!({"reason": reason})),
             )
         });

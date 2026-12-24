@@ -122,10 +122,21 @@ impl ChildTree {
     /// 纳入刚创建的子进程。Windows 独立 Job 要先加入再恢复挂起的主线程。
     pub fn attach(&mut self, child: &tokio::process::Child) -> Result<(), String> {
         if let Some(job) = &self.job {
-            let pid = child.id().ok_or("子进程已结束")?;
+            let pid = child.id().ok_or(crate::i18n::tr(
+                "子进程已结束",
+                "The child process has ended",
+            ))?;
             // 独立 Job 目前只用于 proxy；错误文案与既有 proxy 启动路径保持一致。
-            job.assign(child.raw_handle().ok_or("子进程已结束")? as isize)
-                .map_err(|error| format!("将 proxy 加入独立 Job 失败：{error}"))?;
+            job.assign(child.raw_handle().ok_or(crate::i18n::tr(
+                "子进程已结束",
+                "The child process has ended",
+            ))? as isize)
+                .map_err(|error| {
+                    crate::i18n::trf!(
+                        "将 proxy 加入独立 Job 失败：{error}",
+                        "Adding the proxy to its separate Job failed: {error}"
+                    )
+                })?;
             resume_suspended(pid)?;
         }
         Ok(())
@@ -173,7 +184,10 @@ impl ChildTree {
 
     /// 记下刚创建的子进程组号。按 `prepare` 创建时，子进程的组号就是它的 PID。
     pub fn attach(&mut self, child: &tokio::process::Child) -> Result<(), String> {
-        let pgid = child.id().ok_or("子进程已结束")? as libc::pid_t;
+        let pgid = child.id().ok_or(crate::i18n::tr(
+            "子进程已结束",
+            "The child process has ended",
+        ))? as libc::pid_t;
         if !self.pgids.contains(&pgid) {
             self.pgids.push(pgid);
         }
@@ -423,27 +437,34 @@ pub fn resume_suspended(pid: u32) -> Result<(), String> {
     use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
-        return Err(format!(
+        return Err(crate::i18n::trf!(
             "获取挂起进程的线程快照失败：{}",
+            "Getting a thread snapshot of the suspended process failed: {}",
             std::io::Error::last_os_error()
         ));
     }
     let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
     entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
     let mut found = unsafe { Thread32First(snapshot, &mut entry) };
-    let mut result = Err("找不到挂起进程的主线程".into());
+    let mut result = Err(crate::i18n::tr(
+        "找不到挂起进程的主线程",
+        "Cannot find the main thread of the suspended process",
+    )
+    .into());
     while found != 0 {
         if entry.th32OwnerProcessID == pid {
             let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
             if thread.is_null() {
-                result = Err(format!(
+                result = Err(crate::i18n::trf!(
                     "打开挂起进程的主线程失败：{}",
+                    "Opening the main thread of the suspended process failed: {}",
                     std::io::Error::last_os_error()
                 ));
             } else {
                 result = if unsafe { ResumeThread(thread) } == u32::MAX {
-                    Err(format!(
+                    Err(crate::i18n::trf!(
                         "恢复挂起进程的主线程失败：{}",
+                        "Resuming the main thread of the suspended process failed: {}",
                         std::io::Error::last_os_error()
                     ))
                 } else {

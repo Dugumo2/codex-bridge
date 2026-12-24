@@ -39,9 +39,9 @@ impl std::fmt::Display for LaunchFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "带脱离标志创建失败（{}），不带脱离标志也失败（{}）",
+            "{}", crate::i18n::trf!("带脱离标志创建失败（{}），不带脱离标志也失败（{}）", "creating it with the breakaway flag failed ({}), and without the flag as well ({})",
             self.with_breakaway, self.without_breakaway
-        )
+        ))
     }
 }
 
@@ -118,7 +118,10 @@ fn wide(value: &OsStr) -> io::Result<Vec<u16>> {
     if result.contains(&0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "路径或参数含有空字符",
+            crate::i18n::tr(
+                "路径或参数含有空字符",
+                "The path or arguments contain null characters",
+            ),
         ));
     }
     result.push(0);
@@ -141,7 +144,10 @@ pub fn command_line(arguments: &[&OsStr]) -> io::Result<Vec<u16>> {
             if unit == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "命令行参数含有空字符",
+                    crate::i18n::tr(
+                        "命令行参数含有空字符",
+                        "The command-line arguments contain null characters",
+                    ),
                 ));
             }
             if unit == b'\\' as u16 {
@@ -405,6 +411,8 @@ mod tests {
                 "1500",
                 "--cwd",
                 r"D:\带 空格\ws",
+                "--language",
+                "zh",
                 "--launched-breakaway",
                 "false"
             ]

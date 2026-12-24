@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { CxbError, type RunResult } from "./contracts";
 import { compareRunCreation, readAllRuns, readRunLogSnapshot, readThreadIndex, type LogLine, type ThreadIndexEntry } from "./ledger";
 import type { CommandContext } from "./main";
@@ -79,14 +80,22 @@ const foldable = (item: TreeLogEvent) =>
 
 export function treeLogLine(item: TreeLogEvent, labels: ReadonlyMap<string, string>, count?: number): string {
   const label = (id: string, shortId?: string | null) => threadLabel(id, shortId ?? labels.get(id));
-  const source = item.sourceRole === "run" ? `根 ${label(item.threadId!, item.shortId)}`
-    : item.sourceRole === "execution" ? `执行 ${label(item.threadId!, item.shortId)}`
-    : item.sourceRole === "subagent" ? `子 ${label(item.threadId!, item.shortId)}${item.parentThreadId ? ` ← ${label(item.parentThreadId)}` : ""}`
-    : item.sourceRole === "log" ? "日志" : "旧执行源未记录";
+  const source = item.sourceRole === "run" ? tr(
+    `根 ${label(item.threadId!, item.shortId)}`,
+    `root ${label(item.threadId!, item.shortId)}`)
+    : item.sourceRole === "execution" ? tr(
+      `执行 ${label(item.threadId!, item.shortId)}`,
+      `execution ${label(item.threadId!, item.shortId)}`)
+    : item.sourceRole === "subagent" ? tr(
+      `子 ${label(item.threadId!, item.shortId)}${item.parentThreadId ? ` ← ${label(item.parentThreadId)}` : ""}`,
+      `sub ${label(item.threadId!, item.shortId)}${item.parentThreadId ? ` ← ${label(item.parentThreadId)}` : ""}`)
+    : item.sourceRole === "log" ? tr("日志", "log") : tr("旧执行源未记录", "execution source not recorded (old format)");
   const text = count !== undefined
-    ? `轮 ${clean(item.turnId ?? "未知")} 观察到子代理活动，${count} 条摘要归属未确认，未计入本运行`
-    : item.attribution === "unconfirmed" ? `[归属未确认] ${item.text}` : item.text;
-  return `${item.ts} [${clean(item.runId ?? "文件")}][${clean(source)}] ${clean(text)}\n`;
+    ? tr(
+      `轮 ${clean(item.turnId ?? "未知")} 观察到子代理活动，${count} 条摘要归属未确认，未计入本运行`,
+      `Turn ${clean(item.turnId ?? "unknown")}: sub-agent activity was observed; the attribution of ${count} summaries is unconfirmed and they are not counted in this run`)
+    : item.attribution === "unconfirmed" ? tr(`[归属未确认] ${item.text}`, `[attribution unconfirmed] ${item.text}`) : item.text;
+  return `${item.ts} [${clean(item.runId ?? tr("文件", "file"))}][${clean(source)}] ${clean(text)}\n`;
 }
 
 /** 沿直接父链逐级上溯，遇缺链或环即止；返回已走过的祖先，近者在前。 */
@@ -116,8 +125,12 @@ function ownsRun(thread: ThreadIndexEntry, above: ThreadIndexEntry[], runs: RunR
 /** 只用于提示：沿直接父链寻找最近具有独立运行的祖先，缺链或环不猜测根线程。 */
 function rootLogHint(chain: ThreadIndexEntry[], runs: RunResult[]): string {
   const root = chain.find((parent, depth) => ownsRun(parent, chain.slice(depth + 1), runs));
-  if (root) return `请使用根线程 ${threadLabel(root.threadId, root.shortId)} 查看树日志`;
-  return "请使用具有独立 cxb 运行的根线程查看树日志（本地血缘缺失或成环，无法定位根线程）";
+  if (root) return tr(
+    `请使用根线程 ${threadLabel(root.threadId, root.shortId)} 查看树日志`,
+    `use root thread ${threadLabel(root.threadId, root.shortId)} to see the tree log`);
+  return tr(
+    "请使用具有独立 cxb 运行的根线程查看树日志（本地血缘缺失或成环，无法定位根线程）",
+    "use a root thread that has its own cxb run to see the tree log (local lineage is missing or circular, so the root thread cannot be located)");
 }
 
 /** 静态树日志全程读本地文件；不查模型在线摘要，不订阅或恢复子线程。 */
@@ -129,7 +142,9 @@ export function showTreeLog(ctx: CommandContext, ref: ThreadRef): 0 {
   // 派生线程（含借用父运行编号的 review 执行线程）的事件写在根线程日志里，读自身日志只会得到空结果。
   if (entry?.parentThreadId && records.length === 0) {
     const chain = ancestors(entry, index);
-    if (!ownsRun(entry, chain, allRuns)) throw new CxbError("USAGE", `该线程是派生子线程，${rootLogHint(chain, allRuns)}`);
+    if (!ownsRun(entry, chain, allRuns)) throw new CxbError("USAGE", tr(
+      `该线程是派生子线程，${rootLogHint(chain, allRuns)}`,
+      `This thread is a derived sub-thread; ${rootLogHint(chain, allRuns)}`));
   }
   const snapshot = ref.shortId ? readRunLogSnapshot(ctx.workspace.workspaceDir, ref.shortId)
     : { lines: null, issues: [{ code: "missingLog" as const }] };
@@ -160,7 +175,9 @@ export function showTreeLog(ctx: CommandContext, ref: ThreadRef): 0 {
       ctx.out.result(treeLogLine(item, labels));
     }
   }
-  if (timeline.coverage.issues.length) ctx.out.notice(`日志仅覆盖保留窗口：${[...new Set(timeline.coverage.issues.map((issue) => issue.code))].join("、")}`);
+  if (timeline.coverage.issues.length) ctx.out.notice(tr(
+    `日志仅覆盖保留窗口：${[...new Set(timeline.coverage.issues.map((issue) => issue.code))].join("、")}`,
+    `The log only covers the retained window: ${[...new Set(timeline.coverage.issues.map((issue) => issue.code))].join(", ")}`));
   ctx.out.resultJson({ ok: true, command: "show", ...ref, tree: true, mode: tail ? "tail" : "log", order: "timestamp",
     items, coverage: timeline.coverage,
     runs: records.map((run) => ({ runId: run.runId, state: run.state, status: run.status, startedAt: run.startedAt })),

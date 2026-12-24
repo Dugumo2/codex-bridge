@@ -4,6 +4,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tr } from "../i18n";
 import { config } from "../config";
 import { createRpcEndpoint } from "../rpc";
 import { RpcError } from "../types";
@@ -51,11 +52,15 @@ export function startAutoArchive(dataRoot: string, out: Output, now = Date.now()
     const days = readUserConfig(dataRoot).values["auto-archive"];
     if (typeof days !== "number") return;
     const mark = readMark(dataRoot);
-    if (mark?.archived) out.notice(`[cxb] 已自动归档 ${mark.archived} 个超过 ${mark.days} 天没动的 Codex 对话（没有删除，可在 Codex 里恢复）`);
+    if (mark?.archived) out.notice(tr(
+      `[cxb] 已自动归档 ${mark.archived} 个超过 ${mark.days} 天没动的 Codex 对话（没有删除，可在 Codex 里恢复）`,
+      `[cxb] Auto-archived ${mark.archived} Codex conversation(s) idle for more than ${mark.days} days (not deleted; you can restore them in Codex)`));
     const due = !mark || now - mark.checkedAt >= DAY_MS;
     if (due || mark.archived) writeMark(dataRoot, { checkedAt: due ? now : mark.checkedAt });
     if (due) launch(dataRoot, days);
-  } catch (error) { out.progress(`[cxb] 自动归档没有启动：${error instanceof Error ? error.message : String(error)}`); }
+  } catch (error) { out.progress(tr(
+    `[cxb] 自动归档没有启动：${error instanceof Error ? error.message : String(error)}`,
+    `[cxb] Auto-archive did not start: ${error instanceof Error ? error.message : String(error)}`)); }
 }
 
 function launchWorker(dataRoot: string, days: number): void {
@@ -69,11 +74,11 @@ export async function runAutoArchiveWorker(dataRoot: string, days: number): Prom
   const child = Bun.spawn([codex, "app-server"], { stdin: "pipe", stdout: "pipe", stderr: "ignore", windowsHide: true });
   let exited = false;
   const endpoint = createRpcEndpoint({
-    label: "codex", requestTimeout: REQUEST_MS, writeFailedPrefix: "写入失败：", log: () => {},
-    send: (data) => { child.stdin.write(data); child.stdin.flush(); }, downReason: () => exited ? "Codex 已退出" : null,
-    overflowReason: "Codex 回包过大", onOverflow: () => {},
+    label: "codex", requestTimeout: REQUEST_MS, writeFailedPrefix: tr("写入失败：", "Write failed: "), log: () => {},
+    send: (data) => { child.stdin.write(data); child.stdin.flush(); }, downReason: () => exited ? tr("Codex 已退出", "Codex has exited") : null,
+    overflowReason: tr("Codex 回包过大", "Codex's reply is too large"), onOverflow: () => {},
   });
-  void child.exited.then(() => { exited = true; endpoint.fail("Codex 已退出"); });
+  void child.exited.then(() => { exited = true; endpoint.fail(tr("Codex 已退出", "Codex has exited")); });
   void (async () => {
     const decoder = new TextDecoder();
     for await (const chunk of child.stdout) endpoint.feed(decoder.decode(chunk, { stream: true }));

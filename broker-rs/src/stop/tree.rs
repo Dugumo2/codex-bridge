@@ -15,6 +15,7 @@ use crate::claim::{
     Action, ClaimToken, ClientRequest, ConnId, Machine, Owner, RequestContext, State, StopReason,
     TimerKey, TimerKind,
 };
+use crate::i18n::tr;
 use crate::proto;
 use crate::relations::{
     Activity, AgentVersion, Authority, DiscoveryCaller, DiscoveryScope, DiscoveryState,
@@ -1455,7 +1456,15 @@ impl Machine {
                 .manage_context(&run)
                 .is_some_and(|c| c.authority == Authority::Revoked)
         {
-            self.tree_cancel(tree_op, "运行已被外部接管或撤权", true, actions);
+            self.tree_cancel(
+                tree_op,
+                tr(
+                    "运行已被外部接管或撤权",
+                    "the run was taken over externally or its authorization was withdrawn",
+                ),
+                true,
+                actions,
+            );
             return;
         }
         self.tree_collect_discovery(tree_op);
@@ -1564,7 +1573,9 @@ impl Machine {
                             missing: Default::default(),
                             complete: false,
                             version: 0,
-                            incomplete_reasons: vec!["发现已取消".into()],
+                            incomplete_reasons: vec![
+                                tr("发现已取消", "discovery was cancelled").into()
+                            ],
                         })
                 });
             let Some(state) = finished else { continue };
@@ -1646,7 +1657,7 @@ impl Machine {
             } else if let Some(r) = result.filter(|r| !r.conflicts.is_empty() && !is_stopped) {
                 conflicts.push(StopConflict {
                     thread: thread.clone(),
-                    reason: r.conflicts.join("；"),
+                    reason: r.conflicts.join(tr("；", "; ")),
                 });
             }
             if result.is_some_and(|r| r.capability_limited) {
@@ -2539,36 +2550,66 @@ impl Machine {
                 || c.joined()
                 || c.settling()
         }) {
-            (false, "根认领已变更或存在共享归属冲突，保留现有认领")
+            (false, tr("根认领已变更或存在共享归属冲突，保留现有认领", "the root claim has changed or there is a shared ownership conflict; the existing claim is kept"))
         } else if terminal && claim.is_none() {
-            (true, "根运行此前已结束，根认领已释放")
+            (
+                true,
+                tr(
+                    "根运行此前已结束，根认领已释放",
+                    "the root run had already ended and its claim was released",
+                ),
+            )
         } else if check.as_ref().is_none_or(|c| !c.ownership) {
-            (false, "根所有权证据不足，保留占用")
+            (
+                false,
+                tr(
+                    "根所有权证据不足，保留占用",
+                    "there is not enough evidence of root ownership; the thread stays held",
+                ),
+            )
         } else if check.as_ref().is_none_or(|c| !c.turn_ended) {
-            (false, "根轮次仍活动或缺少结束证据，保留占用")
+            (false, tr("根轮次仍活动或缺少结束证据，保留占用", "the root turn is still active or there is no evidence that it ended; the thread stays held"))
         } else if self
             .stops
             .changes
             .values()
             .any(|c| c.thread == work.root_thread)
         {
-            (false, "根请求未落定，保留占用")
+            (
+                false,
+                tr(
+                    "根请求未落定，保留占用",
+                    "a root request has not settled; the thread stays held",
+                ),
+            )
         } else if check.as_ref().is_none_or(|c| !c.goal_braked)
             || self
                 .records
                 .get(&work.root_thread)
                 .is_some_and(|r| r.goal_active)
         {
-            (false, "根 goal 尚未确认制动，保留占用")
+            (
+                false,
+                tr(
+                    "根 goal 尚未确认制动，保留占用",
+                    "the root goal is not confirmed as paused; the thread stays held",
+                ),
+            )
         } else if check.as_ref().is_none_or(|c| !c.settled)
             || claim.is_some_and(|c| c.request_pending)
             || self.convergence_root_unsettled(run)
         {
-            (false, "根仍有未落定请求，保留占用")
+            (
+                false,
+                tr(
+                    "根仍有未落定请求，保留占用",
+                    "the root still has unsettled requests; the thread stays held",
+                ),
+            )
         } else if terminal {
-            (false, "根运行已结束但仍有认领，保留占用以免释放其他工作")
+            (false, tr("根运行已结束但仍有认领，保留占用以免释放其他工作", "the root run has ended but still has claims; the thread stays held so that other work is not released"))
         } else {
-            (true, "根轮次已结束且 goal 已制动，提交中断并释放根认领")
+            (true, tr("根轮次已结束且 goal 已制动，提交中断并释放根认领", "the root turn has ended and the goal is paused; the interruption was committed and the root claim released"))
         };
         RootRelease {
             thread: work.root_thread.clone(),
@@ -2662,7 +2703,7 @@ impl Machine {
             super::stop_error(
                 request.clone(),
                 proto::code::INVALID_PARAMS,
-                "--abandon 必须带 --run，不能与 --clear 同用；abandon 必须是布尔值",
+                tr("--abandon 必须带 --run，不能与 --clear 同用；abandon 必须是布尔值", "--abandon needs --run and cannot be combined with --clear; abandon must be a boolean"),
                 None,
                 actions,
             );
@@ -2723,7 +2764,7 @@ impl Machine {
             op.report.children.phase = TreePhase::Unconfirmed;
             op.report.children.cleanup_state = "abandoned".into();
             op.report.children.abandon_reason =
-                Some("用户显式放弃本次树清理责任；可能仍有子代理或命令在运行".into());
+                Some(tr("用户显式放弃本次树清理责任；可能仍有子代理或命令在运行", "the user explicitly gave up responsibility for this tree cleanup; sub-agents or commands may still be running").into());
             op.report.children.abandoned_at = Some(self.clock.now_ms);
             op.report.children.version += 1;
             self.tree_publish(tree_op, actions);
@@ -2926,7 +2967,12 @@ impl Machine {
             return false;
         }
         if kind == ReleaseKind::Joined {
-            self.tree_cancel(tree_op, "根运行改为 joined", false, actions);
+            self.tree_cancel(
+                tree_op,
+                tr("根运行改为 joined", "the root run was changed to joined"),
+                false,
+                actions,
+            );
             return false;
         }
         actions.push(Action::Debug(format!(

@@ -3,6 +3,7 @@
 //! 投递前先把完整帧渲染好；连接与写入各有独立上限，失败不重试，也不读取对端回包。
 
 use super::{validate_endpoint, NotifyTarget, Secret};
+use crate::i18n::tr;
 use serde::Serialize;
 use std::io;
 use std::time::Duration;
@@ -83,13 +84,13 @@ pub enum DeliverFailure {
 impl DeliverFailure {
     pub fn reason(&self) -> &'static str {
         match self {
-            DeliverFailure::InvalidEndpoint => "地址无效",
-            DeliverFailure::NotFound => "信箱不存在",
-            DeliverFailure::Refused => "连接被拒",
-            DeliverFailure::ConnectTimeout => "连接超时",
-            DeliverFailure::WriteFailed => "写入失败",
-            DeliverFailure::WriteTimeout => "写入超时",
-            DeliverFailure::Unsupported => "平台不支持",
+            DeliverFailure::InvalidEndpoint => tr("地址无效", "invalid address"),
+            DeliverFailure::NotFound => tr("信箱不存在", "the inbox does not exist"),
+            DeliverFailure::Refused => tr("连接被拒", "connection refused"),
+            DeliverFailure::ConnectTimeout => tr("连接超时", "connecting timed out"),
+            DeliverFailure::WriteFailed => tr("写入失败", "writing failed"),
+            DeliverFailure::WriteTimeout => tr("写入超时", "writing timed out"),
+            DeliverFailure::Unsupported => tr("平台不支持", "not supported on this platform"),
         }
     }
 }

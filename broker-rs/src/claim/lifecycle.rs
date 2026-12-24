@@ -1,5 +1,6 @@
 //! 与认领、停止并列的生命周期操作；磁盘和网络等待均由票据或事件推进。
 use super::*;
+use crate::i18n::tr;
 use crate::runs::{RunState, StopOutcome};
 use crate::store::{
     lifecycle::{
@@ -136,12 +137,24 @@ fn failure(reason: &str, op: Option<&Pending>, data: Value) -> Value {
             -32000
         },
         match reason {
-            "threadBusy" => "关联线程仍有未结束的工作",
-            "lifecyclePending" => "线程生命周期操作尚未完成",
-            "outcomeUnknown" => "上游请求的结果尚未核实",
-            "storageTimeout" => "存储确认超过期限",
-            "shuttingDown" => "broker 正在关闭",
-            _ => "生命周期存储操作失败",
+            "threadBusy" => tr(
+                "关联线程仍有未结束的工作",
+                "A related thread still has unfinished work",
+            ),
+            "lifecyclePending" => tr(
+                "线程生命周期操作尚未完成",
+                "A lifecycle operation on the thread has not finished",
+            ),
+            "outcomeUnknown" => tr(
+                "上游请求的结果尚未核实",
+                "The result of the upstream request has not been verified",
+            ),
+            "storageTimeout" => tr("存储确认超过期限", "The storage confirmation timed out"),
+            "shuttingDown" => tr("broker 正在关闭", "The broker is shutting down"),
+            _ => tr(
+                "生命周期存储操作失败",
+                "The lifecycle storage operation failed",
+            ),
         },
         Some(Value::Object(data)),
     )
@@ -159,11 +172,14 @@ fn settle(op: &mut Pending, result: Result<Value, Value>, actions: &mut Vec<Acti
             let reason = if error["data"]["reason"] == "outcomeUnknown" {
                 "outcomeUnknown".to_owned()
             } else if error["code"] == -32601 {
-                "此 Codex 版本不支持 thread/delete，服务器线程保留".into()
+                tr("此 Codex 版本不支持 thread/delete，服务器线程保留", "This Codex version does not support thread/delete; the thread on the server is kept").into()
             } else {
                 error["message"]
                     .as_str()
-                    .unwrap_or("服务器拒绝删除线程")
+                    .unwrap_or(tr(
+                        "服务器拒绝删除线程",
+                        "The server refused to delete the thread",
+                    ))
                     .to_owned()
             };
             let mut report=op.purge_report.clone().unwrap_or(json!({"threadId":op.record.thread_id,"deleted":[],"alreadyDeleted":[],"failed":[]}));
@@ -519,7 +535,11 @@ impl Machine {
         else {
             response(
                 &request,
-                Err(proto::error_object(-32602, "必须提供非空 threadId", None)),
+                Err(proto::error_object(
+                    -32602,
+                    tr("必须提供非空 threadId", "A non-empty threadId is required"),
+                    None,
+                )),
                 actions,
             );
             return;
@@ -1052,7 +1072,7 @@ impl Machine {
                 {
                     let mut report=message.get("result").cloned().unwrap_or(json!({"threadId":op.record.thread_id,"deleted":[],"alreadyDeleted":[],"failed":[]}));
                     report["failed"].as_array_mut().unwrap().push(
-                        json!({"path":"server-thread","reason":"本地删除未完成，未删除服务器线程"}),
+                        json!({"path":"server-thread","reason":tr("本地删除未完成，未删除服务器线程", "Local deletion did not finish; the thread on the server was not deleted")}),
                     );
                     report["operationId"] = json!(op.record.operation_id);
                     settle(op, Ok(report), actions);
@@ -1303,7 +1323,10 @@ impl Machine {
                     &pending.request,
                     Err(proto::error_object(
                         -32000,
-                        "历史运行不属于该线程或不存在",
+                        tr(
+                            "历史运行不属于该线程或不存在",
+                            "The past run does not belong to this thread or does not exist",
+                        ),
                         Some(json!({"reason":"runMismatch"})),
                     )),
                     actions,

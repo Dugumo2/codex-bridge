@@ -1,6 +1,7 @@
 //! 静态树日志：只保存规范化摘要，不重新驱动轮次、诊断、预算或空转状态。
 use super::{state::schedule, Phase, RunTimer, Runs};
 use crate::claim::{Action, Machine};
+use crate::i18n::{tr, trf};
 use crate::relations::{
     BindingStatus, EvidenceKey, EvidenceOperation, EvidenceOutcome, MemberChange, RelationKind,
 };
@@ -314,8 +315,9 @@ fn summaries(
             now,
         );
         let (text, truncated) = clean(
-            &format!(
+            &trf!(
                 "willRetry={}；{}",
+                "willRetry={}; {}",
                 retry.map_or("unknown", |r| if r { "true" } else { "false" }),
                 error.message
             ),
@@ -414,7 +416,10 @@ impl Machine {
         self.log_unconfirmed_call(
             &run,
             key,
-            &format!("sendInput 归属未确认，接收方 {child}"),
+            &trf!(
+                "sendInput 归属未确认，接收方 {child}",
+                "sendInput: attribution unconfirmed, receiver {child}"
+            ),
             actions,
         );
     }
@@ -978,7 +983,10 @@ impl Machine {
             None,
             self.clock.now_ms,
             "recordGap",
-            "运行定案时子代理发现范围仍不完整",
+            tr(
+                "运行定案时子代理发现范围仍不完整",
+                "sub-agent discovery was still incomplete when the run was finalized",
+            ),
             false,
             false,
             Some(LogNote::DiscoveryIncomplete),

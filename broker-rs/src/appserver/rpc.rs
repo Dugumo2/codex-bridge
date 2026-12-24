@@ -1,5 +1,6 @@
 //! 与传输无关的 JSON-RPC 客户端；传输层负责帧边界，本层只收发完整 JSON 文本。
 
+use crate::i18n::{tr, trf};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
@@ -69,7 +70,8 @@ pub trait MessageWriter: Send + 'static {
 /// 内存传输也走同一写任务，便于测试顺序和连接失败。
 impl MessageWriter for mpsc::UnboundedSender<String> {
     async fn write(&mut self, text: String) -> Result<(), String> {
-        self.send(text).map_err(|_| "出站传输已关闭".to_owned())
+        self.send(text)
+            .map_err(|_| tr("出站传输已关闭", "The outbound transport is closed").to_owned())
     }
 }
 
@@ -232,7 +234,7 @@ impl Shared {
         let reason = state
             .closed_reason
             .clone()
-            .unwrap_or_else(|| "连接已关闭".into());
+            .unwrap_or_else(|| tr("连接已关闭", "The connection is closed").into());
         let mut ops: Vec<_> = state.acked.keys().copied().collect();
         ops.sort_unstable();
         for op in ops {
@@ -278,10 +280,10 @@ impl Shared {
             Ok(value) => value,
             Err(error) => {
                 tracing::warn!(%error, "app-server 入站 JSON 解析失败，报告观察缺口");
-                self.state
-                    .lock()
-                    .unwrap()
-                    .observation_gap("app-server 入站 JSON 解析失败");
+                self.state.lock().unwrap().observation_gap(tr(
+                    "app-server 入站 JSON 解析失败",
+                    "Failed to parse inbound JSON from app-server",
+                ));
                 return;
             }
         };
@@ -294,10 +296,10 @@ impl Shared {
             tracing::warn!("app-server 入站消息形状不正确，报告观察缺口");
             // 已能确定为 RPC 回包时，不把无关回包的坏字段升级为消费观察缺口。
             if !value.is_object() || value.get("method").is_some() || value.get("id").is_none() {
-                self.state
-                    .lock()
-                    .unwrap()
-                    .observation_gap("app-server 入站消息形状不正确");
+                self.state.lock().unwrap().observation_gap(tr(
+                    "app-server 入站消息形状不正确",
+                    "An inbound message from app-server has an invalid shape",
+                ));
             }
             return;
         }
@@ -367,7 +369,10 @@ impl Shared {
             }
             Incoming::Invalid(_) => {
                 tracing::warn!("app-server 入站消息形状不正确，跳过");
-                state.observation_gap("app-server 入站消息无法分类");
+                state.observation_gap(tr(
+                    "app-server 入站消息无法分类",
+                    "An inbound message from app-server cannot be classified",
+                ));
             }
         }
     }
@@ -387,8 +392,8 @@ impl Shared {
             return;
         }
         let reason = |kind: &str| {
-            format!(
-                "超大入站消息（{} 字节超过 {} 字节上限），信封类别 {kind}，已丢弃",
+            trf!(
+                "超大入站消息（{} 字节超过 {} 字节上限），信封类别 {kind}，已丢弃", "An oversized inbound message ({} bytes, limit {} bytes), envelope kind {kind}, was dropped",
                 envelope.bytes, envelope.limit
             )
         };
@@ -430,7 +435,10 @@ impl Shared {
                             id,
                             proto::error_object(
                                 proto::code::GENERAL_ERROR,
-                                "服务端请求超过 broker 的消息上限",
+                                tr(
+                                    "服务端请求超过 broker 的消息上限",
+                                    "The server request exceeds the broker's message size limit",
+                                ),
                                 None,
                             ),
                         );
@@ -445,19 +453,28 @@ impl Shared {
                         // `fail` 会再锁同一把 state：先放锁再上报，与另外三处一致。
                         if failed {
                             drop(state);
-                            self.fail("出站写任务已结束".to_owned());
+                            self.fail(
+                                tr("出站写任务已结束", "The outbound write task has ended")
+                                    .to_owned(),
+                            );
                             return;
                         }
                         state.server_requests.remove(&key);
                     }
                 }
-                state.observation_gap_in(reason("服务端请求"), envelope.thread_id.clone());
+                state.observation_gap_in(
+                    reason(tr("服务端请求", "server request")),
+                    envelope.thread_id.clone(),
+                );
             }
             EnvelopeKind::Notification => {
-                state.observation_gap_in(reason("通知"), envelope.thread_id.clone());
+                state.observation_gap_in(
+                    reason(tr("通知", "notification")),
+                    envelope.thread_id.clone(),
+                );
             }
             EnvelopeKind::Unrecognized => {
-                state.observation_gap_in(reason("无法识别"), None);
+                state.observation_gap_in(reason(tr("无法识别", "unrecognized")), None);
             }
         }
     }
@@ -609,8 +626,11 @@ impl ClientHandle {
         let id = state.next_id;
         let Some(next_id) = id.checked_add(1) else {
             drop(state);
-            self.fail("请求 id 已耗尽");
-            return Err((reply, AppError::Closed("请求 id 已耗尽".into())));
+            self.fail(tr("请求 id 已耗尽", "Request IDs are used up"));
+            return Err((
+                reply,
+                AppError::Closed(tr("请求 id 已耗尽", "Request IDs are used up").into()),
+            ));
         };
         state.next_id = next_id;
         let timeout_ms = timeout_ms.unwrap_or(self.shared.timeout_ms);
@@ -703,7 +723,7 @@ impl ClientHandle {
         drop(state);
         if failed {
             // fail 会让刚登记的请求以 Closed 失败（oneshot 或事件），这里不再重复交付。
-            self.fail("出站写任务已结束");
+            self.fail(tr("出站写任务已结束", "The outbound write task has ended"));
         }
         Ok(())
     }
@@ -764,12 +784,22 @@ impl ClientHandle {
         let mut state = self.shared.state.lock().unwrap();
         if state.last_ack.is_some_and(|last| op <= last) {
             tracing::warn!(op, "忽略重复或倒序的回答操作代号");
-            return Err("回答操作代号重复或倒序".into());
+            return Err(tr(
+                "回答操作代号重复或倒序",
+                "The answer operation number is repeated or out of order",
+            )
+            .into());
         }
         state.last_ack = Some(op);
         state.server_requests.remove(&proto::request_id_key(&id));
         let failure = state.closed_reason.clone().or_else(|| {
-            (state.ack_slots >= MAX_ACKED_REPLIES).then(|| "待写回答数量已达上限".into())
+            (state.ack_slots >= MAX_ACKED_REPLIES).then(|| {
+                tr(
+                    "待写回答数量已达上限",
+                    "The number of answers waiting to be written has reached its limit",
+                )
+                .into()
+            })
         });
         if let Some(reason) = failure {
             return Err(reason);
@@ -789,7 +819,7 @@ impl ClientHandle {
         drop(state);
         if failed {
             // 已登记的回答由关闭流程以 Failed 结算，仍是恰好一次。
-            self.fail("出站写任务已结束");
+            self.fail(tr("出站写任务已结束", "The outbound write task has ended"));
         }
         Ok(())
     }
@@ -819,7 +849,7 @@ impl ClientHandle {
             .is_err();
         drop(state);
         if failed {
-            self.fail("出站写任务已结束");
+            self.fail(tr("出站写任务已结束", "The outbound write task has ended"));
         }
     }
 
@@ -845,7 +875,13 @@ impl ClientHandle {
                 if finished.is_err() {
                     tracing::warn!("关闭时出站消息 2 秒内未写完，强制中止");
                     if let Some(shared) = shared.upgrade() {
-                        shared.fail("关闭时出站写入未完成".into());
+                        shared.fail(
+                            tr(
+                                "关闭时出站写入未完成",
+                                "The outbound write had not finished at shutdown",
+                            )
+                            .into(),
+                        );
                     }
                 }
             });
@@ -877,7 +913,13 @@ async fn write_outbound<W: MessageWriter>(
     };
     let result = tokio::time::timeout(WRITE_LIMIT, writer.write(text))
         .await
-        .unwrap_or_else(|_| Err("完整消息写入超过 10 秒，关闭传输".into()));
+        .unwrap_or_else(|_| {
+            Err(tr(
+                "完整消息写入超过 10 秒，关闭传输",
+                "Writing a complete message took more than 10 seconds; the transport was closed",
+            )
+            .into())
+        });
     if let Some(op) = op {
         let outcome = match &result {
             Ok(()) => ReplyOutcome::Written,
@@ -961,7 +1003,7 @@ where
                         Inbound::Oversize(envelope) => reader_shared.dispatch_oversize(envelope, &reader_outbound),
                     },
                     None => {
-                        reader_shared.fail("入站传输已结束".into());
+                        reader_shared.fail(tr("入站传输已结束", "The inbound transport has ended").into());
                         break;
                     }
                 }
@@ -983,7 +1025,7 @@ where
                             biased;
                             () = async { let _ = write_shutdown.wait_for(|closed| *closed).await; } => break 'run,
                             result = write_outbound(&writer_shared, &mut writer, text) => if let Err(error) = result {
-                                writer_shared.fail(format!("出站写入失败：{error}"));
+                                writer_shared.fail(trf!("出站写入失败：{error}", "Outbound write failed: {error}"));
                                 break 'run;
                             }
                         }
@@ -993,7 +1035,7 @@ where
                 text = outgoing.recv() => match text {
                     Some(text) => text,
                     None => {
-                        writer_shared.fail("客户端句柄已全部释放".into());
+                        writer_shared.fail(tr("客户端句柄已全部释放", "All client handles have been released").into());
                         break 'run;
                     }
                 }
@@ -1003,7 +1045,7 @@ where
                 biased;
                 () = async { let _ = write_shutdown.wait_for(|closed| *closed).await; } => break 'run,
                 result = write_outbound(&writer_shared, &mut writer, text) => if let Err(error) = result {
-                    writer_shared.fail(format!("出站写入失败：{error}"));
+                    writer_shared.fail(trf!("出站写入失败：{error}", "Outbound write failed: {error}"));
                     break 'run;
                 }
             }

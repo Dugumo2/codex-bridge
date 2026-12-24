@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import type { RunResult } from "./contracts";
 import type { UnconfirmedIncompleteReason } from "./subagent-join-contracts";
 
@@ -8,9 +9,9 @@ export type CoverageSource = Pick<Partial<RunResult>, "subagentJoin" | "coverage
 type Source = CoverageSource;
 
 const reasons: Record<UnconfirmedIncompleteReason, string> = {
-  coverageFull: "覆盖表满，后续轮未计入",
-  suspectGapsFull: "疑似缺口表满，后续缺口未逐轮核实",
-  unresolvedGaps: "定稿时仍有轮未绑定或登记",
+  coverageFull: tr("覆盖表满，后续轮未计入", "the coverage table is full; later turns were not counted"),
+  suspectGapsFull: tr("疑似缺口表满，后续缺口未逐轮核实", "the table of suspected gaps is full; later gaps were not checked turn by turn"),
+  unresolvedGaps: tr("定稿时仍有轮未绑定或登记", "some turns were still not bound or registered when the result was finalized"),
 };
 
 const isReason = (value: unknown): value is UnconfirmedIncompleteReason =>
@@ -47,12 +48,18 @@ export function coverageVerdict(run: Source) {
 /** 文本唯一出口：有批次给批次行，无批次但已确定不完整给原因行，其余没有覆盖行。 */
 export function coverageLine(run: Source): string | undefined {
   const { batch, reason, incomplete, unknown } = coverageVerdict(run);
-  const why = reason ? `（${reasons[reason]}）` : "";
-  if (!batch) return reason ? `结果覆盖：首次汇总前已确定统计不完整${why}` : incomplete ? "结果覆盖：统计不完整" : unknown ? "结果覆盖：统计未能确认" : undefined;
+  const why = reason ? tr(`（${reasons[reason]}）`, ` (${reasons[reason]})`) : "";
+  if (!batch) return reason ? tr(
+    `结果覆盖：首次汇总前已确定统计不完整${why}`,
+    `Result coverage: counts were already known to be incomplete before the first summary${why}`) : incomplete ? tr("结果覆盖：统计不完整", "Result coverage: counts are incomplete") : unknown ? tr("结果覆盖：统计未能确认", "Result coverage: counts could not be confirmed") : undefined;
   const count = batch.unconfirmed ?? 0, listed = batch.unconfirmedListed ?? 0;
   // 没有归属未确认、也不是不完整时不加这一段，完整运行的覆盖行与旧版逐字相同。
-  const unconfirmed = incomplete || count > 0 || listed > 0 ? `，归属未确认 ${incomplete ? `至少 ${count}` : count}（列出 ${listed}）` : "";
-  return `结果覆盖：批次 ${batch.epoch}，共 ${batch.total} 项，可用 ${batch.available}，截断 ${batch.truncated}，不可用 ${batch.unavailable}，省略 ${batch.omitted}${unconfirmed}${incomplete ? "；统计不完整" : unknown ? "；统计未能确认" : ""}${why}`;
+  const unconfirmed = incomplete || count > 0 || listed > 0 ? tr(
+    `，归属未确认 ${incomplete ? `至少 ${count}` : count}（列出 ${listed}）`,
+    `, attribution unconfirmed ${incomplete ? `at least ${count}` : count} (listed ${listed})`) : "";
+  return tr(
+    `结果覆盖：批次 ${batch.epoch}，共 ${batch.total} 项，可用 ${batch.available}，截断 ${batch.truncated}，不可用 ${batch.unavailable}，省略 ${batch.omitted}${unconfirmed}${incomplete ? "；统计不完整" : unknown ? "；统计未能确认" : ""}${why}`,
+    `Result coverage: batch ${batch.epoch}, ${batch.total} in total, ${batch.available} available, ${batch.truncated} truncated, ${batch.unavailable} unavailable, ${batch.omitted} omitted${unconfirmed}${incomplete ? "; counts are incomplete" : unknown ? "; counts could not be confirmed" : ""}${why}`);
 }
 
 /** 不展示协调摘要的出口只在统计不完整或未能确认时给覆盖行，完整时输出不变。 */

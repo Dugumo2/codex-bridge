@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 
 fn encode(entry: &Entry, answer: &Value) -> Result<Value, ()> {
     match entry.item.kind {
@@ -67,7 +68,10 @@ impl Machine {
                 to,
                 Err(proto::error_object(
                     -32001,
-                    "线程正在删除本地记录",
+                    tr(
+                        "线程正在删除本地记录",
+                        "The thread's local records are being deleted",
+                    ),
                     Some(json!({"reason":"purgePending"})),
                 )),
                 actions,
@@ -247,7 +251,7 @@ impl Machine {
                 &id,
                 proto::error_object(
                     -32000,
-                    "回答写入失败",
+                    tr("回答写入失败", "Writing the answer failed"),
                     Some(json!({"reason":"writeFailed","detail":message})),
                 ),
                 actions,
@@ -348,7 +352,7 @@ impl Machine {
                     &id,
                     proto::error_object(
                         -32000,
-                        "Guardian 操作失败",
+                        tr("Guardian 操作失败", "The Guardian operation failed"),
                         Some(json!({"reason":"rpcFailed","cause":upstream})),
                     ),
                     actions,

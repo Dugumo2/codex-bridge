@@ -26,17 +26,22 @@ pub async fn connect_socket(
     #[cfg(windows)]
     {
         let stream = windows::connect(socket_path).await.map_err(|error| {
-            format!(
+            crate::i18n::trf!(
                 "连接 {} 失败：{error}（Windows 错误码：{}）",
+                "Failed to connect to {}: {error} (Windows error code: {})",
                 socket_path.display(),
-                error
-                    .raw_os_error()
-                    .map_or_else(|| "不可用".into(), |code| code.to_string())
+                error.raw_os_error().map_or_else(
+                    || crate::i18n::tr("不可用", "unavailable").into(),
+                    |code| code.to_string()
+                )
             )
         })?;
-        let (stream, bridge) = windows::bridge(stream)
-            .await
-            .map_err(|error| format!("创建 socket 字节桥接失败：{error}"))?;
+        let (stream, bridge) = windows::bridge(stream).await.map_err(|error| {
+            crate::i18n::trf!(
+                "创建 socket 字节桥接失败：{error}",
+                "Failed to create the socket byte bridge: {error}"
+            )
+        })?;
         let (client, events) = super::ws::client_over(
             stream,
             move || async move {
@@ -50,7 +55,10 @@ pub async fn connect_socket(
             Ok(agent) => agent,
             Err(error) => {
                 client.close().await;
-                return Err(format!("共享 socket initialize 失败：{error}"));
+                return Err(crate::i18n::trf!(
+                    "共享 socket initialize 失败：{error}",
+                    "Shared socket initialize failed: {error}"
+                ));
             }
         };
         guard.0 = None;
@@ -74,7 +82,10 @@ pub async fn connect_socket(
             Ok(agent) => agent,
             Err(error) => {
                 client.close().await;
-                return Err(format!("共享 socket initialize 失败：{error}"));
+                return Err(crate::i18n::trf!(
+                    "共享 socket initialize 失败：{error}",
+                    "Shared socket initialize failed: {error}"
+                ));
             }
         };
         guard.0 = None;
@@ -105,9 +116,14 @@ mod unix {
     {
         match tokio::time::timeout(super::super::select::TIER_TIMEOUT, connect).await {
             Ok(Ok(stream)) => Ok(stream),
-            Ok(Err(error)) => Err(format!("连接 {} 失败：{error}", path.display())),
-            Err(_) => Err(format!(
+            Ok(Err(error)) => Err(crate::i18n::trf!(
+                "连接 {} 失败：{error}",
+                "Failed to connect to {}: {error}",
+                path.display()
+            )),
+            Err(_) => Err(crate::i18n::trf!(
                 "连接 {} 超过 {} 秒",
+                "Connecting to {} took more than {} seconds",
                 path.display(),
                 super::super::select::TIER_TIMEOUT.as_secs()
             )),
@@ -179,12 +195,21 @@ mod windows {
             return Err(io::Error::from_raw_os_error(startup));
         }
         let path = path.to_str().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "socket 路径不是有效 UTF-8")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                crate::i18n::tr(
+                    "socket 路径不是有效 UTF-8",
+                    "The socket path is not valid UTF-8",
+                ),
+            )
         })?;
         if path.is_empty() || path.as_bytes().contains(&0) || path.len() >= 108 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "socket 路径必须为 1–107 字节且不能包含空字符",
+                crate::i18n::tr(
+                    "socket 路径必须为 1–107 字节且不能包含空字符",
+                    "The socket path must be 1–107 bytes long and contain no null characters",
+                ),
             ));
         }
         let mut address: SOCKADDR_UN = unsafe { std::mem::zeroed() };
@@ -246,7 +271,15 @@ mod windows {
             }
         })
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "共享 socket 连接超过 3 秒"))?
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                crate::i18n::tr(
+                    "共享 socket 连接超过 3 秒",
+                    "Connecting to the shared socket took more than 3 seconds",
+                ),
+            )
+        })?
     }
 
     fn connected(stream: &UnixStream) -> io::Result<bool> {
@@ -271,7 +304,10 @@ mod windows {
             None if ready.fd_count != 0 => Ok(true),
             None => Err(io::Error::new(
                 io::ErrorKind::ConnectionAborted,
-                "共享 socket 连接失败",
+                crate::i18n::tr(
+                    "共享 socket 连接失败",
+                    "Connecting to the shared socket failed",
+                ),
             )),
         }
     }

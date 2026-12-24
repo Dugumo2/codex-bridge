@@ -13,6 +13,7 @@
 use super::tree::{RootStopReport, TreePhase, TreeTrigger, TREE_VERIFY_MS};
 use crate::claim::status_read::{StatusCaller, StatusDone, StatusQuery, StatusResult};
 use crate::claim::{Action, Machine, Operation, RequestContext, State};
+use crate::i18n::{tr, trf};
 use crate::relations::{AgentVersion, Authority, BindingStatus};
 use crate::runs::{StopCheck, StopDiagSend};
 use serde_json::{json, Value};
@@ -282,7 +283,7 @@ impl Machine {
             && (!authority || op.connection_epoch != self.relations.conn_epoch)
         {
             op.background
-                .fail("conflict", "后置核实期间授权或连接代际变化".into());
+                .fail("conflict", tr("后置核实期间授权或连接代际变化", "the authorization or connection generation changed during the final verification").into());
         }
         if op.stage != DerivedStage::Verify
             || op.request_round != *round
@@ -375,7 +376,8 @@ impl Machine {
                             sent += 1;
                         }
                         Err(reason) => {
-                            op.conflicts.insert(format!("{turn}：{reason}"));
+                            op.conflicts
+                                .insert(trf!("{turn}：{reason}", "{turn}: {reason}"));
                         }
                     }
                 }
@@ -398,7 +400,7 @@ impl Machine {
             StatusResult::Unknown(reason) if was_probe => {
                 op.background.fail(
                     "unknown",
-                    format!("历史成员当前运行时无法核验：{reason:?}；本次核验已释放"),
+                    trf!("历史成员当前运行时无法核验：{reason:?}；本次核验已释放", "the past member's current runtime cannot be verified: {reason:?}; this verification was released"),
                 );
                 op.error = op.background.report.failure_reason.clone();
                 self.derived_release_slot(&key);
@@ -408,14 +410,20 @@ impl Machine {
             StatusResult::Unknown(reason) => {
                 op.turn_ended = false;
                 op.stopped = false;
-                op.error = Some(format!("核实结果未知：{reason:?}"));
+                op.error = Some(trf!(
+                    "核实结果未知：{reason:?}",
+                    "verification result unknown: {reason:?}"
+                ));
                 let delay = DERIVED_BACKOFF_MS[op.backoff.min(DERIVED_BACKOFF_MS.len() - 1)];
                 op.backoff += 1;
                 op.retry_at_ms = Some(now + delay);
                 self.derived_release_slot(&key);
             }
             other => {
-                op.error = Some(format!("核实结果不适用：{other:?}"));
+                op.error = Some(trf!(
+                    "核实结果不适用：{other:?}",
+                    "the verification result does not apply: {other:?}"
+                ));
                 op.retry_at_ms = Some(now + TREE_VERIFY_MS);
                 self.derived_release_slot(&key);
             }
@@ -521,18 +529,32 @@ impl Machine {
         turn: &str,
         root: Option<&str>,
     ) -> Result<InterruptBasis, String> {
-        let op = self.trees.aux.derived.get(key).ok_or("派生停止已结束")?;
-        let work = self.trees.aux.work.get(&key.0).ok_or("树停止已结束")?;
+        let op = self
+            .trees
+            .aux
+            .derived
+            .get(key)
+            .ok_or(tr("派生停止已结束", "the derived stop has ended"))?;
+        let work = self
+            .trees
+            .aux
+            .work
+            .get(&key.0)
+            .ok_or(tr("树停止已结束", "the tree stop has ended"))?;
         if op.root {
             let held = self.claims.get(&key.1).is_some_and(|c| {
                 c.run_id.as_deref() == Some(op.target.run_id.as_str())
                     && matches!(c.state, State::FinishingTree { .. })
             });
             if !held {
-                return Err("根线程的结束快照已不在".into());
+                return Err(tr(
+                    "根线程的结束快照已不在",
+                    "the snapshot of the root thread's end is gone",
+                )
+                .into());
             }
             if !op.target.proven_turns.contains(turn) {
-                return Err("未证明属于本次运行".into());
+                return Err(tr("未证明属于本次运行", "not proven to belong to this run").into());
             }
             return Ok(InterruptBasis::Proven);
         }
@@ -540,22 +562,28 @@ impl Machine {
             match binding.status {
                 BindingStatus::Bound => {
                     if !work.runs.contains(&binding.run_id) {
-                        return Err(format!("属于其他运行 {}", binding.run_id));
+                        return Err(trf!(
+                            "属于其他运行 {}",
+                            "belongs to another run {}",
+                            binding.run_id
+                        ));
                     }
                     return match self.manage_context(&binding.run_id) {
                         Some(context) if context.authority != Authority::Revoked => {
                             Ok(InterruptBasis::Proven)
                         }
-                        _ => Err("运行已撤权".into()),
+                        _ => Err(tr("运行已撤权", "the run's authorization was withdrawn").into()),
                     };
                 }
-                BindingStatus::Conflict(reason) => return Err(format!("冲突：{reason}")),
+                BindingStatus::Conflict(reason) => {
+                    return Err(trf!("冲突：{reason}", "conflict: {reason}"))
+                }
                 BindingStatus::Unbound => {}
             }
         }
         root.filter(|id| self.derived_root_allowed(key, id))
             .map(|id| InterruptBasis::RootTurn(id.to_owned()))
-            .ok_or_else(|| "未绑定".into())
+            .ok_or_else(|| tr("未绑定", "not bound").into())
     }
 
     /// 根轮授权与停后看守共用的越权排除：独立认领、外部绑定与成员冲突一律不可越过。
@@ -699,7 +727,7 @@ impl Machine {
                 || self.clock.mono_ms >= op.background.deadline
             {
                 op.background
-                    .fail("unknown", "所有权或连接代际变化，清理证据失效".into());
+                    .fail("unknown", tr("所有权或连接代际变化，清理证据失效", "ownership or the connection generation changed, so the cleanup evidence is no longer valid").into());
             } else {
                 op.background.reply(result, self.clock.now_ms, |item| {
                     !narrow || allowed.contains(item)
@@ -776,7 +804,10 @@ impl Machine {
                     }
                     Err(error) => {
                         op.goal_braked = false;
-                        op.error = Some(format!("goal 制动失败：{error}"));
+                        op.error = Some(trf!(
+                            "goal 制动失败：{error}",
+                            "pausing the goal failed: {error}"
+                        ));
                         actions.push(Action::Warn(format!(
                             "子线程 {thread} 的 goal 制动失败，继续中断与核实"
                         )));
@@ -804,7 +835,10 @@ impl Machine {
             Ok(value) => value.get("goal").cloned().unwrap_or(Value::Null),
             Err(error) => {
                 op.goal_braked = false;
-                op.error = Some(format!("goal 读取失败：{error}"));
+                op.error = Some(trf!(
+                    "goal 读取失败：{error}",
+                    "reading the goal failed: {error}"
+                ));
                 op.goal_checked = true;
                 self.derived_verify(key, actions);
                 return;
@@ -844,7 +878,13 @@ impl Machine {
             return;
         }
         if !authority_ok {
-            op.conflicts.insert("goal：运行已撤权，不制动".into());
+            op.conflicts.insert(
+                tr(
+                    "goal：运行已撤权，不制动",
+                    "goal: the run's authorization was withdrawn, so it was not paused",
+                )
+                .into(),
+            );
             op.goal_braked = !active;
             op.goal_checked = true;
             self.derived_verify(key, actions);
@@ -930,7 +970,14 @@ impl Machine {
         let authorized = self.derived_background_authority(key) && item_owned;
         let op = self.trees.aux.derived.get_mut(key).expect("派生停止存在");
         if !authorized {
-            op.background.fail("conflict", "清理授权已失效".into());
+            op.background.fail(
+                "conflict",
+                tr(
+                    "清理授权已失效",
+                    "the cleanup authorization is no longer valid",
+                )
+                .into(),
+            );
         }
         if let Some((method, params)) = op.background.next(&key.1, self.clock.mono_ms) {
             op.stage = DerivedStage::Background;
@@ -939,11 +986,13 @@ impl Machine {
         } else if op.background.failed {
             op.error = op.background.report.failure_reason.clone();
             if op.background.report.state == "conflict" {
-                op.conflicts.insert(
-                    op.error
-                        .clone()
-                        .unwrap_or_else(|| "后台命令归属冲突".into()),
-                );
+                op.conflicts.insert(op.error.clone().unwrap_or_else(|| {
+                    tr(
+                        "后台命令归属冲突",
+                        "attribution conflict for a background command",
+                    )
+                    .into()
+                }));
             }
             op.capability_limited = op.background.report.state == "capabilityLimited";
             op.retry_at_ms = Some(self.clock.mono_ms + TREE_VERIFY_MS);

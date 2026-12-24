@@ -1,5 +1,6 @@
 //! 子代理关系的事实、授权与证据契约。操作/证据期限用单调毫秒；请求的收到/截止时间沿用 inbox 墙钟毫秒。
 use crate::claim::{ClientRequest, ConnId, Owner};
+use crate::i18n::tr;
 use crate::policy::Policy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -153,11 +154,26 @@ impl FollowupRejection {
     /// 运行记录与诊断用的说明文字。
     pub fn reason(self) -> &'static str {
         match self {
-            Self::Upward => "接收方是发起方的上级，不属于跟进",
-            Self::Peer => "接收方是发起方的平级，不属于跟进",
-            Self::NotOwnChild => "未核实为本父线程的子代理",
-            Self::IndependentClaim => "接收方已有独立认领",
-            Self::OtherRunBinding => "接收方已绑定其他运行",
+            Self::Upward => tr(
+                "接收方是发起方的上级，不属于跟进",
+                "the receiver is above the sender, so this is not a follow-up",
+            ),
+            Self::Peer => tr(
+                "接收方是发起方的平级，不属于跟进",
+                "the receiver is on the same level as the sender, so this is not a follow-up",
+            ),
+            Self::NotOwnChild => tr(
+                "未核实为本父线程的子代理",
+                "not verified as a sub-agent of this parent thread",
+            ),
+            Self::IndependentClaim => tr(
+                "接收方已有独立认领",
+                "the receiver already has its own claim",
+            ),
+            Self::OtherRunBinding => tr(
+                "接收方已绑定其他运行",
+                "the receiver is already bound to another run",
+            ),
         }
     }
 

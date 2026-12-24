@@ -1,6 +1,6 @@
 {
   "name": "cxb",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "description": "Teaches Claude to hand work to OpenAI Codex with the cxb command and check the result.",
   "author": { "name": "dugumo2" },
   "homepage": "https://github.com/Dugumo2/codex-bridge",

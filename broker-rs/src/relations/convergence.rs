@@ -1,5 +1,6 @@
 //! 收敛活动账本与保守事实快照。授权过期不等于派生工作已结束。
 use super::*;
+use crate::i18n::{tr, trf};
 use crate::subagent_join::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
@@ -710,7 +711,10 @@ impl Machine {
                 None,
                 self.clock.now_ms,
                 "attributionUnconfirmed",
-                "汇总后出现、未计入",
+                tr(
+                    "汇总后出现、未计入",
+                    "appeared after the summary, not counted",
+                ),
                 false,
                 false,
                 Some(crate::runs::event_log::LogNote::Unconfirmed),
@@ -779,10 +783,10 @@ impl Machine {
             None,
             self.clock.now_ms,
             "attributionUnconfirmed",
-            &format!(
-                "统计不完整{}：{}；已登记归属未确认 {count} 条",
+            &trf!(
+                "统计不完整{}：{}；已登记归属未确认 {count} 条", "counts are incomplete{}: {}; {count} entries with unconfirmed attribution recorded",
                 if before_summary {
-                    "（首次汇总前）"
+                    tr("（首次汇总前）", " (before the first summary)")
                 } else {
                     ""
                 },
@@ -845,7 +849,10 @@ impl Machine {
             None,
             self.clock.now_ms,
             "attributionUnconfirmed",
-            &format!("另有 {count} 条归属未确认的轮未单独记录"),
+            &trf!(
+                "另有 {count} 条归属未确认的轮未单独记录",
+                "{count} more turns with unconfirmed attribution were not recorded one by one"
+            ),
             false,
             false,
             Some(crate::runs::event_log::LogNote::Unconfirmed),
@@ -1278,7 +1285,13 @@ impl Machine {
             }
         }
         if ledger.overflow {
-            conflicts.push("活动事实超出有界容量".into());
+            conflicts.push(
+                tr(
+                    "活动事实超出有界容量",
+                    "activity facts exceeded their bounded capacity",
+                )
+                .into(),
+            );
         }
         // Guardian 是已拒绝动作的可选事后复核，不是仍悬挂的上游审批/提问请求。
         let inbox: Vec<_> = self

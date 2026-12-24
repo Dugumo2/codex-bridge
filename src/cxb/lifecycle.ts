@@ -1,6 +1,7 @@
 // src/cxb/lifecycle.ts — 线程归档、永久删除的待核实状态在 CLI 上的展示与提示。
 // broker 是唯一判定者：这里只把它给出的记录和错误原因翻成用户看得懂的状态与下一步命令。
 
+import { tr } from "../i18n";
 import { sanitizeForTerminal } from "./terminal-text";
 import { CxbError, rpcData, type LifecycleInfo } from "./contracts";
 
@@ -8,7 +9,7 @@ const COMMITTING = new Set(["committing", "upstreamDone", "draining"]);
 
 /** 状态栏文字：归档待核实、删除待核实，或上游已完成、本地仍在提交时的「归档提交中」「删除提交中」。 */
 export function lifecycleLabel(info: Pick<LifecycleInfo, "kind" | "phase">): string {
-  return `${info.kind === "delete" ? "删除" : "归档"}${COMMITTING.has(info.phase) ? "提交中" : "待核实"}`;
+  return `${info.kind === "delete" ? tr("删除", "deletion") : tr("归档", "archiving")}${COMMITTING.has(info.phase) ? tr("提交中", " being committed") : tr("待核实", " to be verified")}`;
 }
 
 /** 完成核实要重新执行的命令；kind 不同的命令会被 broker 一直拒绝，必须给对。 */
@@ -19,10 +20,16 @@ export function retryCommand(kind: LifecycleInfo["kind"], id: string): string {
 /** 共享服务器上无法证明旧请求已结束时线程会一直待核实，提示里不暗示重试一定能解除。 */
 export function lifecycleHint(kind: LifecycleInfo["kind"], phase: string, id: string): string {
   if (phase === "draining") {
-    return `线程已${kind === "delete" ? "删除" : "归档"}，仍在等此前发出的请求结束；共享服务器上的旧请求无法确认已结束时，线程会保持待核实`;
+    return tr(
+      `线程已${kind === "delete" ? "删除" : "归档"}，仍在等此前发出的请求结束；共享服务器上的旧请求无法确认已结束时，线程会保持待核实`,
+      `The thread was ${kind === "delete" ? "deleted" : "archived"} but earlier requests are still finishing; if old requests on a shared server cannot be confirmed as finished, the thread stays unverified`);
   }
-  return `线程正在${kind === "delete" ? "永久删除" : "归档"}，或上次结果待核实；重新执行 ${retryCommand(kind, id)} 完成核实`
-    + "（共享服务器上的旧请求无法确认已结束时，线程会保持待核实）";
+  return tr(
+    `线程正在${kind === "delete" ? "永久删除" : "归档"}，或上次结果待核实；重新执行 ${retryCommand(kind, id)} 完成核实`,
+    `The thread is being ${kind === "delete" ? "permanently deleted" : "archived"}, or the last attempt still has to be verified; run ${retryCommand(kind, id)} again to verify it`)
+    + tr(
+      "（共享服务器上的旧请求无法确认已结束时，线程会保持待核实）",
+      " (if old requests on a shared server cannot be confirmed as finished, the thread stays unverified)");
 }
 
 /**

@@ -1,5 +1,6 @@
 //! 只核验 Codex 受管的后台命令；列表为空不证明操作系统没有残留进程。
 use crate::claim::Machine;
+use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -46,7 +47,11 @@ impl Default for BackgroundReport {
     fn default() -> Self {
         Self {
             verification_basis: None,
-            scope: "Codex 受管的后台命令".into(),
+            scope: tr(
+                "Codex 受管的后台命令",
+                "background commands managed by Codex",
+            )
+            .into(),
             state: "pending".into(),
             discovered: 0,
             termination_results: BTreeMap::new(),
@@ -120,7 +125,14 @@ impl Background {
             return None;
         }
         if now >= self.deadline {
-            self.fail("unknown", "本轮清理总期限已到，尚未核验".into());
+            self.fail(
+                "unknown",
+                tr(
+                    "本轮清理总期限已到，尚未核验",
+                    "the overall time for this cleanup has run out; not verified yet",
+                )
+                .into(),
+            );
             return None;
         }
         self.busy = true;
@@ -172,13 +184,23 @@ impl Background {
             let result = value.get("terminated").and_then(Value::as_bool);
             self.report.termination_results.insert(id, result);
             if result.is_none() {
-                self.fail("unknown", "terminate 回包缺少 terminated".into());
+                self.fail(
+                    "unknown",
+                    tr(
+                        "terminate 回包缺少 terminated",
+                        "the terminate reply has no terminated field",
+                    )
+                    .into(),
+                );
             }
             // false 可能是自然退出；必须重新从头列举，不把布尔值当作进程退出证据。
             return;
         }
         let Some(data) = value.get("data").and_then(Value::as_array) else {
-            self.fail("unknown", "list 回包缺少 data".into());
+            self.fail(
+                "unknown",
+                tr("list 回包缺少 data", "the list reply has no data field").into(),
+            );
             return;
         };
         self.page.extend(data.iter().cloned());
@@ -189,7 +211,10 @@ impl Background {
         if let Some(cursor) = &self.cursor {
             self.paged = true;
             if !self.cursors.insert(cursor.clone()) {
-                self.fail("unknown", "list 分页游标重复".into());
+                self.fail(
+                    "unknown",
+                    tr("list 分页游标重复", "the list page cursor repeats").into(),
+                );
             }
             return;
         }
@@ -198,7 +223,14 @@ impl Background {
         self.report.remaining.clear();
         for item in &page {
             let Some(id) = item.get("processId").and_then(Value::as_str) else {
-                self.fail("unknown", "后台命令缺少 processId".into());
+                self.fail(
+                    "unknown",
+                    tr(
+                        "后台命令缺少 processId",
+                        "a background command has no processId",
+                    )
+                    .into(),
+                );
                 return;
             };
             if let Some(item_id) = item.get("itemId").and_then(Value::as_str) {
@@ -235,10 +267,17 @@ impl Background {
         if self.queue.is_empty() && conflict {
             self.fail(
                 "conflict",
-                "命令 itemId 无法归属到授权运行，未扩大清理范围".into(),
+                tr("命令 itemId 无法归属到授权运行，未扩大清理范围", "a command's itemId cannot be attributed to an authorized run, so the cleanup was not widened").into(),
             );
         } else if self.queue.is_empty() {
-            self.fail("unconfirmed", "受管后台命令仍在列表中".into());
+            self.fail(
+                "unconfirmed",
+                tr(
+                    "受管后台命令仍在列表中",
+                    "managed background commands are still in the list",
+                )
+                .into(),
+            );
         }
     }
     pub fn confirm_closed(&mut self, proof: super::unloaded::ClosedRuntime, now: u64) {

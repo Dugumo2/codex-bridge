@@ -10,6 +10,7 @@
 //! sendInput、resumeAgent、v2 interacted 在收敛启用时配对唯一承载活动；历史完成轮不作为新工作。
 use super::*;
 use crate::claim::{Owner, State};
+use crate::i18n::{tr, trf};
 use crate::policy::Policy;
 use serde_json::json;
 
@@ -608,11 +609,16 @@ impl Machine {
             EvidenceKind::V1Spawn | EvidenceKind::V2Started => "spawnAgent",
             EvidenceKind::V2Interrupted | EvidenceKind::V2Completed => "subAgentActivity",
         };
-        let receiver = receivers.first().map_or("未知", String::as_str);
+        let receiver = receivers
+            .first()
+            .map_or(tr("未知", "unknown"), String::as_str);
         self.log_unconfirmed_call(
             run_id,
             key,
-            &format!("{tool} 归属未确认，接收方 {receiver}"),
+            &trf!(
+                "{tool} 归属未确认，接收方 {receiver}",
+                "{tool}: attribution unconfirmed, receiver {receiver}"
+            ),
             actions,
         );
     }
@@ -695,7 +701,14 @@ impl Machine {
                 // 同一操作已因容量被淘汰：迟到的通知不能重新开户，否则会在条件已变时按现行规则误配。
                 // 未确认行记进标记里的所属运行，不看当下父轮归属；运行号为空的小桶命中照样挡，
                 // 但没有运行可写未确认行，只留 Warn，不触发记录缺口。
-                self.block_late_operation(&key, &owner, kind, &receivers, "已因容量淘汰", actions);
+                self.block_late_operation(
+                    &key,
+                    &owner,
+                    kind,
+                    &receivers,
+                    tr("已因容量淘汰", "evicted because of the capacity limit"),
+                    actions,
+                );
                 return;
             }
             if let Some(owner) = self.evicted_turn_owner(&key) {
@@ -704,7 +717,10 @@ impl Machine {
                     &owner,
                     kind,
                     &receivers,
-                    "所属运行的淘汰标记已满、按父轮记过",
+                    tr(
+                        "所属运行的淘汰标记已满、按父轮记过",
+                        "the run's eviction marks are full; recorded under the parent turn",
+                    ),
                     actions,
                 );
                 return;
@@ -715,7 +731,10 @@ impl Machine {
                     &owner,
                     kind,
                     &receivers,
-                    "所属运行的淘汰标记已达上限",
+                    tr(
+                        "所属运行的淘汰标记已达上限",
+                        "the run's eviction marks have reached their limit",
+                    ),
                     actions,
                 );
                 return;
@@ -1480,7 +1499,12 @@ impl Machine {
                 op.outcome = EvidenceOutcome::Unproven;
             }
         }
-        self.candidate_unbound(key, child, "归属未确认", actions);
+        self.candidate_unbound(
+            key,
+            child,
+            tr("归属未确认", "attribution unconfirmed"),
+            actions,
+        );
         self.log_unconfirmed_followup(key, child, actions);
         self.release_gate_pending(key);
     }
@@ -1603,7 +1627,12 @@ impl Machine {
                 if self.relations.aux.spawn_waits.get(child) == Some(key) {
                     self.relations.aux.spawn_waits.remove(child);
                 }
-                self.candidate_unbound(key, child, "首轮身份不明", actions);
+                self.candidate_unbound(
+                    key,
+                    child,
+                    tr("首轮身份不明", "the first turn's identity is unclear"),
+                    actions,
+                );
             }
         }
     }
@@ -1744,7 +1773,7 @@ impl Machine {
                 None,
                 Some(&key.item_id),
                 self.clock.now_ms,
-                "归属冲突",
+                tr("归属冲突", "attribution conflict"),
                 rejection.reason(),
                 false,
                 false,
@@ -1858,16 +1887,19 @@ impl Machine {
     ) {
         let binding_key = (child.to_owned(), turn.to_owned());
         let conflict = if let Some(claim) = self.claims.get(child) {
-            Some(format!(
+            Some(trf!(
                 "子线程有独立认领（运行 {}）",
-                claim.run_id.as_deref().unwrap_or("无")
+                "the sub-thread has its own claim (run {})",
+                claim.run_id.as_deref().unwrap_or(tr("无", "none"))
             ))
         } else {
             match self.relations.bindings.get(&binding_key) {
                 Some(b) if b.run_id == run && b.status == BindingStatus::Bound => return,
-                Some(b) if b.status == BindingStatus::Bound => {
-                    Some(format!("该轮已归属运行 {}", b.run_id))
-                }
+                Some(b) if b.status == BindingStatus::Bound => Some(trf!(
+                    "该轮已归属运行 {}",
+                    "the turn already belongs to run {}",
+                    b.run_id
+                )),
                 _ => None,
             }
         };
@@ -1880,7 +1912,7 @@ impl Machine {
                 Some(turn),
                 None,
                 self.clock.now_ms,
-                "归属冲突",
+                tr("归属冲突", "attribution conflict"),
                 &reason,
                 false,
                 false,
@@ -1932,8 +1964,8 @@ impl Machine {
             Some(turn),
             None,
             self.clock.now_ms,
-            "纳入运行",
-            "已确认活动绑定",
+            tr("纳入运行", "added to the run"),
+            tr("已确认活动绑定", "activity binding confirmed"),
             false,
             false,
             None,
@@ -2097,7 +2129,15 @@ impl Machine {
                         continue;
                     }
                     self.relations.aux.spawn_waits.remove(&child);
-                    self.candidate_unbound(&key, &child, "父轮结束前未见首轮", actions);
+                    self.candidate_unbound(
+                        &key,
+                        &child,
+                        tr(
+                            "父轮结束前未见首轮",
+                            "the first turn was not seen before the parent turn ended",
+                        ),
+                        actions,
+                    );
                 }
             }
             if self.op_confirmed(&key) {
@@ -2322,7 +2362,12 @@ impl Machine {
             for child in receivers {
                 if self.relations.aux.spawn_waits.get(&child) == Some(&key) {
                     self.relations.aux.spawn_waits.remove(&child);
-                    self.candidate_unbound(&key, &child, "证据过期", actions);
+                    self.candidate_unbound(
+                        &key,
+                        &child,
+                        tr("证据过期", "the evidence has expired"),
+                        actions,
+                    );
                 }
             }
             let run = self.relations.operations[&key].run_id.clone();

@@ -1,5 +1,6 @@
 //! Windows 句柄均由 RAII 持有；扩展属性在 CreateProcessW 返回前保持有效。
 
+use crate::i18n::{tr, trf};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::mem::{size_of, size_of_val, zeroed};
@@ -17,7 +18,11 @@ use windows_sys::Win32::System::Threading::*;
 use super::{DiagArgs, Outcome};
 
 fn error(context: &str) -> String {
-    format!("{context}：{}", std::io::Error::last_os_error())
+    trf!(
+        "{context}：{}",
+        "{context}: {}",
+        std::io::Error::last_os_error()
+    )
 }
 
 fn owned(handle: HANDLE, context: &str) -> Result<OwnedHandle, String> {
@@ -32,7 +37,11 @@ fn owned(handle: HANDLE, context: &str) -> Result<OwnedHandle, String> {
 fn wide(value: &OsStr) -> Result<Vec<u16>, String> {
     let mut units: Vec<_> = value.encode_wide().collect();
     if units.contains(&0) {
-        return Err("程序路径或参数含空字符".into());
+        return Err(tr(
+            "程序路径或参数含空字符",
+            "The program path or arguments contain null characters",
+        )
+        .into());
     }
     units.push(0);
     Ok(units)
@@ -73,13 +82,20 @@ fn command_line(command: &[OsString]) -> Result<(Vec<u16>, Vec<u16>), String> {
         let parts: Result<Vec<_>, _> = command
             .iter()
             .map(|v| {
-                v.to_str()
-                    .map(|s| (s, false))
-                    .ok_or("批处理参数不是有效 Unicode".to_owned())
+                v.to_str().map(|s| (s, false)).ok_or(
+                    tr(
+                        "批处理参数不是有效 Unicode",
+                        "A batch argument is not valid Unicode",
+                    )
+                    .to_owned(),
+                )
             })
             .collect();
         let tail = super::cmd_line(&parts?)?;
-        let system = std::env::var_os("SystemRoot").ok_or("缺少系统目录 SystemRoot")?;
+        let system = std::env::var_os("SystemRoot").ok_or(tr(
+            "缺少系统目录 SystemRoot",
+            "SystemRoot, the system directory, is missing",
+        ))?;
         let cmd = PathBuf::from(system).join("System32").join("cmd.exe");
         let mut line = crt_arg(cmd.as_os_str())?;
         line.push(32);
@@ -117,7 +133,10 @@ impl Attributes {
         };
         if unsafe { InitializeProcThreadAttributeList(this.ptr(), 2, 0, &mut bytes) } == 0 {
             // 初始化失败，不能调用 DeleteProcThreadAttributeList。
-            return Err(error("初始化进程属性失败"));
+            return Err(error(tr(
+                "初始化进程属性失败",
+                "Initializing the process attributes failed",
+            )));
         }
         this.initialized = true;
         Ok(this)
@@ -140,7 +159,10 @@ impl Attributes {
             )
         } == 0
         {
-            return Err(error("设置进程属性失败"));
+            return Err(error(tr(
+                "设置进程属性失败",
+                "Setting the process attributes failed",
+            )));
         }
         Ok(())
     }
@@ -171,18 +193,26 @@ fn inherited(source: HANDLE) -> Result<OwnedHandle, String> {
         )
     } == 0
     {
-        return Err(error("复制标准句柄失败"));
+        return Err(error(tr(
+            "复制标准句柄失败",
+            "Duplicating a standard handle failed",
+        )));
     }
-    owned(handle, "复制标准句柄失败")
+    owned(
+        handle,
+        tr("复制标准句柄失败", "Duplicating a standard handle failed"),
+    )
 }
 
 fn output_handle(kind: u32) -> Result<OwnedHandle, String> {
     let handle = unsafe { GetStdHandle(kind) };
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-        let file = File::options()
-            .write(true)
-            .open("NUL")
-            .map_err(|e| format!("打开空输出失败：{e}"))?;
+        let file = File::options().write(true).open("NUL").map_err(|e| {
+            trf!(
+                "打开空输出失败：{e}",
+                "Opening the empty output failed: {e}"
+            )
+        })?;
         inherited(file.as_raw_handle())
     } else {
         inherited(handle)
@@ -192,7 +222,7 @@ fn output_handle(kind: u32) -> Result<OwnedHandle, String> {
 fn new_job() -> Result<OwnedHandle, String> {
     let job = owned(
         unsafe { CreateJobObjectW(null(), null()) },
-        "创建诊断 Job 失败",
+        tr("创建诊断 Job 失败", "Creating the diagnostic Job failed"),
     )?;
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -205,14 +235,20 @@ fn new_job() -> Result<OwnedHandle, String> {
         )
     } == 0
     {
-        return Err(error("设置诊断 Job 限制失败"));
+        return Err(error(tr(
+            "设置诊断 Job 限制失败",
+            "Setting limits on the diagnostic Job failed",
+        )));
     }
     Ok(job)
 }
 
 fn finish_job(job: HANDLE) -> Result<(), String> {
     if unsafe { TerminateJobObject(job, 125) } == 0 {
-        return Err(error("终止诊断 Job 失败"));
+        return Err(error(tr(
+            "终止诊断 Job 失败",
+            "Ending the diagnostic Job failed",
+        )));
     }
     wait_job_empty(job)
 }
@@ -231,13 +267,20 @@ fn wait_job_empty(job: HANDLE) -> Result<(), String> {
             )
         } == 0
         {
-            return Err(error("查询诊断 Job 收尾失败"));
+            return Err(error(tr(
+                "查询诊断 Job 收尾失败",
+                "Querying how the diagnostic Job finished failed",
+            )));
         }
         if info.ActiveProcesses == 0 {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err("诊断 Job 收尾超过 2 秒".into());
+            return Err(tr(
+                "诊断 Job 收尾超过 2 秒",
+                "The diagnostic Job took more than 2 seconds to finish",
+            )
+            .into());
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -246,7 +289,8 @@ fn wait_job_empty(job: HANDLE) -> Result<(), String> {
 pub(super) fn execute(args: &DiagArgs) -> Result<Outcome, String> {
     let (application, mut line) = command_line(&args.command)?;
     let job = new_job()?;
-    let null_input = File::open("NUL").map_err(|e| format!("打开空输入失败：{e}"))?;
+    let null_input = File::open("NUL")
+        .map_err(|e| trf!("打开空输入失败：{e}", "Opening the empty input failed: {e}"))?;
     let stdin = inherited(null_input.as_raw_handle())?;
     let stdout = output_handle(STD_OUTPUT_HANDLE)?;
     let stderr = output_handle(STD_ERROR_HANDLE)?;
@@ -283,10 +327,25 @@ pub(super) fn execute(args: &DiagArgs) -> Result<Outcome, String> {
         )
     } == 0
     {
-        return Err(error("创建诊断进程失败"));
+        return Err(error(tr(
+            "创建诊断进程失败",
+            "Creating the diagnostic process failed",
+        )));
     }
-    let process = owned(info.hProcess, "取得诊断进程句柄失败")?;
-    let thread = owned(info.hThread, "取得诊断线程句柄失败")?;
+    let process = owned(
+        info.hProcess,
+        tr(
+            "取得诊断进程句柄失败",
+            "Getting the diagnostic process handle failed",
+        ),
+    )?;
+    let thread = owned(
+        info.hThread,
+        tr(
+            "取得诊断线程句柄失败",
+            "Getting the diagnostic thread handle failed",
+        ),
+    )?;
     let result = (|| {
         let mut in_job = 0;
         if unsafe { IsProcessInJob(process.as_raw_handle(), job.as_raw_handle(), &mut in_job) } == 0
@@ -296,24 +355,37 @@ pub(super) fn execute(args: &DiagArgs) -> Result<Outcome, String> {
             unsafe {
                 TerminateProcess(process.as_raw_handle(), 125);
                 if WaitForSingleObject(process.as_raw_handle(), 2000) != WAIT_OBJECT_0 {
-                    return Err("未加入指定 Job 的诊断进程未能按期回收".into());
+                    return Err(tr("未加入指定 Job 的诊断进程未能按期回收", "A diagnostic process that did not join its Job could not be reclaimed in time").into());
                 }
             }
-            return Err("创建后的诊断进程不属于指定独立 Job".into());
+            return Err(tr(
+                "创建后的诊断进程不属于指定独立 Job",
+                "The created diagnostic process does not belong to its separate Job",
+            )
+            .into());
         }
         if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
-            return Err(error("恢复诊断进程失败"));
+            return Err(error(tr(
+                "恢复诊断进程失败",
+                "Resuming the diagnostic process failed",
+            )));
         }
         match unsafe { WaitForSingleObject(process.as_raw_handle(), args.timeout_ms as u32) } {
             WAIT_OBJECT_0 => {
                 let mut exit_code = 0;
                 if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut exit_code) } == 0 {
-                    return Err(error("读取诊断退出码失败"));
+                    return Err(error(tr(
+                        "读取诊断退出码失败",
+                        "Reading the diagnostic exit code failed",
+                    )));
                 }
                 Ok(Outcome::Exited { exit_code })
             }
             WAIT_TIMEOUT => Ok(Outcome::Timeout),
-            _ => Err(error("等待诊断进程失败")),
+            _ => Err(error(tr(
+                "等待诊断进程失败",
+                "Waiting for the diagnostic process failed",
+            ))),
         }
     })();
     // 正常退出同样要结束后代，先确认 Job 归零，再允许发布状态。

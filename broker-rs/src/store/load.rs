@@ -2,6 +2,7 @@
 
 use super::disk::{read_envelope_limited, Gate};
 use super::*;
+use crate::i18n::tr;
 use crate::runs::types::{Ready, RunState};
 use serde::de::{SeqAccess, Visitor};
 use std::collections::{BTreeMap, BTreeSet};
@@ -140,16 +141,23 @@ impl Selection {
             gate.check()?;
             let retained = self.records.get_mut(id).unwrap();
             let restored = read_envelope_limited::<RunRecord>(&retained.path, retained.bytes)?
-                .ok_or_else(|| std::io::Error::other("恢复旧候选失败：源文件已不存在"))?;
+                .ok_or_else(|| {
+                    std::io::Error::other(tr(
+                        "恢复旧候选失败：源文件已不存在",
+                        "Restoring an old candidate failed: the source file no longer exists",
+                    ))
+                })?;
             gate.check()?;
             if restored.epoch != retained.epoch
                 || restored.revision != retained.revision
                 || restored.payload.run_id != retained.summary.run_id
                 || restored.payload.started_at != retained.summary.started_at
             {
-                return Err(
-                    std::io::Error::other("恢复旧候选失败：源文件在扫描期间发生变化").into(),
-                );
+                return Err(std::io::Error::other(tr(
+                    "恢复旧候选失败：源文件在扫描期间发生变化",
+                    "Restoring an old candidate failed: the source file changed during the scan",
+                ))
+                .into());
             }
             retained.record = Some(restored.payload);
             self.bytes += retained.bytes;
@@ -256,7 +264,12 @@ impl Selection {
         }
         let parsed = (|| {
             let envelope = read_envelope_limited::<RunRecord>(path, self.limit - self.bytes)?
-                .ok_or_else(|| std::io::Error::other("扫描期间运行文件已不存在"))?;
+                .ok_or_else(|| {
+                    std::io::Error::other(tr(
+                        "扫描期间运行文件已不存在",
+                        "A run file disappeared during the scan",
+                    ))
+                })?;
             gate.check()?;
             if envelope.epoch > epoch {
                 return Err(StoreError::Superseded {
@@ -267,7 +280,11 @@ impl Selection {
             if envelope.payload.run_id != summary.run_id
                 || envelope.payload.started_at != summary.started_at
             {
-                return Err(std::io::Error::other("扫描期间运行记录发生变化").into());
+                return Err(std::io::Error::other(tr(
+                    "扫描期间运行记录发生变化",
+                    "A run record changed during the scan",
+                ))
+                .into());
             }
             Ok(envelope)
         })();
@@ -321,7 +338,11 @@ impl Selection {
 
     pub fn finish(mut self, index: &mut ThreadIndexFile) -> Result<Vec<RunRecord>, StoreError> {
         if !self.complete() {
-            return Err(std::io::Error::other("旧候选恢复未完成，放弃本次初始化").into());
+            return Err(std::io::Error::other(tr(
+                "旧候选恢复未完成，放弃本次初始化",
+                "Restoring old candidates did not finish; this initialization was abandoned",
+            ))
+            .into());
         }
         for (thread, id) in &self.latest {
             let run = self.records[id].record.as_ref().unwrap();

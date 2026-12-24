@@ -3,6 +3,7 @@
 //! 登记表只在内存中保存地址与令牌；落盘记录只写状态、固定原因和时间。
 
 use crate::claim::{Action, ClaimToken, ConnId, Machine, TimerKind};
+use crate::i18n::{tr, trf};
 use crate::inbox::InboxKind;
 use crate::notify::{
     ended_kind, render_ended, render_pending, DeliverFailure, NotifyInput, NotifyTarget,
@@ -280,7 +281,7 @@ impl Machine {
             run,
             self.clock.now_ms,
             "notifyRegistered",
-            "推送已登记",
+            tr("推送已登记", "registered"),
             actions,
         );
         if !pending_shown {
@@ -302,7 +303,7 @@ impl Machine {
             self.write_notify_record(
                 run,
                 NotifyState::Registered,
-                Some("wait 已接收".into()),
+                Some(tr("wait 已接收", "a wait already received the result").into()),
                 Some(registration.via),
                 Some(false),
                 None,
@@ -312,7 +313,10 @@ impl Machine {
                 run,
                 self.clock.now_ms,
                 "notifySkipped",
-                "推送未发：wait 已接收",
+                tr(
+                    "推送未发：wait 已接收",
+                    "not sent: a wait already received the result",
+                ),
                 actions,
             );
             return;
@@ -498,14 +502,14 @@ impl Machine {
                     actions,
                 );
                 let kind = match inflight.event {
-                    NotifyEvent::Pending => "待答",
-                    NotifyEvent::Ended => "结束",
+                    NotifyEvent::Pending => tr("待答", "pending items"),
+                    NotifyEvent::Ended => tr("结束", "run ended"),
                 };
                 self.runs.log(
                     run,
                     self.clock.now_ms,
                     "notifySent",
-                    &format!("推送已投出（{kind}）"),
+                    &trf!("推送已投出（{kind}）", "sent ({kind})"),
                     actions,
                 );
             }
@@ -535,7 +539,7 @@ impl Machine {
                     run,
                     self.clock.now_ms,
                     "notifyFailed",
-                    &format!("推送失败：{}", failure.reason()),
+                    &trf!("推送失败：{}", "failed: {}", failure.reason()),
                     actions,
                 );
             }

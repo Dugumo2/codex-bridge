@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { tr } from "../i18n";
 import { CxbError, type ApprovalPolicyName } from "./contracts";
 import type { Output } from "./output";
 import { bounded } from "./wait-run";
@@ -21,7 +22,7 @@ export interface ApprovalPreflightResult {
 }
 
 function object(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new CxbError("LOCAL_ERROR", "配置必须为对象");
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new CxbError("LOCAL_ERROR", tr("配置必须为对象", "The settings must be an object"));
   return value as Record<string, unknown>;
 }
 
@@ -65,8 +66,8 @@ export async function approvalPreflight(policy: ApprovalPolicyName, env: NodeJS.
       });
       const risk = policy === "never" && (mode !== "approve" || explicitRisk);
       const knownMode = typeof mode === "string" && ["approve", "auto", "prompt", "writes"].includes(mode);
-      servers.push({ name, source, effectiveMode: explicitRisk ? "工具覆盖需要审批" : knownMode ? mode as string : mode === undefined ? "未配置" : "未知模式",
-        risk, suggestion: risk ? "需要搜索/MCP 时请加 --approval auto" : "无需调整" });
+      servers.push({ name, source, effectiveMode: explicitRisk ? tr("工具覆盖需要审批", "tool overrides need approval") : knownMode ? mode as string : mode === undefined ? tr("未配置", "not configured") : tr("未知模式", "unknown mode"),
+        risk, suggestion: risk ? tr("需要搜索/MCP 时请加 --approval auto", "add --approval auto if you need search or MCP") : tr("无需调整", "nothing to change") });
     }
     return { check: "mcpApprovalRisk", status: servers.some((server) => server.risk) ? "warn" : "ok", servers };
   } catch (error) {
@@ -79,5 +80,7 @@ export function reportApprovalPreflight(result: ApprovalPreflightResult, out: Ou
   if (result.status === "unavailable") { out.progress("approval preflight: unavailable"); return; }
   const names = result.servers.filter((server) => server.risk).map((server) =>
     server.name.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " "));
-  if (names.length) out.notice(`[cxb] 提醒：当前审批为 never，MCP 服务器 ${names.join("、")} 的工具请求可能被 Codex 拒绝；需要搜索/MCP 时请加 --approval auto。`);
+  if (names.length) out.notice(tr(
+    `[cxb] 提醒：当前审批为 never，MCP 服务器 ${names.join("、")} 的工具请求可能被 Codex 拒绝；需要搜索/MCP 时请加 --approval auto。`,
+    `[cxb] Note: approval is never, so Codex may reject tool requests from MCP server(s) ${names.join(", ")}; add --approval auto if you need search or MCP.`));
 }

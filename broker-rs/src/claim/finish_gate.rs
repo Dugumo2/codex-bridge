@@ -8,6 +8,7 @@
 //!   直接输入，true 但仍在活动绑定或属于未提交结束的运行时拒绝，未知交给上游。
 //! - 生命周期门禁：rm、purge 的安全检查集合（子树、发现不完整、目标正被使用），拒绝时逐条列原因。
 use super::{Action, ClientRequest, Machine, State};
+use crate::i18n::tr;
 use crate::proto::{self, code};
 use crate::relations::{
     Activity, Authority, BindingStatus, DiscoveryCaller, DiscoveryScope, MemberActivity,
@@ -303,7 +304,7 @@ impl Machine {
             reject(
                 request,
                 code::THREAD_BUSY,
-                "子代理树的停止尚未确认，暂不接受新的工作；请先 cxb wait 或 cxb stop 核实",
+                tr("子代理树的停止尚未确认，暂不接受新的工作；请先 cxb wait 或 cxb stop 核实", "The sub-agent tree's stop is not confirmed, so new work is not accepted yet; run cxb wait or cxb stop to verify it first"),
                 json!({"reason": "treeStopping", "threadId": thread}),
                 actions,
             );
@@ -323,7 +324,7 @@ impl Machine {
                 reject(
                     request,
                     code::GENERAL_ERROR,
-                    "子代理线程不接受直接输入，请从父线程继续",
+                    tr("子代理线程不接受直接输入，请从父线程继续", "Sub-agent threads do not accept direct input; continue from the parent thread"),
                     json!({"reason": "subagentNoDirectInput", "threadId": thread,
                         "parentThreadId": edge.parent_thread_id}),
                     actions,
@@ -337,7 +338,7 @@ impl Machine {
                 reject(
                     request,
                     code::THREAD_BUSY,
-                    "子代理线程仍在活动或属于尚未结束的运行，请先 cxb wait 或 cxb stop",
+                    tr("子代理线程仍在活动或属于尚未结束的运行，请先 cxb wait 或 cxb stop", "The sub-agent thread is still active or belongs to a run that has not ended; run cxb wait or cxb stop first"),
                     json!({"reason": "subagentBusy", "threadId": thread, "runId": run,
                         "parentThreadId": edge.parent_thread_id}),
                     actions,
@@ -538,7 +539,7 @@ impl Machine {
                     }
                 }
                 None => blockers.push(json!({"threadId": check.thread, "runId": null,
-                    "reason": "discoveryIncomplete", "detail": ["发现已取消"]})),
+                    "reason": "discoveryIncomplete", "detail": [tr("发现已取消", "discovery was cancelled")]})),
             }
             if blockers.is_empty() {
                 // 检查通过：原请求重新分派，门禁只放行这一次。
@@ -652,7 +653,7 @@ impl Machine {
                 || context.identity.execution_thread_id == thread;
             if (root && self.run_has_candidates(run)) || self.run_has_candidate(run, thread) {
                 blockers.push(json!({"threadId": thread, "runId": run,
-                    "reason": "discoveryIncomplete", "detail": ["子代理候选归属仍待核实"]}));
+                    "reason": "discoveryIncomplete", "detail": [tr("子代理候选归属仍待核实", "the attribution of sub-agent candidates still has to be verified")]}));
             } else if root
                 && (!context.members.is_empty() || !self.run_lineage_threads(run).is_empty())
                 && !context.discovery.complete
@@ -731,7 +732,7 @@ fn reject_blockers(
     reject(
         request,
         code::THREAD_BUSY,
-        "线程属于子代理树或子代理仍在使用，未执行",
+        tr("线程属于子代理树或子代理仍在使用，未执行", "The thread belongs to a sub-agent tree or a sub-agent is still in use; nothing was done"),
         json!({"reason": "threadBusy", "threadId": thread, "blockers": blockers}),
         actions,
     );

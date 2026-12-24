@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { sanitizeForTerminal } from "./terminal-text";
 import { CxbError, type BrokerRpc, type LifecycleInfo, type RunResult, type RunModelSummary, type ThreadSummary } from "./contracts";
 import { readAllRuns, readLifecycle, readPendingInbox, readThreadIndex, type ThreadIndexEntry } from "./ledger";
@@ -45,11 +46,13 @@ function listDiagnosticFields(run: RunResult) {
 
 function statusLabel(item: ListItem): string {
   const notes: string[] = [];
-  if (item.status === "interrupted" && item.interruptReason === "stallTimeout") notes.push("无进展超时");
-  if (item.status === "interrupted" && item.interruptReason === "upstreamAccessError") notes.push("访问报错即停");
-  if (item.status === "running" && item.stall?.phase === "verifying") notes.push("无进展核实中");
-  if (item.upstreamError) notes.push(`上游 ${item.upstreamError.httpStatusCode ?? item.upstreamError.category}×${item.upstreamError.count}`);
-  return `${item.status}${notes.length ? `（${notes.join("；")}）` : ""}`;
+  if (item.status === "interrupted" && item.interruptReason === "stallTimeout") notes.push(tr("无进展超时", "no progress within the time limit"));
+  if (item.status === "interrupted" && item.interruptReason === "upstreamAccessError") notes.push(tr("访问报错即停", "stopped on an access error"));
+  if (item.status === "running" && item.stall?.phase === "verifying") notes.push(tr("无进展核实中", "checking for progress"));
+  if (item.upstreamError) notes.push(tr(
+    `上游 ${item.upstreamError.httpStatusCode ?? item.upstreamError.category}×${item.upstreamError.count}`,
+    `upstream ${item.upstreamError.httpStatusCode ?? item.upstreamError.category}×${item.upstreamError.count}`));
+  return `${item.status}${notes.length ? tr(`（${notes.join("；")}）`, ` (${notes.join("; ")})`) : ""}`;
 }
 
 type LocalThread = Pick<ThreadSummary, "threadId" | "shortId" | "lastRunId" | "updatedAt" | "model" | "preview" | "meta">
@@ -115,7 +118,7 @@ export const ls: CommandHandler = async (ctx) => {
     try { index = readThreadIndex(ctx.workspace.workspaceDir); } catch { /* 索引不可读时不折叠，照常列出。 */ }
     if (ctx.parsed.options.local) {
       items = localItems(localThreads(ctx.workspace.workspaceDir), diskRuns);
-      ctx.out.progress("已跳过服务器查询：指定了 --local");
+      ctx.out.progress(tr("已跳过服务器查询：指定了 --local", "Skipped the server query because --local was given"));
     } else {
       let rpc;
       let summaries: ThreadSummary[] | undefined;
@@ -124,7 +127,7 @@ export const ls: CommandHandler = async (ctx) => {
         summaries = (await rpc.request<{ threads: ThreadSummary[] }>("broker/threads/list", {})).threads;
       } catch (error) {
         if (session.signal.aborted || error instanceof CxbError && error.code === "LOCAL_ERROR") throw error;
-        ctx.out.notice("无法连接或读取 broker，改为显示本地账本");
+        ctx.out.notice(tr("无法连接或读取 broker，改为显示本地账本", "Cannot connect to or read from the broker; showing local records instead"));
       }
       items = localItems(summaries ?? localThreads(ctx.workspace.workspaceDir), diskRuns);
       if (rpc && summaries) {
@@ -149,17 +152,19 @@ export const ls: CommandHandler = async (ctx) => {
             }
             if (!Array.isArray(page.data) || !(page.nextCursor === null || typeof page.nextCursor === "string")
               || page.data.some((thread) => typeof thread.id !== "string" || !Number.isFinite(thread.updatedAt))) {
-              throw new CxbError("CODEX_FAILED", "服务器线程列表回包损坏");
+              throw new CxbError("CODEX_FAILED", tr("服务器线程列表回包损坏", "The server's thread list reply is corrupt"));
             }
             count += page.data.length;
             for (const thread of page.data) {
-              if (merged.has(thread.id)) { ctx.out.progress(`跳过重复线程 ${thread.id}：保留本地摘要`); continue; }
+              if (merged.has(thread.id)) { ctx.out.progress(tr(
+                `跳过重复线程 ${thread.id}：保留本地摘要`,
+                `Skipped duplicate thread ${thread.id}; the local summary was kept`)); continue; }
               merged.set(thread.id, { threadId: thread.id, shortId: null, status: `server:${thread.status?.type ?? "notLoaded"}`,
                 lastRunId: null, updatedAt: thread.updatedAt * 1000, ...threadModelDisplay(thread.id, thread.model ?? null, []), preview: preview(thread.preview), goal: thread.goal ?? null });
             }
             cursor = page.nextCursor;
             more = cursor !== null;
-            if (cursor !== null && (!cursor || seen.has(cursor))) throw new CxbError("CODEX_FAILED", "服务器线程分页游标没有前进");
+            if (cursor !== null && (!cursor || seen.has(cursor))) throw new CxbError("CODEX_FAILED", tr("服务器线程分页游标没有前进", "The server's thread page cursor did not advance"));
             if (cursor !== null) seen.add(cursor);
             const ranked = sorted(foldSubagents([...merged.values()], index));
             const last = page.data.at(-1);
@@ -171,8 +176,10 @@ export const ls: CommandHandler = async (ctx) => {
         } catch (error) {
           if (session.signal.aborted) throw error;
           more = false;
-          ctx.out.notice("服务器线程查询失败，改为显示本地账本");
-        } finally { ctx.out.progress(`服务器发现 ${count} 条线程，耗时 ${Date.now() - started} 毫秒`); }
+          ctx.out.notice(tr("服务器线程查询失败，改为显示本地账本", "The server's thread query failed; showing local records instead"));
+        } finally { ctx.out.progress(tr(
+          `服务器发现 ${count} 条线程，耗时 ${Date.now() - started} 毫秒`,
+          `The server reported ${count} threads in ${Date.now() - started} ms`)); }
       }
     }
     items = foldSubagents(items, index);
@@ -186,7 +193,9 @@ export const ls: CommandHandler = async (ctx) => {
           { threadIds: [...new Set(items.map((item) => item.threadId))] })).runs;
       } catch (error) {
         if (session.signal.aborted) throw error;
-        ctx.out.notice("无法读取在线运行摘要，模型来源按本地账本显示");
+        ctx.out.notice(tr(
+          "无法读取在线运行摘要，模型来源按本地账本显示",
+          "Cannot read online run summaries; model sources are shown from local records"));
       }
     }
     for (const item of items) {
@@ -205,19 +214,29 @@ export const ls: CommandHandler = async (ctx) => {
     for (const item of items) if (item.subagentJoin && pending && item.pendingCount === undefined) {
       item.pendingCount = pending.filter((entry) => entry.runId === item.lastRunId && entry.kind !== "guardian").length;
     }
-    ctx.out.progress(`共发现 ${ranked.length} 条线程，显示 ${items.length} 条`);
+    ctx.out.progress(tr(
+      `共发现 ${ranked.length} 条线程，显示 ${items.length} 条`,
+      `Found ${ranked.length} threads, showing ${items.length}`));
     ctx.out.result("SHORT_ID STATUS LAST_RUN UPDATED MODEL REASONING PREVIEW\n");
     for (const item of items) {
       const status = statusLabel(item);
-      ctx.out.result(sanitizeForTerminal(`${item.shortId ?? item.threadId.slice(0, 13)} ${status} ${item.lastRunId ?? "-"} ${new Date(item.updatedAt).toISOString()} ${modelLabel(item)} ${item.reasoning ?? "-"} ${item.subagents?.length ? `[子代理 ${item.subagents.length}] ` : ""}${item.preview ?? ""}\n`));
+      ctx.out.result(sanitizeForTerminal(`${item.shortId ?? item.threadId.slice(0, 13)} ${status} ${item.lastRunId ?? "-"} ${new Date(item.updatedAt).toISOString()} ${modelLabel(item)} ${item.reasoning ?? "-"} ${item.subagents?.length ? tr(
+        `[子代理 ${item.subagents.length}] `,
+        `[sub-agents ${item.subagents.length}] `) : ""}${item.preview ?? ""}\n`));
     }
     for (const item of items) if (item.childrenStop) for (const line of stopReportLines(item.childrenStop)) ctx.out.notice(`${item.shortId ?? item.threadId} ${line}`);
     for (const item of items) if (item.backgroundCleanup && !item.childrenStop) for (const line of backgroundLines(item.threadId, item.backgroundCleanup)) ctx.out.notice(line);
     for (const item of items) {
       for (const line of convergenceLines(item, item.pendingCount ?? 0)) ctx.out.notice(`${item.shortId ?? item.threadId} ${line}`);
-      if (item.result) ctx.out.result(`${item.stageResult ? "阶段结果" : "最终结果"}：${preview(item.result)}\n`);
-      if (item.ready === "pending") ctx.out.notice(`${item.shortId ?? item.threadId} 结果尚未就绪，请用 cxb wait 核实`);
-      if (item.ready === "unavailable") ctx.out.notice(`${item.shortId ?? item.threadId} 最终结果不可用（unavailable）`);
+      if (item.result) ctx.out.result(tr(
+        `${item.stageResult ? "阶段结果" : "最终结果"}：${preview(item.result)}\n`,
+        `${item.stageResult ? "Interim result" : "Final result"}: ${preview(item.result)}\n`));
+      if (item.ready === "pending") ctx.out.notice(tr(
+        `${item.shortId ?? item.threadId} 结果尚未就绪，请用 cxb wait 核实`,
+        `${item.shortId ?? item.threadId}: the result is not ready yet; check with cxb wait`));
+      if (item.ready === "unavailable") ctx.out.notice(tr(
+        `${item.shortId ?? item.threadId} 最终结果不可用（unavailable）`,
+        `${item.shortId ?? item.threadId}: the final result is unavailable`));
     }
     ctx.out.resultJson({ ok: true, command: "ls", workspace: ctx.workspace.root, source, items, truncated });
     return 0;

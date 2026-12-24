@@ -95,7 +95,7 @@ describe("静态树日志真实 broker", () => {
     await broker.inject("child-b", "error", { turnId: b.turnId, willRetry: true,
       error: { message: "请求失败 Authorization: secret-tree-value", codexErrorInfo: "other" } });
     for (const threadId of ["grandchild", "child-a", "child-b"]) await broker.request("fixture/turn", { threadId, action: "complete" });
-    await broker.hasRow((row) => row.source?.threadId === "child-b" && row.event === "轮次完成");
+    await broker.hasRow((row) => row.source?.threadId === "child-b" && row.event === "turnCompleted");
     const snapshot = await broker.request("broker/threads/watch", { threadId: ROOT });
     expect(snapshot.run).toMatchObject({ runId: run.runId, state: "running", currentTurnId: run.turn.id });
     expect(snapshot.run.turns).toEqual([]);
@@ -110,9 +110,9 @@ describe("静态树日志真实 broker", () => {
     expect(rows.find((row) => row.source?.itemId === "item-grandchild")?.source).toMatchObject({
       rootThreadId: ROOT, threadId: "grandchild", parentThreadId: "child-a", sourceRole: "subagent", turnId: g.turnId });
     expect(rows.find((row) => row.source?.itemId === "item-reused")?.source?.turnId).not.toBe(a.turnId);
-    expect(rows.filter((row) => row.event === "轮次完成" && row.source?.turnId === a.turnId)).toHaveLength(1);
-    expect(rows.find((row) => row.event === "子线程错误")?.content).toContain("willRetry=true");
-    expect(rows.filter((row) => row.event === "子线程错误").map((row) => row.content).join("\n")).not.toContain("secret-tree-value");
+    expect(rows.filter((row) => row.event === "turnCompleted" && row.source?.turnId === a.turnId)).toHaveLength(1);
+    expect(rows.find((row) => row.event === "childError")?.content).toContain("willRetry=true");
+    expect(rows.filter((row) => row.event === "childError").map((row) => row.content).join("\n")).not.toContain("secret-tree-value");
 
     // 正常旧命令依然只展示根／review；先过滤再取尾，不能被子代理活动挤掉。
     const old = await broker.cli(["show", ROOT, "--log", "--full", "--json"]);
@@ -122,7 +122,7 @@ describe("静态树日志真实 broker", () => {
     for (const text of ["乙子标记", "孙标记", "甲子标记", "复用标记", "@cxb2"]) expect(JSON.stringify(ownItems)).not.toContain(text);
     await broker.request("fixture/turn", { threadId: "child-a", action: "complete" });
     await broker.inject(ROOT, "turn/completed", { turn: { id: run.turn.id, status: "completed", items: [], error: null } });
-    await broker.hasRow((row) => row.event === "轮次完成" && row.source?.threadId === ROOT && row.source.turnId === run.turn.id);
+    await broker.hasRow((row) => row.event === "turnCompleted" && row.source?.threadId === ROOT && row.source.turnId === run.turn.id);
     await broker.stopServer();
     broker.env.CXB_BROKER_BIN = join(broker.dir, `不存在的-${brokerExeName()}`);
     const tree = await broker.cli(["show", ROOT, "--log", "--tree", "--full", "--json"]);
@@ -155,11 +155,11 @@ describe("静态树日志真实 broker", () => {
     const before = await broker.request("broker/threads/watch", { threadId: ROOT });
     expect(broker.rows().some((row) => row.source?.threadId === "early-grandchild")).toBe(false);
     await broker.request("fixture/release", { holdId: child.holdId });
-    await broker.hasRow((row) => row.source?.threadId === "early-grandchild" && row.event === "轮次完成");
+    await broker.hasRow((row) => row.source?.threadId === "early-grandchild" && row.event === "turnCompleted");
     const rows = broker.rows();
     const delayed = rows.filter((row) => row.source?.threadId === "early-grandchild"
-      && ["轮次开始", "条目完成", "子线程错误", "轮次完成"].includes(row.event));
-    expect(delayed.map((row) => row.event)).toEqual(["轮次开始", "条目完成", "子线程错误", "轮次完成"]);
+      && ["turnStarted", "itemCompleted", "childError", "turnCompleted"].includes(row.event));
+    expect(delayed.map((row) => row.event)).toEqual(["turnStarted", "itemCompleted", "childError", "turnCompleted"]);
     const barrier = rows.find((row) => row.source?.itemId === "before-binding-barrier")!;
     for (const row of delayed) {
       expect(row.runId).toBe(run.runId);
@@ -167,8 +167,8 @@ describe("静态树日志真实 broker", () => {
       expect(row.ts <= barrier.ts).toBe(true);
       expect(rows.indexOf(row)).toBeGreaterThan(rows.indexOf(barrier));
     }
-    expect(delayed.find((row) => row.event === "子线程错误")!.content).toContain('"Cookie":"[已隐藏]"');
-    expect(delayed.find((row) => row.event === "子线程错误")!.content).not.toContain("sid=abc123");
+    expect(delayed.find((row) => row.event === "childError")!.content).toContain('"Cookie":"[已隐藏]"');
+    expect(delayed.find((row) => row.event === "childError")!.content).not.toContain("sid=abc123");
     const after = await broker.request("broker/threads/watch", { threadId: ROOT });
     expect(after.run.state).toBe("running");
     expect(after.run.turns).toEqual(before.run.turns);
@@ -191,10 +191,10 @@ describe("静态树日志真实 broker", () => {
     expect(broker.rows().some((row) => row.source?.itemId === "late-item")).toBe(false);
     await broker.request("fixture/release", { holdId: child.holdId });
     await broker.hasRow((row) => row.source?.itemId === "late-item");
-    await broker.hasRow((row) => row.source?.threadId === "late-child" && row.event === "轮次完成");
+    await broker.hasRow((row) => row.source?.threadId === "late-child" && row.event === "turnCompleted");
     const rows = broker.rows();
     expect(rows.find((row) => row.source?.itemId === "late-item")?.source).toMatchObject({ late: true, turnId: child.turnId });
-    expect(rows.filter((row) => row.source?.threadId === "late-child" && row.event === "轮次完成")).toHaveLength(1);
+    expect(rows.filter((row) => row.source?.threadId === "late-child" && row.event === "turnCompleted")).toHaveLength(1);
     const after = await broker.request("broker/threads/watch", { threadId: ROOT });
     expect(after.run.state).toBe("running");
     expect(after.run.turns).toEqual(before.run.turns);

@@ -36,6 +36,16 @@ function unixBaselineBrokerSocketPath(dataRoot: string, key: string): string {
   writeFileSync(file, source.replace(marker, helper + marker).replace(originalLines, patchedLines), "utf8");
 }
 
+/** 基线只认识中文事件名；读日志时用现行的代号表换回去，基线自己的筛选与显示规则不变。 */
+function patchEventNames(dir: string): void {
+  const file = join(dir, "src/cxb/ledger.ts");
+  const source = readFileSync(file, "utf8");
+  const split = 'const [ts, run, event, ...rest] = line.split(" ");';
+  if (!source.includes(split)) throw new Error("冻结 CLI 日志解析片段不匹配");
+  writeFileSync(file, `import { eventLabel } from ${JSON.stringify(resolve(import.meta.dir, "../log-events.ts"))};\n`
+    + source.replace(split, 'const [ts, run, code, ...rest] = line.split(" ");\n    const event = code && eventLabel(code);'), "utf8");
+}
+
 /** 从固定提交导出只读 CLI，不依赖主工作树当前处于哪个版本。 */
 export function upstreamBaselineCli() {
   const parent = resolve(tmpdir());
@@ -53,6 +63,7 @@ export function upstreamBaselineCli() {
     const extract = spawnSync("tar", ["-xf", "source.tar", "-C", "."], { cwd: dir, timeout: 30_000, windowsHide: true, encoding: "utf8" });
     if (extract.status !== 0) throw new Error(`解包冻结 CLI 失败：${extract.stderr || extract.error?.message}`);
     if (process.platform !== "win32") patchUnixWorkspace(dir);
+    patchEventNames(dir);
     return { main: join(dir, "src/cxb/main.ts"), dispose };
   } catch (error) { dispose(); throw error; }
 }

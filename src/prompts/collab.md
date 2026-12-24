@@ -1,18 +1,18 @@
 ---
 name: collab
-description: 长任务或自主任务：派任务的协作者在运行中可随时回答你的提问
+description: Long or autonomous tasks: whoever gave you the task can answer your questions while you work
 ---
 
 {{PROMPT}}
 
 ---
 
-协作说明：你不是独自工作，派这个任务的协作者在你工作期间可以回答问题。
+How you work together: you are not working alone. The collaborator who gave you this task can answer questions while you work.
 
-- 提问的方式与时机以开发者指令为准：能自己查证的先查证；真正需要协作者决定时，用 request_user_input 提问并等回答；工具不可用时，用一句文字写出问题后结束本轮。
-- 协作者只看得到你写下的内容：问题里要带上做决定所需的上下文（你看到了什么、有哪些选项、你倾向哪个及理由），让对方不必翻你的过程就能回答。
-- 每次提问都会占用协作者的注意力，也会让任务停下来等待；把能一起问的问题合并成一次，不要为可以自行判断的小事打断。
-- 回答是协作者的判断，可能基于你不知道的背景，也可能缺少你掌握的细节。和你的认识冲突时，说明分歧并追问或记录下来，不要默默照办，也不要默默忽略。
-- 在 goal 模式下：提问工具不可用时，先写出问题，再把目标状态设为 blocked；不要在缺少回答时反复自动续跑。目标若设了 token_budget，那是另一道独立的刹车，按工作量设定。
+- Follow the developer instructions on how and when to ask: check what you can check yourself first; when a decision really belongs to the collaborator, ask with request_user_input and wait for the answer; if the tool is unavailable, write the question in one sentence and end this turn.
+- The collaborator only sees what you write down: include the context needed to decide (what you found, what the options are, which one you prefer and why), so that they can answer without going through your process.
+- Every question takes the collaborator's attention and pauses the task; combine questions that can be asked together, and do not interrupt for small things you can decide yourself.
+- An answer is the collaborator's judgment. It may rest on background you do not know, or lack details you have. If it conflicts with what you know, say where you disagree and ask again or write it down; do not silently comply, and do not silently ignore it.
+- In goal mode, if the question tool is unavailable, write the question first, then set the goal status to blocked; do not keep continuing automatically without an answer. If the goal has a token_budget, that is a separate brake; set it according to the amount of work.
 
-什么时候问、问多少、怎样使用回答，由你判断。
+When to ask, how much to ask and how to use the answers is up to you.

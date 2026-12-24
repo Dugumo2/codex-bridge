@@ -28,8 +28,10 @@ let processes: Processes;
 let connection: BrokerConnection | null = null;
 let legacyReview = false;
 let innerReview = false;
+let english = false;
 
 beforeEach(() => {
+  english = false;
   legacyReview = false;
   innerReview = false;
   sandbox = mkdtempSync(join(tmpdir(), "cxb-lifecycle-e2e-"));
@@ -74,6 +76,7 @@ function cliEnv(scenario: string): NodeJS.ProcessEnv {
     ...homeEnv(join(sandbox, "profile")),
     CXB_HOME: join(sandbox, "cxb-home"), CODEX_HOME: join(sandbox, "codex-home"),
     CXB_BROKER_BIN: BROKER_BIN, CXB_SERVER: "private",
+    ...(english ? { LC_ALL: "en_US.UTF-8" } : {}),
     MOCK_E2E_LEGACY_REVIEW: legacyReview ? "1" : "",
     MOCK_E2E_REVIEW_INNER_TURN: innerReview ? "1" : "",
     MOCK_BACKGROUND_TERMINALS: JSON.stringify({ enabled: true }), MOCK_E2E_SCENARIO: scenario, MOCK_E2E_LOG: join(sandbox, "mock.log"),
@@ -172,7 +175,7 @@ describe("日志与生命周期真实入口", () => {
 
     const logPath = join(workspaceDir(), "runs", `${first.shortId}.log`);
     // 日志由 broker 的写入任务排队落盘，会晚于命令返回；两次运行的结尾都写下后再读，也免得改写时与追加相撞。
-    await until(() => existsSync(logPath) && readFileSync(logPath, "utf8").split(" 运行结束 ").length > 2, 10_000, "两次运行的日志未落盘");
+    await until(() => existsSync(logPath) && readFileSync(logPath, "utf8").split(" runEnded ").length > 2, 10_000, "两次运行的日志未落盘");
     const raw = readFileSync(logPath, "utf8");
     const lines = raw.trimEnd().split(/\r?\n/);
     const runIds = [...new Set(lines.map((line) => line.split(" ")[1]).filter((id) => /^run-/.test(id)))];
@@ -194,6 +197,25 @@ describe("日志与生命周期真实入口", () => {
     expect(followed).toMatchObject({ terminal: true, status: "completed" });
     expect(runIds).toContain(followed.runId);
     expect(followedLines.filter((item) => typeof item.text === "string").every((item) => !item.text.includes("undefined"))).toBe(true);
+  }, TEST_LIMIT_MS);
+
+  test("英文界面下命令输出、运行日志与写给 Codex 的规则都是英文", async () => {
+    english = true;
+    const chinese = /[\p{Script=Han}\u3000-\u303f\uff00-\uffef]/u;
+    const ran = await cxb("complete", "run", "run in English");
+    expectOk(ran);
+    expect(ran.stderr).toContain("Model: ");
+    expect(ran.stderr.replaceAll(sandbox, "")).not.toMatch(chinese);
+    const listed = json((await cxb("complete", "ls", "--local", "--json")).stdout).items[0];
+    const logPath = join(workspaceDir(), "runs", `${listed.shortId}.log`);
+    await until(() => existsSync(logPath) && readFileSync(logPath, "utf8").includes(" runEnded "), 10_000, "运行日志未落盘");
+    const shown = await cxb("complete", "show", "--log", listed.shortId);
+    expectOk(shown);
+    expect(shown.stdout).toContain("Run started");
+    expect(shown.stdout).toContain("User: run in English");
+    const started = mockLog().find((entry) => entry.method === "thread/start");
+    expect(started?.params.developerInstructions).toContain("[cxb sub-agent rules v");
+    expect(started?.params.developerInstructions).not.toMatch(chinese);
   }, TEST_LIMIT_MS);
 
   for (const legacy of [false, true]) test(`${legacy ? "legacy broker 互操作" : "inline CLI"} review 的 rm 便利停止并归档`, async () => {

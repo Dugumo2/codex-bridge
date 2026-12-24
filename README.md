@@ -15,7 +15,7 @@
 
 **cxb** lets [Claude Code](https://docs.anthropic.com/en/docs/claude-code) hand work to [OpenAI Codex](https://github.com/openai/codex) and get the result back in the same session. You can run tasks, review code, continue a thread, answer Codex's approvals and questions, and wait for Codex sub-agents to finish. Everything is plain commands with stable exit codes and JSON output.
 
-> Current version: 0.8.2. Runs on **Windows, macOS, and Linux (x86_64 and ARM64, including WSL 2)**.
+> Current version: 0.8.3. Runs on **Windows, macOS, and Linux (x86_64 and ARM64, including WSL 2)**.
 
 ## Why
 
@@ -82,7 +82,7 @@ The installer downloads the package for your system, checks its checksum, and in
 | `bin/cxb` (Windows: also `cxb.cmd`) | Command wrappers |
 | `scripts/cxb.js`, `cxb-broker` (Windows: `cxb-broker.exe`) | The CLI and the broker |
 | `prompts/` | Built-in templates |
-| `skill/cxb/SKILL.md` | The Claude Code skill |
+| `skill/cxb/` | The Claude Code skill, in English and Chinese |
 
 The installer **does not change PATH**. When it finishes, it prints PATH commands (on macOS and Linux, an `export PATH=...` line and a `fish_add_path ...` line). Once PATH is updated (open a new terminal on Windows; on macOS and Linux run the `export` line or reload your profile, or use the fish command), check the setup:
 
@@ -133,6 +133,8 @@ The plugin contains only the skill. The cxb command still has to be installed as
 
 Without the plugin, pass the skill directory when you install cxb, for example `bash install.sh --skill-dir ~/.claude/skills`, or `pwsh -File install.ps1 -SkillDir $env:USERPROFILE\.claude\skills` on Windows. Pick one of the two: with both, Claude sees the same skill twice. If you registered the skill before, delete `~/.claude/skills/cxb` before you switch to the plugin.
 
+The plugin contains the English skill; the installer registers the Chinese one if cxb runs in Chinese.
+
 Then ask Claude to delegate, for example "have Codex implement this and review the diff". The skill tells Claude how to write a brief, pick flags, run long tasks in the background, handle the inbox and check the result.
 
 ## Quick start
@@ -152,7 +154,7 @@ Run `cxb --help` or `cxb <command> --help` for every option. The skill file [`SK
 
 ### Sub-agents
 
-When a task uses sub-agents, cxb waits for them and summarizes their results in the same run. If sub-agents assign work directly to each other (`followup_task` or `send_message` between siblings), the turns this wakes cannot be attributed and are reported as `归属未确认` (attribution unconfirmed), so the summary may miss them. For complete results, ask in the prompt that sub-agents hand such work back to the parent thread (usually the root) and let it relay.
+When a task uses sub-agents, cxb waits for them and summarizes their results in the same run. If sub-agents assign work directly to each other (`followup_task` or `send_message` between siblings), the turns this wakes cannot be attributed and are reported as "attribution unconfirmed", so the summary may miss them. For complete results, ask in the prompt that sub-agents hand such work back to the parent thread (usually the root) and let it relay.
 
 ### Notifications
 
@@ -190,6 +192,7 @@ cxb config notify on
 | `auto-archive` | `off` | Set to a number of days (30–3650) to archive Codex threads cxb created that have been idle that long; pinned threads and threads in use are left alone |
 | `mcp-disabled`, `mcp-when-never` | none, `keep` | MCP servers to turn off for cxb threads |
 | `memory` | `false` | Let Codex remember new threads |
+| `language` | follows the environment | `en` or `zh`. Without it, cxb looks at `LC_ALL`, `LC_MESSAGES` and `LANG`, then the system language; Chinese gets Chinese, everything else English |
 | `server` | `auto` | `auto` uses the desktop app's shared server when it is reachable, `shared` only uses it, `private` always starts a private one |
 | `broker-idle-timeout` | 300 | Seconds before an idle broker exits |
 

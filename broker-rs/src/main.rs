@@ -14,7 +14,7 @@ fn main() -> ExitCode {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(err) => {
             tracing::error!(error = %err, "cxb-broker 退出");
-            eprintln!("cxb-broker：{err}");
+            eprintln!("cxb-broker: {err}");
             ExitCode::FAILURE
         }
     };

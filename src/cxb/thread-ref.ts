@@ -1,6 +1,7 @@
 // src/cxb/thread-ref.ts — 线程 ID 解析（run、show、stop、rm、wait 共用；
 // 短 ID、唯一前缀、服务器 UUID）。规则：先精确匹配 threadId 或 shortId，再按前缀匹配两者；多于一个报歧义。
 
+import { tr } from "../i18n";
 import { CxbError, type BrokerRpc, type ThreadSummary } from "./contracts";
 import { readLifecycle, readThreadIndex, type LifecycleRecord } from "./ledger";
 
@@ -20,13 +21,15 @@ export function matchThread<T extends Candidate>(ref: string, candidates: readon
   // 每个候选至多出现一次：同一线程的两个字段都命中前缀也只算一个。
   const matches = candidates.filter((c) => c.threadId.startsWith(ref) || (!!c.shortId && c.shortId.startsWith(ref)));
   if (matches.length > 1) {
-    throw new CxbError("AMBIGUOUS", `线程 ID 前缀 ${ref} 不唯一：${matches.slice(0, 5).map((c) => c.shortId).join("、")}${matches.length > 5 ? " 等" : ""}`, { id: ref });
+    throw new CxbError("AMBIGUOUS", tr(
+      `线程 ID 前缀 ${ref} 不唯一：${matches.slice(0, 5).map((c) => c.shortId).join("、")}${matches.length > 5 ? " 等" : ""}`,
+      `Thread ID prefix ${ref} is ambiguous: ${matches.slice(0, 5).map((c) => c.shortId).join(", ")}${matches.length > 5 ? " and more" : ""}`), { id: ref });
   }
   return matches[0] ?? null;
 }
 
 function notFound(ref: string): CxbError {
-  return new CxbError("NOT_FOUND", "找不到指定线程，请检查 ID 与工作区（-d）", { id: ref });
+  return new CxbError("NOT_FOUND", tr("找不到指定线程，请检查 ID 与工作区（-d）", "Cannot find that thread; check the ID and the workspace (-d)"), { id: ref });
 }
 
 /**

@@ -11,12 +11,49 @@ set -euo pipefail
 release_version=""
 release_base=${CXB_RELEASE_BASE_URL:-https://github.com/Dugumo2/codex-bridge/releases}
 
+# 输出语言与 cxb 的判断顺序一致：cxb 的 language 设置、环境变量、系统语言；是中文用中文，其余用英文。
+detect_lang() {
+    local locale
+    locale=$(sed -n 's/.*"language": *"\([a-z]*\)".*/\1/p' "${CXB_HOME:-${HOME:-}/.codex-bridge}/config.json" 2>/dev/null) || true
+    [[ -n $locale ]] || locale=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
+    case $locale in
+        "" | C | C.* | POSIX) locale=$(defaults read -g AppleLocale 2>/dev/null) || true ;;
+    esac
+    case $locale in
+        zh | zh[-_.]*) printf 'zh' ;;
+        *) printf 'en' ;;
+    esac
+}
+lang=$(detect_lang)
+
+# 两种语言的文字写在一起：t "中文" "English"。
+t() {
+    if [[ $lang == zh ]]; then printf '%s' "$1"; else printf '%s' "$2"; fi
+}
+
 fail() {
-    printf '安装失败：%s\n' "$1" >&2
+    printf '%s%s\n' "$(t '安装失败：' 'Installation failed: ')" "$(t "$1" "$2")" >&2
     exit 1
 }
 
 show_help() {
+    if [[ $lang != zh ]]; then
+        cat <<'EOF'
+Usage: ./install.sh [options]
+
+Downloads the package for this version, verifies its checksum and installs it.
+
+Options:
+  --prefix <dir>            Install directory; default ~/.cxb
+  --skill-dir <dir>         Skill root; if given, installs <dir>/cxb/SKILL.md
+  --from-source             Build from this repository instead of downloading (needs Rust)
+  --cargo-target-dir <dir>  cargo build directory; default CARGO_TARGET_DIR or broker-rs/target; only with --from-source
+  --help                    Show this help
+
+The installer does not change PATH; it prints the export command to run yourself.
+EOF
+        return
+    fi
     cat <<'EOF'
 用法：./install.sh [选项]
 
@@ -112,25 +149,26 @@ is_wsl() {
 refuse_windows_drive() {
     local path physical_prefix
     is_wsl || return 0
-    physical_prefix=$(physical_path "$prefix") || fail "无法确认安装目录 $prefix 的实际位置"
+    physical_prefix=$(physical_path "$prefix") || fail "无法确认安装目录 $prefix 的实际位置" "cannot determine the real location of the install directory $prefix"
     for path in "$physical_prefix" ${source_dir:+"$source_dir"}; do
         case $path in
-            /mnt | /mnt/*) fail "${path} 在 /mnt/ 下，Windows 挂载盘的权限和套接字行为不符合要求；请放在 Linux 文件系统里" ;;
+            /mnt | /mnt/*) fail "${path} 在 /mnt/ 下，Windows 挂载盘的权限和套接字行为不符合要求；请放在 Linux 文件系统里" \
+                "${path} is under /mnt/; permissions and sockets on mounted Windows drives do not behave as required. Use the Linux file system" ;;
         esac
     done
 }
 
 run_step() {
-    local name=$1 status
-    shift
-    printf '== %s\n' "$name"
+    local zh=$1 en=$2 status
+    shift 2
+    printf '== %s\n' "$(t "$zh" "$en")"
     if "$@"; then
         status=0
     else
         status=$?
     fi
     if ((status != 0)); then
-        fail "${name}（退出码 ${status}）"
+        fail "${zh}（退出码 ${status}）" "${en} (exit code ${status})"
     fi
 }
 
@@ -152,7 +190,7 @@ cargo_target_dir=""
 while (($# > 0)); do
     case $1 in
         --prefix)
-            if (($# < 2)); then fail "--prefix 缺少目录参数"; fi
+            if (($# < 2)); then fail "--prefix 缺少目录参数" "--prefix needs a directory"; fi
             prefix=$2
             prefix_set=1
             shift 2
@@ -163,7 +201,7 @@ while (($# > 0)); do
             shift
             ;;
         --skill-dir)
-            if (($# < 2)); then fail "--skill-dir 缺少目录参数"; fi
+            if (($# < 2)); then fail "--skill-dir 缺少目录参数" "--skill-dir needs a directory"; fi
             skill_dir=$2
             shift 2
             ;;
@@ -176,7 +214,7 @@ while (($# > 0)); do
             shift
             ;;
         --cargo-target-dir)
-            if (($# < 2)); then fail "--cargo-target-dir 缺少目录参数"; fi
+            if (($# < 2)); then fail "--cargo-target-dir 缺少目录参数" "--cargo-target-dir needs a directory"; fi
             cargo_target_dir=$2
             shift 2
             ;;
@@ -190,7 +228,7 @@ while (($# > 0)); do
             exit 0
             ;;
         *)
-            fail "未知参数：${1}（用 --help 查看用法）"
+            fail "未知参数：${1}（用 --help 查看用法）" "unknown option: ${1} (see --help)"
             ;;
     esac
 done
@@ -204,20 +242,20 @@ fi
 source_dir=""
 if ((from_source)); then
     if [[ ! -f $repo_dir/broker-rs/Cargo.toml ]]; then
-        fail "--from-source 需要用克隆下来的仓库里的 install.sh"
+        fail "--from-source 需要用克隆下来的仓库里的 install.sh" "--from-source needs the install.sh inside a clone of the repository"
     fi
     source_dir=$repo_dir
 elif [[ -n $cargo_target_dir ]]; then
-    fail "--cargo-target-dir 只能和 --from-source 一起用"
+    fail "--cargo-target-dir 只能和 --from-source 一起用" "--cargo-target-dir only works with --from-source"
 fi
 
 if ((prefix_set == 0)); then
     if [[ -z ${HOME:-} ]]; then
-        fail "HOME 未设置，无法用默认安装目录；请显式给出 --prefix"
+        fail "HOME 未设置，无法用默认安装目录；请显式给出 --prefix" "HOME is not set, so the default install directory cannot be used; pass --prefix"
     fi
     prefix=$HOME/.cxb
 elif [[ -z $prefix ]]; then
-    fail "--prefix 不能为空"
+    fail "--prefix 不能为空" "--prefix must not be empty"
 fi
 prefix=$(normalize_path "$prefix")
 # 安装会整体替换前缀里的 scripts、prompts、skill，并写入 bin 里的命令，所以只装进 cxb 专用目录：
@@ -227,13 +265,15 @@ install_marker=.cxb-install
 
 legacy_foreign() {
     local relative=$1
-    fail "安装目录 $prefix 像是旧版 cxb 安装，但 ${relative} 不属于 cxb；为避免误删已停止，请移走该条目或改用 cxb 专用目录"
+    fail "安装目录 $prefix 像是旧版 cxb 安装，但 ${relative} 不属于 cxb；为避免误删已停止，请移走该条目或改用 cxb 专用目录" \
+        "the install directory $prefix looks like an older cxb install, but ${relative} does not belong to cxb. Stopped to avoid deleting it; move it away or use a directory just for cxb"
 }
 
 require_listable() {
     local dir=$1
     if [[ ! -r $dir || ! -x $dir ]]; then
-        fail "无法列出安装目录 ${dir} 的内容（需要读取与进入权限）；为避免误删已停止安装"
+        fail "无法列出安装目录 ${dir} 的内容（需要读取与进入权限）；为避免误删已停止安装" \
+            "cannot list the install directory ${dir} (read and enter permissions are needed). Stopped to avoid deleting anything by mistake"
     fi
 }
 
@@ -364,7 +404,7 @@ check_install_prefix() {
     local restore entry name
     local -a entries
     if [[ -e $prefix && ! -d $prefix ]]; then
-        fail "安装目录已存在且不是目录：$prefix"
+        fail "安装目录已存在且不是目录：$prefix" "the install directory exists but is not a directory: $prefix"
     fi
     [[ -d $prefix ]] || return 0
     [[ -f $prefix/$install_marker ]] && return 0
@@ -392,10 +432,11 @@ check_install_prefix() {
         check_legacy_bin
         return 0
     fi
-    fail "安装目录 $prefix 已存在、非空且没有 cxb 安装标记（${install_marker}）；安装会替换其中的 scripts、prompts、skill 和 bin 里的命令，为避免误删，请改用 cxb 专用目录（默认 ~/.cxb）或空目录"
+    fail "安装目录 $prefix 已存在、非空且没有 cxb 安装标记（${install_marker}）；安装会替换其中的 scripts、prompts、skill 和 bin 里的命令，为避免误删，请改用 cxb 专用目录（默认 ~/.cxb）或空目录" \
+        "the install directory $prefix exists, is not empty and has no cxb install marker (${install_marker}). Installing replaces scripts, prompts, skill and the command in bin; to avoid deleting anything by mistake, use a directory just for cxb (default ~/.cxb) or an empty one"
 }
 if [[ $prefix == / ]]; then
-    fail "安装目录不能是文件系统根目录"
+    fail "安装目录不能是文件系统根目录" "the install directory must not be the file system root"
 fi
 check_install_prefix
 if [[ -n $skill_dir ]]; then
@@ -407,7 +448,8 @@ if [[ -z $version && -n $repo_dir && -f $repo_dir/package.json ]]; then
     version=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$repo_dir/package.json")
 fi
 if [[ -z $version ]]; then
-    fail "无法确定要安装的版本；请从 https://github.com/Dugumo2/codex-bridge/releases/latest 重新下载 install.sh"
+    fail "无法确定要安装的版本；请从 https://github.com/Dugumo2/codex-bridge/releases/latest 重新下载 install.sh" \
+        "cannot determine which version to install; download install.sh again from https://github.com/Dugumo2/codex-bridge/releases/latest"
 fi
 
 system=$(uname -s)
@@ -418,7 +460,8 @@ case $system in
         refuse_windows_drive
         ;;
     *)
-        fail "不支持的操作系统：${system}；请使用 macOS 或 Linux，Windows 请运行 install.ps1"
+        fail "不支持的操作系统：${system}；请使用 macOS 或 Linux，Windows 请运行 install.ps1" \
+            "unsupported operating system: ${system}; use macOS or Linux, or run install.ps1 on Windows"
         ;;
 esac
 
@@ -431,7 +474,7 @@ fi
 for cmd in $required; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
         if [[ -n $missing ]]; then
-            missing="${missing}、${cmd}"
+            missing="${missing}$(t '、' ', ')${cmd}"
         else
             missing=$cmd
         fi
@@ -439,15 +482,16 @@ for cmd in $required; do
 done
 if [[ -n $missing ]]; then
     if [[ $system == Linux ]]; then
-        codex_hint='codex：npm install -g @openai/codex 或 GitHub Release 的 musl 版；用 nvm 时请在登录 shell 里运行'
+        codex_hint=$(t 'codex：npm install -g @openai/codex 或 GitHub Release 的 musl 版；用 nvm 时请在登录 shell 里运行' \
+            'codex: npm install -g @openai/codex, or the musl build from its GitHub Releases; with nvm, run this in a login shell')
     else
-        codex_hint='codex：npm install -g @openai/codex'
+        codex_hint=$(t 'codex：npm install -g @openai/codex' 'codex: npm install -g @openai/codex')
     fi
     cargo_hint=""
     if ((from_source)); then
-        cargo_hint='；cargo：https://rustup.rs/'
+        cargo_hint=$(t '；cargo：https://rustup.rs/' '; cargo: https://rustup.rs/')
     fi
-    fail "缺少 ${missing}（bun：https://bun.sh/；${codex_hint}${cargo_hint}）"
+    fail "缺少 ${missing}（bun：https://bun.sh/；${codex_hint}${cargo_hint}）" "missing ${missing} (bun: https://bun.sh/; ${codex_hint}${cargo_hint})"
 fi
 
 if [[ $system == Linux ]] && is_wsl; then
@@ -455,7 +499,8 @@ if [[ $system == Linux ]] && is_wsl; then
     # 不引入 realpath/readlink 作为新工具依赖；bun 已是安装依赖，用它取最终路径。
     codex_real=$(bun -e 'import { realpathSync } from "node:fs"; try { console.log(realpathSync(process.argv[1])); } catch { console.log(process.argv[1]); }' "$codex_path")
     case $codex_real in
-        /mnt/*) fail "codex 位于 ${codex_real}：这是 Windows 侧的 Codex，WSL 2 里请安装 Linux 版" ;;
+        /mnt/*) fail "codex 位于 ${codex_real}：这是 Windows 侧的 Codex，WSL 2 里请安装 Linux 版" \
+            "codex is at ${codex_real}, which is the Windows version; install the Linux version inside WSL 2" ;;
     esac
 fi
 
@@ -471,17 +516,18 @@ stage_from_source() {
         *) cargo_target_dir=$(normalize_path "$repo_dir/$cargo_target_dir") ;;
     esac
     cd "$repo_dir"
-    run_step "安装依赖" bun install --frozen-lockfile
+    run_step "安装依赖" "Installing dependencies" bun install --frozen-lockfile
     export CARGO_TARGET_DIR="$cargo_target_dir"
-    run_step "构建 cxb-broker 正式版" cargo build --release --manifest-path "$repo_dir/broker-rs/Cargo.toml"
+    run_step "构建 cxb-broker 正式版" "Building the cxb-broker release" cargo build --release --manifest-path "$repo_dir/broker-rs/Cargo.toml"
     if [[ ! -f $cargo_target_dir/release/cxb-broker ]]; then
-        fail "cargo 构建完成但未找到 $cargo_target_dir/release/cxb-broker"
+        fail "cargo 构建完成但未找到 $cargo_target_dir/release/cxb-broker" "cargo finished, but $cargo_target_dir/release/cxb-broker was not found"
     fi
     mkdir -p "$stage/scripts" "$stage/skill"
-    run_step "打包 CLI" bun build "$repo_dir/src/cxb/main.ts" --target bun --outfile "$stage/scripts/cxb.js"
+    run_step "打包 CLI" "Bundling the CLI" bun build "$repo_dir/src/cxb/main.ts" --target bun --outfile "$stage/scripts/cxb.js"
     install -m 755 "$cargo_target_dir/release/cxb-broker" "$stage/scripts/cxb-broker"
     cp -R "$repo_dir/src/prompts" "$stage/prompts"
     cp -R "$repo_dir/plugin/skills/cxb" "$stage/skill/cxb"
+    cp "$repo_dir/plugin/SKILL.zh-CN.md" "$stage/skill/cxb/SKILL.zh-CN.md"
     cp "$repo_dir/LICENSE" "$stage/skill/cxb/LICENSE.txt"
 }
 
@@ -493,12 +539,13 @@ stage_from_release() {
         Darwin/x86_64) asset=cxb-macos-x64.tar.gz ;;
         Linux/x86_64) asset=cxb-linux-x64.tar.gz ;;
         Linux/aarch64 | Linux/arm64) asset=cxb-linux-arm64.tar.gz ;;
-        *) fail "没有 ${system} ${machine} 的安装包；可以克隆仓库后用 ./install.sh --from-source 编译" ;;
+        *) fail "没有 ${system} ${machine} 的安装包；可以克隆仓库后用 ./install.sh --from-source 编译" \
+            "there is no package for ${system} ${machine}; you can clone the repository and build with ./install.sh --from-source" ;;
     esac
     url=$release_base/download/v$version
-    printf '== 下载 cxb %s（%s）\n' "$version" "$asset"
-    curl -fsSL --retry 2 -o "$stage/SHA256SUMS" "$url/SHA256SUMS" || fail "下载失败：$url/SHA256SUMS"
-    curl -fSL --retry 2 --progress-bar -o "$stage/$asset" "$url/$asset" || fail "下载失败：$url/$asset"
+    printf '== %s\n' "$(t "下载 cxb ${version}（${asset}）" "Downloading cxb ${version} (${asset})")"
+    curl -fsSL --retry 2 -o "$stage/SHA256SUMS" "$url/SHA256SUMS" || fail "下载失败：$url/SHA256SUMS" "download failed: $url/SHA256SUMS"
+    curl -fSL --retry 2 --progress-bar -o "$stage/$asset" "$url/$asset" || fail "下载失败：$url/$asset" "download failed: $url/$asset"
     expected=$(awk -v name="$asset" '$2 == name { print $1 }' "$stage/SHA256SUMS")
     if command -v sha256sum >/dev/null 2>&1; then
         actual=$(sha256sum "$stage/$asset")
@@ -506,9 +553,10 @@ stage_from_release() {
         actual=$(shasum -a 256 "$stage/$asset")
     fi
     if [[ -z $expected || ${actual%% *} != "$expected" ]]; then
-        fail "${asset} 的校验和不对，下载可能不完整；没有改动现有安装，请重试"
+        fail "${asset} 的校验和不对，下载可能不完整；没有改动现有安装，请重试" \
+            "the checksum of ${asset} does not match; the download may be incomplete. The current install was not changed; try again"
     fi
-    tar -xzf "$stage/$asset" -C "$stage" || fail "解压 ${asset} 失败"
+    tar -xzf "$stage/$asset" -C "$stage" || fail "解压 ${asset} 失败" "extracting ${asset} failed"
 }
 
 if ((from_source)); then
@@ -547,7 +595,7 @@ rm -rf "$incoming"
 mkdir "$incoming"
 if ! cp -R "$stage/scripts" "$stage/prompts" "$stage/skill" "$incoming/"; then
     rm -rf "$incoming"
-    fail "无法写入 ${prefix}；没有改动现有安装"
+    fail "无法写入 ${prefix}；没有改动现有安装" "cannot write to ${prefix}; the current install was not changed"
 fi
 for sub in scripts prompts skill; do
     rm -rf "${prefix:?}/$sub"
@@ -572,25 +620,28 @@ mv -f "$wrapper_tmp" "$bin/cxb"
 if [[ -n $skill_dir ]]; then
     skill_target=$skill_dir/cxb
     mkdir -p "$skill_target"
-    for file in "$prefix/skill/cxb/"*; do
-        cp "$file" "$skill_target/$(basename "$file")"
-    done
-    printf '已注册技能：%s/SKILL.md\n' "$skill_target"
+    if [[ $lang == zh ]]; then
+        cp "$prefix/skill/cxb/SKILL.zh-CN.md" "$skill_target/SKILL.md"
+    else
+        cp "$prefix/skill/cxb/SKILL.md" "$skill_target/SKILL.md"
+    fi
+    cp "$prefix/skill/cxb/LICENSE.txt" "$skill_target/LICENSE.txt"
+    printf '%s%s/SKILL.md\n' "$(t '已注册技能：' 'Skill registered: ')" "$skill_target"
 fi
 
 # 用安装包内的绝对路径验证，不依赖 PATH，也不受开发用的 broker 覆盖变量影响。
 unset CXB_BROKER_BIN
-run_step "检查版本" "$bin/cxb" --version
-printf '== 环境诊断（只有 FAIL 视为安装失败）\n'
+run_step "检查版本" "Checking the version" "$bin/cxb" --version
+printf '== %s\n' "$(t '环境诊断（只有 FAIL 视为安装失败）' 'Checking the environment (only FAIL means the installation failed)')"
 if "$bin/cxb" doctor; then
     :
 else
     status=$?
-    fail "cxb doctor 报告 FAIL，见上方输出（退出码 ${status}）"
+    fail "cxb doctor 报告 FAIL，见上方输出（退出码 ${status}）" "cxb doctor reported FAIL; see the output above (exit code ${status})"
 fi
 
-printf '\n安装完成：%s\n' "$prefix"
-printf '把 cxb 加入当前 shell 的 PATH（需要时手动执行）：\n'
+printf '\n%s%s\n' "$(t '安装完成：' 'Installed: ')" "$prefix"
+printf '%s\n' "$(t '把 cxb 加入当前 shell 的 PATH（需要时手动执行）：' 'To add cxb to PATH in the current shell, run one of these if needed:')"
 escaped_bin=$(escape_for_double_quotes "$bin")
 # PATH 是要打印给用户执行的命令文本，不能在安装脚本里展开。
 # shellcheck disable=SC2016

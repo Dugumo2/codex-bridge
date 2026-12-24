@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { CxbError, EXIT, type ExitCodeForRun, type RunResult, type TurnResult, type WaitRun } from "./contracts";
 import { readRunRecord } from "./ledger";
 import { resultPending, resultTurn } from "./run-result";
@@ -9,10 +10,10 @@ export async function bounded<T>(work: Promise<T>, timeoutMs: number | null, sig
   let abort: (() => void) | undefined;
   try {
     return await Promise.race([work, new Promise<never>((_, reject) => {
-      abort = () => reject(new CxbError("INTERRUPTED", "等待已取消"));
+      abort = () => reject(new CxbError("INTERRUPTED", tr("等待已取消", "The wait was cancelled")));
       if (signal?.aborted) { abort(); return; }
       signal?.addEventListener("abort", abort, { once: true });
-      if (timeoutMs !== null) timer = setTimeout(() => reject(new CxbError("TIMEOUT", "等待运行超时")), Math.max(0, timeoutMs));
+      if (timeoutMs !== null) timer = setTimeout(() => reject(new CxbError("TIMEOUT", tr("等待运行超时", "Waiting for the run timed out"))), Math.max(0, timeoutMs));
     })]);
   } finally {
     clearTimeout(timer);
@@ -38,7 +39,7 @@ export const exitCodeForRun: ExitCodeForRun = (run) => {
 };
 
 export const waitRun: WaitRun = async (rpc, opts) => {
-  if (opts.signal?.aborted) throw new CxbError("INTERRUPTED", "等待已取消");
+  if (opts.signal?.aborted) throw new CxbError("INTERRUPTED", tr("等待已取消", "The wait was cancelled"));
   let current: RunResult | undefined;
   const diagnostics = createDiagnosticStore();
   const recoveryController = new AbortController();
@@ -110,15 +111,17 @@ export const waitRun: WaitRun = async (rpc, opts) => {
         // 之后也不会再有它的通知。手上的结果（例如先到的 ended 带着 pending 的最后一轮）不可交付时，以磁盘记录补全。
         const disk = opts.workspaceDir ? readRunRecord(opts.workspaceDir, opts.runId) : null;
         if (disk && disk.threadId !== threadId && disk.reviewThreadId !== threadId) {
-          fail(new CxbError("NOT_FOUND", `运行 ${opts.runId} 不属于该线程`, { id: opts.runId }));
+          fail(new CxbError("NOT_FOUND", tr(`运行 ${opts.runId} 不属于该线程`, `Run ${opts.runId} does not belong to this thread`), { id: opts.runId }));
           return;
         }
         if (disk) accept(disk);
         if (settled) return;
         if (isUnconfirmedRun(diagnostics.get(opts.runId) ?? {})) { recoverUnconfirmed(); return; }
-        if (!disk && !current) { fail(new CxbError("NOT_FOUND", `找不到运行 ${opts.runId}`, { id: opts.runId })); return; }
+        if (!disk && !current) { fail(new CxbError("NOT_FOUND", tr(`找不到运行 ${opts.runId}`, `Cannot find run ${opts.runId}`), { id: opts.runId })); return; }
         // broker 只淘汰已结束且结果就绪的运行，磁盘上仍是运行中或结果未就绪说明写入未落盘或记录未完整加载。
-        fail(new CxbError("BROKER_UNAVAILABLE", `运行 ${opts.runId} 当前无法取得可靠的终态，请稍后重试`, { id: opts.runId, retryable: true }));
+        fail(new CxbError("BROKER_UNAVAILABLE", tr(
+          `运行 ${opts.runId} 当前无法取得可靠的终态，请稍后重试`,
+          `A reliable final state of run ${opts.runId} is not available right now; try again later`), { id: opts.runId, retryable: true }));
       } catch (error) { fail(error); }
     }, (error) => {
       if (isUnconfirmedRun(diagnostics.get(opts.runId) ?? {})) recoverUnconfirmed();
@@ -152,12 +155,12 @@ export const waitRun: WaitRun = async (rpc, opts) => {
       if (results.size > 100) results.delete(Math.min(...results.keys()));
       check();
     }));
-    disposers.push(rpc.onClose(() => fail(new CxbError("BROKER_UNAVAILABLE", "等待期间 broker 连接断开", { retryable: true }))));
+    disposers.push(rpc.onClose(() => fail(new CxbError("BROKER_UNAVAILABLE", tr("等待期间 broker 连接断开", "The broker disconnected while waiting"), { retryable: true }))));
     watch(opts.threadId);
     return await bounded(done, opts.timeoutMs, opts.signal);
   } catch (error) {
     if (error instanceof CxbError) throw error;
-    throw new CxbError("BROKER_UNAVAILABLE", "无法读取运行结果", { cause: error, retryable: true });
+    throw new CxbError("BROKER_UNAVAILABLE", tr("无法读取运行结果", "Cannot read the run result"), { cause: error, retryable: true });
   } finally {
     settled = true;
     recoveryController.abort();

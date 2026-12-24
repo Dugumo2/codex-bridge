@@ -2,6 +2,7 @@
 //!
 //! 令牌只在本模块的内存类型里短暂保存：不实现序列化与克隆，调试输出也不含原值。
 
+use crate::i18n::tr;
 mod deliver;
 mod message;
 pub mod registry;
@@ -60,9 +61,12 @@ pub enum InputError {
 impl fmt::Display for InputError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            InputError::Endpoint => "地址格式不符",
-            InputError::Token => "令牌格式不符",
-            InputError::Shape => "推送参数格式不符",
+            InputError::Endpoint => tr("地址格式不符", "the address format is not valid"),
+            InputError::Token => tr("令牌格式不符", "the token format is not valid"),
+            InputError::Shape => tr(
+                "推送参数格式不符",
+                "the notification parameters are not valid",
+            ),
         })
     }
 }

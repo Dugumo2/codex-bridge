@@ -11,6 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 import { envWithPathPrefix, writeMockCodexScript } from "../test-support/broker-harness";
 import { quickDiscoveryRetry, SubagentJoinHarness, SUBAGENT_JOIN_ROOT as P } from "../test-support/subagent-join-harness";
 import { readRunLog, readRunRecord, readThreadIndex } from "./ledger";
+import { eventLabel } from "./log-events";
 import { resolveWorkspace } from "./workspace";
 import { upstreamBaselineCli } from "./test-fixtures/upstream-baseline";
 import { killSpawnedProcess } from "../test-support/process-identity";
@@ -304,6 +305,11 @@ function baselineStructuredLog(stdout: string): string {
 function withoutNotifyAdditive(stdout: string): string {
   return stdout.replaceAll(",\"notify\":\"off\"", "");
 }
+/** 旧 CLI 的 JSON 用中文写事件名和模型来源，现在是代号；对照前换回当时的写法。 */
+function withLegacyNames(stdout: string): string {
+  return stdout.replace(/"kind":"(\w+)"/g, (_, code: string) => `"kind":"${eventLabel(code)}"`)
+    .replaceAll('"modelSource":"flag"', '"modelSource":"-m 指定"').replaceAll('"reasoningSource":"flag"', '"reasoningSource":"-r 指定"');
+}
 /** 仅为内联审查补上协议回包，复用原模拟器的轮次、停止及分页，不修改现有夹具。 */
 class BaselineHarness extends SubagentJoinHarness {
   override async open(options: { pageSize?: number } = {}) {
@@ -339,7 +345,7 @@ async function baselineSession(main: string, status: "completed" | "interrupted"
     const workspace = resolveWorkspace(h.tempDir, { ...process.env, CXB_HOME: h.home });
     await h.until(async () => {
       const run = await h.record();
-      return !!readRunLog(workspace.workspaceDir, run.shortId)?.some(line => line.runId === h.runId && line.event === "轮次开始");
+      return !!readRunLog(workspace.workspaceDir, run.shortId)?.some(line => line.runId === h.runId && line.event === "turnStarted");
     }, 5000, "开始日志未落盘，不能比较跟随输出");
     let followed = "";
     const following = cli(h, main, ["show", P, "--follow", "--json"], 20000, value => { followed = value; });
@@ -348,7 +354,7 @@ async function baselineSession(main: string, status: "completed" | "interrupted"
     void waiting.catch(() => {});
     // follow 先输出本地 tail，再接实时通知；必须让两次会话跨过相同的初始日志边界。
     await h.until(async () => followed.split("\n").slice(0, -1).some(line => {
-      try { return JSON.parse(line).kind === "轮次开始"; } catch { return false; }
+      try { return ["轮次开始", "turnStarted"].includes(JSON.parse(line).kind); } catch { return false; }
     }), 10000, "跟随尚未输出轮次开始，不能触发轮次结束");
     expect(h.ended()).toHaveLength(0);
     if (status === "interrupted") await h.owner.request("broker/threads/stop", { threadId: P, runId: h.runId }, 15000);
@@ -372,7 +378,7 @@ async function baselineSession(main: string, status: "completed" | "interrupted"
       const snapshot = await h.watch();
       const disk = readRunRecord(workspace.workspaceDir, h.runId);
       const index = readThreadIndex(workspace.workspaceDir).find(entry => entry.threadId === P);
-      const endedLog = readRunLog(workspace.workspaceDir, run.shortId)?.some(line => line.runId === h.runId && line.event === "运行结束");
+      const endedLog = readRunLog(workspace.workspaceDir, run.shortId)?.some(line => line.runId === h.runId && line.event === "runEnded");
       return disk?.state === "ended" && isDeepStrictEqual(disk, snapshot.run)
         && index?.lastRunId === h.runId && index.updatedAt === snapshot.thread.updatedAt && !!endedLog;
     }, 10000, "终态运行、线程索引或结束日志未完全落盘，不能逐字比较");
@@ -385,7 +391,7 @@ async function baselineSession(main: string, status: "completed" | "interrupted"
     return outputs.map(row => {
       // show 读取落盘记录；run/wait 读取线上快照。新增诊断也保留各自的实际字段顺序。
       const source = row.args[0] === "show" ? disk : run;
-      const stdout = main !== BASELINE_CLI ? withoutNotifyAdditive(row.stdout)
+      const stdout = main !== BASELINE_CLI ? withLegacyNames(withoutNotifyAdditive(row.stdout))
         : baselineStructuredLog(status === "interrupted" ? baselineStopDiagnostics(row.stdout, row.args, source) : row.stdout);
       return { ...row, stdout: normalizeCli(stdout, h, source), stderr: normalizeCli(row.stderr, h, source) };
     });

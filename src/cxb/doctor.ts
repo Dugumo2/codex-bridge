@@ -2,6 +2,7 @@ import fs, { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSy
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { tr } from "../i18n";
 import { config } from "../config";
 import type { AccountRead } from "../types";
 import { BrokerNotRunning, connectBroker, resolveBrokerBin, safeSummary } from "./broker-conn";
@@ -17,14 +18,26 @@ export interface DiagnosticLimit { timeoutMs: number; signal: AbortSignal }
 
 /** 输出尚未认证的唯一证据是明确需要认证且没有账号；未知情况宁可放行。 */
 export function describeAuth(read: AccountRead | "unknown"): { ready: boolean; detail: string } {
-  if (read === "unknown") return { ready: true, detail: "未能确认账号（服务器未报告）" };
+  if (read === "unknown") return { ready: true, detail: tr(
+    "未能确认账号（服务器未报告）",
+    "the account could not be confirmed (the server did not report it)") };
   const account = read.account;
-  if (account?.type === "chatgpt") return { ready: true, detail: `ChatGPT 已登录（${[account.planType, account.email].filter(Boolean).join("，")}）` };
-  if (account?.type === "apiKey") return { ready: true, detail: "已配置 API key（本次未验证有效性）" };
-  if (read.requiresOpenaiAuth === false) return { ready: true, detail: "提供方不要求 OpenAI 认证" };
-  if (account?.type) return { ready: true, detail: `未知账号类型 ${account.type}，暂按可用处理` };
-  if (read.requiresOpenaiAuth === true) return { ready: false, detail: "明确未登录" };
-  return { ready: true, detail: "账号与认证要求未报告，暂按可用处理" };
+  if (account?.type === "chatgpt") return { ready: true, detail: tr(
+    `ChatGPT 已登录（${[account.planType, account.email].filter(Boolean).join("，")}）`,
+    `signed in to ChatGPT (${[account.planType, account.email].filter(Boolean).join(", ")})`) };
+  if (account?.type === "apiKey") return { ready: true, detail: tr(
+    "已配置 API key（本次未验证有效性）",
+    "an API key is configured (not verified this time)") };
+  if (read.requiresOpenaiAuth === false) return { ready: true, detail: tr(
+    "提供方不要求 OpenAI 认证",
+    "the provider does not require OpenAI authentication") };
+  if (account?.type) return { ready: true, detail: tr(
+    `未知账号类型 ${account.type}，暂按可用处理`,
+    `unknown account type ${account.type}; treated as usable for now`) };
+  if (read.requiresOpenaiAuth === true) return { ready: false, detail: tr("明确未登录", "not signed in") };
+  return { ready: true, detail: tr(
+    "账号与认证要求未报告，暂按可用处理",
+    "the account and authentication requirements were not reported; treated as usable for now") };
 }
 
 /** 所有外部文本在最终输出前统一脱敏；结构中的敏感字段也不展示原值。 */
@@ -32,7 +45,7 @@ export function safeDiagnostic(value: unknown): unknown {
   if (typeof value === "string") return safeSummary(value);
   if (Array.isArray(value)) return value.map(safeDiagnostic);
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, entry]) =>
-    [safeSummary(key), /token|password|secret|api[_ -]?key|cookie|authorization/i.test(key) ? "[已隐藏]" : safeDiagnostic(entry)]));
+    [safeSummary(key), /token|password|secret|api[_ -]?key|cookie|authorization/i.test(key) ? tr("[已隐藏]", "[hidden]") : safeDiagnostic(entry)]));
   return value;
 }
 
@@ -46,14 +59,20 @@ function detectWsl(): boolean {
 }
 
 function missingCodexMessage(platform: NodeJS.Platform): string {
-  const missing = "PATH 中找不到 codex";
+  const missing = tr("PATH 中找不到 codex", "codex was not found in PATH");
   if (platform === "win32") return missing;
-  if (platform === "linux") return `${missing}；请用 npm install -g @openai/codex 安装，或下载 GitHub Release 的 musl 版；用 nvm 安装 Node 时，非登录 shell 的 PATH 里可能没有 codex`;
-  return `${missing}；请用 npm install -g @openai/codex 或 brew 安装，并注意 GUI 或 launchd 环境的 PATH 可能不同`;
+  if (platform === "linux") return tr(
+    `${missing}；请用 npm install -g @openai/codex 安装，或下载 GitHub Release 的 musl 版；用 nvm 安装 Node 时，非登录 shell 的 PATH 里可能没有 codex`,
+    `${missing}; install it with npm install -g @openai/codex, or download the musl build from its GitHub Releases. If Node was installed with nvm, codex may be missing from the PATH of non-login shells`);
+  return tr(
+    `${missing}；请用 npm install -g @openai/codex 或 brew 安装，并注意 GUI 或 launchd 环境的 PATH 可能不同`,
+    `${missing}; install it with npm install -g @openai/codex or brew. The PATH of GUI or launchd environments may differ`);
 }
 
 /** Codex 的 Linux 沙箱优先用 PATH 里的 bwrap，缺了会尝试自带的一份并在启动时警告；这里同样只提醒，不算失败。 */
-const MISSING_BWRAP_NOTE = "PATH 中找不到 bwrap，Codex 的沙箱会尝试自带的 bubblewrap，在限制非特权用户命名空间的系统上可能无法执行命令；建议安装（Ubuntu/Debian：sudo apt install bubblewrap；Fedora：sudo dnf install bubblewrap）";
+const MISSING_BWRAP_NOTE = tr(
+  "PATH 中找不到 bwrap，Codex 的沙箱会尝试自带的 bubblewrap，在限制非特权用户命名空间的系统上可能无法执行命令；建议安装（Ubuntu/Debian：sudo apt install bubblewrap；Fedora：sudo dnf install bubblewrap）",
+  "bwrap was not found in PATH, so Codex's sandbox will try its bundled bubblewrap; on systems that restrict unprivileged user namespaces, commands may fail to run. Installing it is recommended (Ubuntu/Debian: sudo apt install bubblewrap; Fedora: sudo dnf install bubblewrap)");
 
 function realPathOrSelf(path: string, realpath: (path: string) => string): string {
   try { return realpath(path); }
@@ -75,12 +94,16 @@ const NETWORK_FILESYSTEM_TYPES = new Set([
 function dataRootStorage(dataRoot: string, deps: Pick<DoctorDeps, "platform" | "isWsl" | "realpath" | "statfs">): { status: Status; note?: string } {
   if (deps.platform !== "linux") return { status: "pass" };
   if (deps.isWsl() && realPathOrSelf(dataRoot, deps.realpath).startsWith("/mnt/")) {
-    return { status: "fail", note: "数据根在 /mnt/ 下，Windows 挂载盘的权限和套接字行为不符合要求，请用 CXB_HOME 改到 Linux 文件系统里" };
+    return { status: "fail", note: tr(
+      "数据根在 /mnt/ 下，Windows 挂载盘的权限和套接字行为不符合要求，请用 CXB_HOME 改到 Linux 文件系统里",
+      "the data root is under /mnt/; permissions and sockets on mounted Windows drives do not behave as required. Set CXB_HOME to a directory on the Linux file system") };
   }
   let type: number | undefined;
   try { type = deps.statfs?.(dataRoot).type; } catch { /* 识别失败不影响诊断。 */ }
   if (type !== undefined && NETWORK_FILESYSTEM_TYPES.has(type)) {
-    return { status: "warn", note: "数据根在网络文件系统上，不能多台主机同时使用同一数据根" };
+    return { status: "warn", note: tr(
+      "数据根在网络文件系统上，不能多台主机同时使用同一数据根",
+      "the data root is on a network file system; do not use the same data root from several hosts at once") };
   }
   return { status: "pass" };
 }
@@ -113,9 +136,11 @@ function readDiagStatus(path: string): DiagStatus | null {
  * 等待、结束、收尾共用一个绝对截止时间，整体不超过 `limit.timeoutMs`。
  */
 export async function runDiagnosticProcess(bin: string, args: string[], limit: DiagnosticLimit, broker?: string): Promise<string> {
-  if (limit.signal.aborted) throw new CxbError("INTERRUPTED", "诊断已取消");
+  if (limit.signal.aborted) throw new CxbError("INTERRUPTED", tr("诊断已取消", "The diagnosis was cancelled"));
   // 尾部预算不足时不再创建无法保证按期回收的新进程。
-  if (limit.timeoutMs <= DIAG_RESERVE_MS + FINAL_WAIT_MS) throw new CxbError("TIMEOUT", "剩余期限不足以执行并回收诊断程序");
+  if (limit.timeoutMs <= DIAG_RESERVE_MS + FINAL_WAIT_MS) throw new CxbError("TIMEOUT", tr(
+    "剩余期限不足以执行并回收诊断程序",
+    "Not enough time is left to run the diagnostic program and clean up after it"));
   const deadline = performance.now() + limit.timeoutMs;
   const left = () => Math.max(0, deadline - performance.now());
   const statusFile = broker ? join(tmpdir(), `cxb-diag-${randomUUID()}.json`) : null;
@@ -124,7 +149,7 @@ export async function runDiagnosticProcess(bin: string, args: string[], limit: D
     : [bin, ...args];
   let child: ReturnType<typeof Bun.spawn>;
   try { child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
-  catch (cause) { throw new CxbError("LOCAL_ERROR", "无法执行诊断程序", { cause }); }
+  catch (cause) { throw new CxbError("LOCAL_ERROR", tr("无法执行诊断程序", "Cannot run the diagnostic program"), { cause }); }
   // Unix 的 diag-exec 让诊断程序自成进程组，SIGKILL 会让它来不及结束这一组；先发 SIGTERM 让它收尾，
   // 等待落定后仍未退出才补 SIGKILL。Windows 的 Job 随 diag-exec 退出关闭，直接结束即可。
   const graceful = broker !== undefined && process.platform !== "win32";
@@ -145,7 +170,7 @@ export async function runDiagnosticProcess(bin: string, args: string[], limit: D
         const { done, value } = await reader.read();
         if (done) break;
         size += value.byteLength;
-        if (size > 64 * 1024) throw new CxbError("LOCAL_ERROR", "诊断程序输出超过上限");
+        if (size > 64 * 1024) throw new CxbError("LOCAL_ERROR", tr("诊断程序输出超过上限", "The diagnostic program's output exceeded the limit"));
         chunks.push(value);
       }
       return Buffer.concat(chunks).toString("utf8");
@@ -158,14 +183,24 @@ export async function runDiagnosticProcess(bin: string, args: string[], limit: D
   try {
     const [code, stdout, stderr] = await bounded(io, left() - FINAL_WAIT_MS, limit.signal);
     if (!statusFile) {
-      if (code !== 0) throw new CxbError("LOCAL_ERROR", `诊断程序退出 ${code}：${safeSummary(stderr)}`);
+      if (code !== 0) throw new CxbError("LOCAL_ERROR", tr(
+        `诊断程序退出 ${code}：${safeSummary(stderr)}`,
+        `The diagnostic program exited with ${code}: ${safeSummary(stderr)}`));
       return stdout;
     }
     const status = readDiagStatus(statusFile);
-    if (!status) throw new CxbError("LOCAL_ERROR", `diag-exec 异常（退出 ${code}，没有有效的状态文件）：${safeSummary(stderr)}`);
-    if (status.outcome === "timeout") throw new CxbError("TIMEOUT", "诊断程序超过期限，已结束其进程树");
-    if (status.outcome === "failed") throw new CxbError("LOCAL_ERROR", `diag-exec 失败：${safeSummary(status.reason!)}`);
-    if (status.exitCode !== 0) throw new CxbError("LOCAL_ERROR", `诊断程序退出 ${status.exitCode}：${safeSummary(stderr)}`);
+    if (!status) throw new CxbError("LOCAL_ERROR", tr(
+      `diag-exec 异常（退出 ${code}，没有有效的状态文件）：${safeSummary(stderr)}`,
+      `diag-exec failed (exit ${code}, no valid status file): ${safeSummary(stderr)}`));
+    if (status.outcome === "timeout") throw new CxbError("TIMEOUT", tr(
+      "诊断程序超过期限，已结束其进程树",
+      "The diagnostic program took too long; its process tree was ended"));
+    if (status.outcome === "failed") throw new CxbError("LOCAL_ERROR", tr(
+      `diag-exec 失败：${safeSummary(status.reason!)}`,
+      `diag-exec failed: ${safeSummary(status.reason!)}`));
+    if (status.exitCode !== 0) throw new CxbError("LOCAL_ERROR", tr(
+      `诊断程序退出 ${status.exitCode}：${safeSummary(stderr)}`,
+      `The diagnostic program exited with ${status.exitCode}: ${safeSummary(stderr)}`));
     return stdout;
   } finally {
     limit.signal.removeEventListener("abort", abort);
@@ -187,17 +222,19 @@ export function probeWritable(directory: string): void {
   try {
     mkdirSync(directory, { recursive: true });
     fd = openSync(source, "wx");
-    writeFileSync(fd, "cxb 诊断探测\n");
+    writeFileSync(fd, tr("cxb 诊断探测\n", "cxb diagnostic probe\n"));
     fsyncSync(fd);
     closeSync(fd); fd = undefined;
     renameSync(source, target);
     unlinkSync(target);
-  } catch (cause) { throw new CxbError("LOCAL_ERROR", `目录不可原子写入：${directory}`, { cause }); }
+  } catch (cause) { throw new CxbError("LOCAL_ERROR", tr(
+    `目录不可原子写入：${directory}`,
+    `the directory cannot be written atomically: ${directory}`), { cause }); }
   finally {
     if (fd !== undefined) closeSync(fd);
     for (const path of [source, target]) {
       try { unlinkSync(path); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new CxbError("LOCAL_ERROR", "无法清除诊断探测文件", { cause: error }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new CxbError("LOCAL_ERROR", tr("无法清除诊断探测文件", "Cannot remove the diagnostic probe file"), { cause: error }); }
     }
   }
 }
@@ -247,13 +284,13 @@ export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): Comman
     const markBudget = () => {
       if (exhausted) return;
       exhausted = true;
-      checks.push({ name: "doctorBudget", status: "fail", detail: "诊断总期限用尽" });
+      checks.push({ name: "doctorBudget", status: "fail", detail: tr("诊断总期限用尽", "The overall time for the diagnosis is used up") });
     };
     const check = async (name: string, failure: Status, work: (limit: DiagnosticLimit) => Promise<Omit<DoctorCheck, "name">>, cap = deps.itemMs) => {
-      if (controller.signal.aborted) throw new CxbError("INTERRUPTED", "诊断已取消");
+      if (controller.signal.aborted) throw new CxbError("INTERRUPTED", tr("诊断已取消", "The diagnosis was cancelled"));
       const remaining = deadline - deps.now();
       if (remaining <= 0 || exhausted) {
-        markBudget(); checks.push({ name, status: "warn", detail: "未检查（总期限用尽）" }); return;
+        markBudget(); checks.push({ name, status: "warn", detail: tr("未检查（总期限用尽）", "not checked (the overall time is used up)") }); return;
       }
       const item = new AbortController();
       const cancel = () => item.abort();
@@ -267,83 +304,99 @@ export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): Comman
         const result = await bounded(work({ timeoutMs, signal: item.signal }), null, item.signal);
         checks.push({ ...result, name } as DoctorCheck);
       } catch (error) {
-        if (controller.signal.aborted) throw new CxbError("INTERRUPTED", "诊断已取消");
-        checks.push({ name, status: failure, detail: `${name === "account" ? "未能确认" : "检查失败或超过期限"}：${error instanceof Error ? error.message : "未知错误"}` });
+        if (controller.signal.aborted) throw new CxbError("INTERRUPTED", tr("诊断已取消", "The diagnosis was cancelled"));
+        checks.push({ name, status: failure, detail: tr(
+          `${name === "account" ? "未能确认" : "检查失败或超过期限"}：${error instanceof Error ? error.message : "未知错误"}`,
+          `${name === "account" ? "could not be confirmed" : "the check failed or timed out"}: ${error instanceof Error ? error.message : "unknown error"}`) });
       } finally {
         clearTimeout(timer); item.abort(); controller.signal.removeEventListener("abort", cancel);
       }
       if (deps.now() >= deadline || (expired && byBudget)) markBudget();
     };
-    const unchecked = () => ({ status: "warn" as const, detail: "未检查（broker 未运行或不可用）" });
+    const unchecked = () => ({ status: "warn" as const, detail: tr(
+      "未检查（broker 未运行或不可用）",
+      "not checked (the broker is not running or not available)") });
     const request = async <T>(method: string, params: unknown, limit: DiagnosticLimit): Promise<T> => {
       // 诊断连接没有写操作，取消时直接关闭，终止底层 RPC 的 pending，不能只丢弃外层 Promise。
       const abort = () => { brokerUsable = false; void close(); };
       limit.signal.addEventListener("abort", abort, { once: true });
       try {
-        if (limit.signal.aborted) { abort(); throw new CxbError("INTERRUPTED", "诊断请求已取消"); }
+        if (limit.signal.aborted) { abort(); throw new CxbError("INTERRUPTED", tr("诊断请求已取消", "The diagnostic request was cancelled")); }
         return await bounded(connection!.rpc.request<T>(method, params, { timeoutMs: Math.max(1, Math.min(limit.timeoutMs, deadline - deps.now())) }), limit.timeoutMs, limit.signal);
       } finally { limit.signal.removeEventListener("abort", abort); }
     };
     try {
-      await check("cxb", "fail", async () => ({ status: "pass", detail: `cxb ${config.clientVersion}，Bun ${Bun.version}` }));
+      await check("cxb", "fail", async () => ({ status: "pass", detail: tr(
+        `cxb ${config.clientVersion}，Bun ${Bun.version}`,
+        `cxb ${config.clientVersion}, Bun ${Bun.version}`) }));
       await check("codex", "fail", async (limit) => {
         codex = deps.findExecutable("codex");
         if (!codex) throw new CxbError("LOCAL_ERROR", missingCodexMessage(deps.platform));
         // Windows 版在 WSL 里多半连版本号都报不出来，先说明原因，不去运行它。
         if (deps.platform === "linux" && deps.isWsl() && realPathOrSelf(codex, deps.realpath).startsWith("/mnt/")) {
-          throw new CxbError("LOCAL_ERROR", `找到的是 Windows 版 Codex，WSL 里请安装 Linux 版；${codex}`);
+          throw new CxbError("LOCAL_ERROR", tr(
+            `找到的是 Windows 版 Codex，WSL 里请安装 Linux 版；${codex}`,
+            `this is the Windows version of Codex; install the Linux version inside WSL; ${codex}`));
         }
         // codex 经 broker 的 diag-exec 在 Job 里运行，broker 找不到时不直接运行（无法保证回收进程树）。
         diagBroker = deps.resolveBrokerBin();
         const version = await runProcess(codex, ["--version"], limit, diagBroker);
-        if (!version.trim()) throw new CxbError("LOCAL_ERROR", "codex 未报告版本");
-        const detail = `${codex}；${version}`;
+        if (!version.trim()) throw new CxbError("LOCAL_ERROR", tr("codex 未报告版本", "codex did not report a version"));
+        const detail = tr(`${codex}；${version}`, `${codex}; ${version}`);
         // 详情输出时会截断，提醒放在路径前面。
         if (deps.platform === "linux" && !deps.findExecutable("bwrap")) {
-          return { status: "warn", detail: `${MISSING_BWRAP_NOTE}；${detail}`, path: codex, version };
+          return { status: "warn", detail: tr(`${MISSING_BWRAP_NOTE}；${detail}`, `${MISSING_BWRAP_NOTE}; ${detail}`), path: codex, version };
         }
         return { status: "pass", detail, path: codex, version };
       });
       await check("config", "fail", async () => {
         if (ctx.userConfigError) throw ctx.userConfigError;
-        if (!ctx.userConfig) throw new CxbError("LOCAL_ERROR", "入口未提供配置快照");
+        if (!ctx.userConfig) throw new CxbError("LOCAL_ERROR", tr("入口未提供配置快照", "The entry point did not provide a settings snapshot"));
         const { values, unknownKeys, path } = ctx.userConfig;
         const idleTimeout = values["broker-idle-timeout"] ?? 300;
         const source = Object.hasOwn(values, "broker-idle-timeout") ? "config" : "default";
-        return { status: unknownKeys.length ? "warn" : "pass", detail: `空闲期限 ${idleTimeout} 秒（${source === "config" ? "配置，broker 重启后生效" : "缺省"}）；${unknownKeys.length ? `未知键：${unknownKeys.join("、")}` : "配置正常"}；${path}`, idleTimeout, source, unknownKeys, path };
+        return { status: unknownKeys.length ? "warn" : "pass", detail: tr(
+          `空闲期限 ${idleTimeout} 秒（${source === "config" ? "配置，broker 重启后生效" : "缺省"}）；${unknownKeys.length ? `未知键：${unknownKeys.join("、")}` : "配置正常"}；${path}`,
+          `idle timeout ${idleTimeout} seconds (${source === "config" ? "config, takes effect after the broker restarts" : "default"}); ${unknownKeys.length ? `unknown keys: ${unknownKeys.join(", ")}` : "settings are fine"}; ${path}`), idleTimeout, source, unknownKeys, path };
       });
       await check("notify", "fail", async () => {
         const enabled = ctx.userConfig?.values.notify === "on";
         const socket = typeof process.env.CLAUDE_CODE_MESSAGING_SOCKET === "string" && process.env.CLAUDE_CODE_MESSAGING_SOCKET.length > 0;
         const token = typeof process.env.CLAUDE_CODE_MESSAGING_TOKEN === "string" && process.env.CLAUDE_CODE_MESSAGING_TOKEN.length > 0;
-        return { status: "pass", detail: `推送 ${enabled ? "开" : "关"}；CLAUDE_CODE_MESSAGING_SOCKET ${socket ? "在" : "不在"}；CLAUDE_CODE_MESSAGING_TOKEN ${token ? "在" : "不在"}`,
+        return { status: "pass", detail: tr(
+          `推送 ${enabled ? "开" : "关"}；CLAUDE_CODE_MESSAGING_SOCKET ${socket ? "在" : "不在"}；CLAUDE_CODE_MESSAGING_TOKEN ${token ? "在" : "不在"}`,
+          `notifications ${enabled ? "on" : "off"}; CLAUDE_CODE_MESSAGING_SOCKET ${socket ? "present" : "absent"}; CLAUDE_CODE_MESSAGING_TOKEN ${token ? "present" : "absent"}`),
           switch: enabled ? "on" : "off", socket, token };
       });
       await check("workspace", "fail", async () => {
         for (const directory of new Set([ctx.workspace.root, ctx.workspace.dataRoot, ctx.workspace.workspaceDir])) deps.probeWritable(directory);
-        const transport = process.platform === "win32" ? "管道" : "套接字";
-        const detail = `目录可原子写入；工作区 ${ctx.workspace.root}；键 ${ctx.workspace.key}；${transport} ${ctx.workspace.pipePath}`;
+        const transport = process.platform === "win32" ? tr("管道", "pipe") : tr("套接字", "socket");
+        const detail = tr(
+          `目录可原子写入；工作区 ${ctx.workspace.root}；键 ${ctx.workspace.key}；${transport} ${ctx.workspace.pipePath}`,
+          `the directory can be written atomically; workspace ${ctx.workspace.root}; key ${ctx.workspace.key}; ${transport} ${ctx.workspace.pipePath}`);
         const { status, note } = dataRootStorage(ctx.workspace.dataRoot, deps);
-        return { status, detail: note ? `${note}；${detail}` : detail, root: ctx.workspace.root, key: ctx.workspace.key, pipePath: ctx.workspace.pipePath, dataRoot: ctx.workspace.dataRoot };
+        return { status, detail: note ? tr(`${note}；${detail}`, `${note}; ${detail}`) : detail, root: ctx.workspace.root, key: ctx.workspace.key, pipePath: ctx.workspace.pipePath, dataRoot: ctx.workspace.dataRoot };
       });
       await check("brokerBinary", "fail", async (limit) => {
         brokerBin = deps.resolveBrokerBin();
         const output = await runProcess(brokerBin, ["--version"], limit);
         const match = /^cxb-broker (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/.exec(output.trim());
-        if (!match) throw new CxbError("LOCAL_ERROR", "无法读取 broker 版本");
+        if (!match) throw new CxbError("LOCAL_ERROR", tr("无法读取 broker 版本", "Cannot read the broker version"));
         brokerVersion = match[1];
-        return { status: "pass", detail: `${brokerBin}；版本 ${brokerVersion}`, path: brokerBin, version: brokerVersion };
+        return { status: "pass", detail: tr(`${brokerBin}；版本 ${brokerVersion}`, `${brokerBin}; version ${brokerVersion}`), path: brokerBin, version: brokerVersion };
       });
       await check("broker", "fail", async (limit) => {
         const began = deps.now();
-        if (!brokerBin || !brokerVersion) throw new CxbError("LOCAL_ERROR", "broker 二进制不可用，未连接");
+        if (!brokerBin || !brokerVersion) throw new CxbError("LOCAL_ERROR", tr(
+          "broker 二进制不可用，未连接",
+          "the broker binary is not available, so no connection was made"));
         try {
           const connecting = deps.connectBroker({ workspace: ctx.workspace, brokerBin, expectedBrokerVersion: brokerVersion, probe: true,
             timeoutMs: limit.timeoutMs, signal: limit.signal });
           // 迟到的连接由取得方关闭；检查退出不能丢掉句柄。
           const conn = await connecting.then(async (value) => {
             connection = value;
-            if (limit.signal.aborted) { await close(); throw new CxbError("INTERRUPTED", "探测连接已取消"); }
+            if (limit.signal.aborted) { await close(); throw new CxbError("INTERRUPTED", tr("探测连接已取消", "The probe connection was cancelled")); }
             return value;
           });
           const health = await request<Record<string, unknown>>("broker/health", {}, { ...limit, timeoutMs: Math.max(1, Math.min(deps.itemMs, limit.timeoutMs - (deps.now() - began))) });
@@ -352,18 +405,26 @@ export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): Comman
             && health.brokerVersion === brokerVersion && health.protocolVersion === CXB_PROTOCOL_VERSION;
           brokerUsable = compatible;
           return { status: !compatible ? "fail" : health.storage === "degraded" ? "warn" : "pass",
-            detail: !compatible ? "版本或协议不符；下一个普通命令会在 broker 空闲时自动替换" : `运行中实例的空闲期限未知；storage=${health.storage}，epoch=${health.epoch}，uptimeMs=${health.uptimeMs}，claims=${health.claims}，pending=${health.pending}；本次未拉起实例`,
+            detail: !compatible ? tr(
+              "版本或协议不符；下一个普通命令会在 broker 空闲时自动替换",
+              "the version or protocol does not match; the next regular command replaces the broker when it is idle") : tr(
+              `运行中实例的空闲期限未知；storage=${health.storage}，epoch=${health.epoch}，uptimeMs=${health.uptimeMs}，claims=${health.claims}，pending=${health.pending}；本次未拉起实例`,
+              `the running instance's idle timeout is unknown; storage=${health.storage}, epoch=${health.epoch}, uptimeMs=${health.uptimeMs}, claims=${health.claims}, pending=${health.pending}; no instance was started by this check`),
             launched: false, storage: health.storage, epoch: health.epoch, uptimeMs: health.uptimeMs, claims: health.claims, pending: health.pending,
             survivesParentJob: health.survivesParentJob, parentJob: health.parentJob };
         } catch (error) {
-          if (error instanceof BrokerNotRunning) return { status: "pass", detail: "未运行（空闲退出属正常，下个命令会自动拉起）", launched: false };
+          if (error instanceof BrokerNotRunning) return { status: "pass", detail: tr(
+            "未运行（空闲退出属正常，下个命令会自动拉起）",
+            "not running (exiting when idle is normal; the next command starts it)"), launched: false };
           throw error;
         }
       }, 30_000);
       await check("appServer", "warn", async () => {
         if (!brokerUsable) return unchecked();
         const { server, userAgent } = connection!.handshake;
-        return { status: "pass", detail: `只验证了当前接入路径，其他路径未探测；${server.kind === "shared" ? "本机 features 结果不能代表共享服务器；" : ""}${JSON.stringify(safeDiagnostic(server))}；握手标识 ${userAgent}（broker 自报，不是 app-server 版本）`, server, userAgent };
+        return { status: "pass", detail: tr(
+          `只验证了当前接入路径，其他路径未探测；${server.kind === "shared" ? "本机 features 结果不能代表共享服务器；" : ""}${JSON.stringify(safeDiagnostic(server))}；握手标识 ${userAgent}（broker 自报，不是 app-server 版本）`,
+          `only the current connection path was verified, others were not probed; ${server.kind === "shared" ? "the local features result does not represent the shared server; " : ""}${JSON.stringify(safeDiagnostic(server))}; handshake identifier ${userAgent} (reported by the broker, not the app-server version)`), server, userAgent };
       });
       await check("account", "warn", async (limit) => {
         if (!brokerUsable) return unchecked();
@@ -377,19 +438,23 @@ export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): Comman
         let cursor: string | undefined;
         const end = deps.now() + limit.timeoutMs;
         for (let page = 0; page < 20; page++) {
-          if (limit.signal.aborted) throw new CxbError("TIMEOUT", "模型检查超过期限");
+          if (limit.signal.aborted) throw new CxbError("TIMEOUT", tr("模型检查超过期限", "The model check took too long"));
           const result = await request<{ data: Array<Record<string, unknown>>; nextCursor?: string | null }>("model/list", { ...(cursor ? { cursor } : {}), limit: 100 }, { ...limit, timeoutMs: Math.max(1, end - deps.now()) });
-          if (!Array.isArray(result.data)) throw new CxbError("LOCAL_ERROR", "模型分页数据异常");
+          if (!Array.isArray(result.data)) throw new CxbError("LOCAL_ERROR", tr("模型分页数据异常", "The model pages contain invalid data"));
           models.push(...result.data);
           if (!result.nextCursor) {
             const defaults = models.filter((model) => model.isDefault).map((model) => model.model ?? model.id);
-            return { status: "pass", detail: `共 ${models.length} 个模型；默认模型：${defaults.join("、") || "未报告"}`,
+            return { status: "pass", detail: tr(
+              `共 ${models.length} 个模型；默认模型：${defaults.join("、") || "未报告"}`,
+              `${models.length} models; default model: ${defaults.join(", ") || "not reported"}`),
               count: models.length, defaults, ...(ctx.parsed.globals.verbose ? { models: models.map((m) => ({ id: m.id, model: m.model, isDefault: m.isDefault, supportedReasoningEfforts: m.supportedReasoningEfforts })) } : {}) };
           }
-          if (typeof result.nextCursor !== "string" || seen.has(result.nextCursor)) throw new CxbError("LOCAL_ERROR", "模型分页游标没有前进");
+          if (typeof result.nextCursor !== "string" || seen.has(result.nextCursor)) throw new CxbError("LOCAL_ERROR", tr("模型分页游标没有前进", "The model page cursor did not advance"));
           cursor = result.nextCursor; seen.add(cursor);
         }
-        throw new CxbError("LOCAL_ERROR", "模型分页超过 20 页，未能完整检查");
+        throw new CxbError("LOCAL_ERROR", tr(
+          "模型分页超过 20 页，未能完整检查",
+          "There are more than 20 pages of models; the check is incomplete"));
       });
       await check("mcpApprovalRisk", "warn", async (limit) => {
         const mcpDeadline = deps.now() + limit.timeoutMs;
@@ -416,24 +481,38 @@ export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): Comman
         const riskStatus = !hasClosingRequest ? result.status : result.status === "unavailable" ? "unavailable" : servers.some((server) => server.risk) ? "warn" : "ok";
         const closingUnverified = hasClosingRequest && configured === null;
         const names = [
-          ...(mcpUnverified.length ? [`未能核实：${mcpUnverified.join("、")}`] : []),
-          ...(selection.unknown.length ? [`不存在或已停用：${selection.unknown.join("、")}`] : []),
-          ...(selection.dotted.length ? [`名字含「.」，无法按线程关闭：${selection.dotted.join("、")}`] : []),
+          ...(mcpUnverified.length ? [tr(`未能核实：${mcpUnverified.join("、")}`, `could not be verified: ${mcpUnverified.join(", ")}`)] : []),
+          ...(selection.unknown.length ? [tr(
+            `不存在或已停用：${selection.unknown.join("、")}`,
+            `unknown or disabled: ${selection.unknown.join(", ")}`)] : []),
+          ...(selection.dotted.length ? [tr(
+            `名字含「.」，无法按线程关闭：${selection.dotted.join("、")}`,
+            `names containing "." cannot be turned off per thread: ${selection.dotted.join(", ")}`)] : []),
         ];
-        const closing = `配置名单：mcp-disabled=${mcpDisabled.join(",") || "无"}，mcp-when-never=${mcpWhenNever}`
-          + `；预计有效关闭名单：${closingUnverified ? "未能核实" : selection.off.join("、") || "无"}`
-          + `；无法核实或无效的名字：${names.join("；") || (closingUnverified ? "未能核实" : "无")}`
-          + "；运行中线程的实际连接状态用 cxb show <线程> 查看";
-        return { status: riskStatus === "ok" && !closingUnverified && !names.length ? "pass" : "warn", detail: `${riskStatus === "unavailable" ? "未能检查 MCP 审批风险" : `有效审批 ${ctx.parsed.globals.approval}；${riskStatus === "warn" ? "MCP 工具可能被拒绝" : "未发现审批风险"}`}；${closing}`,
+        const closing = tr(
+          `配置名单：mcp-disabled=${mcpDisabled.join(",") || "无"}，mcp-when-never=${mcpWhenNever}`,
+          `configured: mcp-disabled=${mcpDisabled.join(",") || "none"}, mcp-when-never=${mcpWhenNever}`)
+          + tr(
+            `；预计有效关闭名单：${closingUnverified ? "未能核实" : selection.off.join("、") || "无"}`,
+            `; expected to be turned off: ${closingUnverified ? "could not be verified" : selection.off.join(", ") || "none"}`)
+          + tr(
+            `；无法核实或无效的名字：${names.join("；") || (closingUnverified ? "未能核实" : "无")}`,
+            `; unverifiable or invalid names: ${names.join("; ") || (closingUnverified ? "could not be verified" : "none")}`)
+          + tr("；运行中线程的实际连接状态用 cxb show <线程> 查看", "; to see the actual connections of a running thread, use cxb show <thread-id>");
+        return { status: riskStatus === "ok" && !closingUnverified && !names.length ? "pass" : "warn", detail: tr(
+          `${riskStatus === "unavailable" ? "未能检查 MCP 审批风险" : `有效审批 ${ctx.parsed.globals.approval}；${riskStatus === "warn" ? "MCP 工具可能被拒绝" : "未发现审批风险"}`}；${closing}`,
+          `${riskStatus === "unavailable" ? "the MCP approval risk could not be checked" : `effective approval ${ctx.parsed.globals.approval}; ${riskStatus === "warn" ? "MCP tools may be rejected" : "no approval risk found"}`}; ${closing}`),
           servers: servers.map((server) => ({ name: server.name, source: server.source, mode: server.effectiveMode, risk: server.risk, recommendation: server.suggestion })),
           mcpDisabled, mcpWhenNever, mcpEffectiveDisabled: selection.off, mcpUnknown: selection.unknown,
           mcpDotted: selection.dotted, mcpUnverified, mcpConfigVerified: configured !== null };
       });
       await check("askUserInput", "warn", async (limit) => {
-        if (!codex || !diagBroker) return { status: "warn", detail: "未检查（codex 不可用）" };
+        if (!codex || !diagBroker) return { status: "warn", detail: tr("未检查（codex 不可用）", "not checked (codex is not available)") };
         const output = await runProcess(codex, ["features", "list"], limit, diagBroker);
         const line = output.split(/\r?\n/).find((line) => /^\s*default_mode_request_user_input\s/.test(line));
-        return line ? { status: "pass", detail: `提问开关存在，cxb 会按线程打开；当前状态：${line}` } : { status: "warn", detail: "提问将退回文字提问" };
+        return line ? { status: "pass", detail: tr(
+          `提问开关存在，cxb 会按线程打开；当前状态：${line}`,
+          `the question switch exists and cxb turns it on per thread; current state: ${line}`) } : { status: "warn", detail: tr("提问将退回文字提问", "questions fall back to plain text") };
       });
       const safeChecks = safeDiagnostic(checks) as DoctorCheck[];
       // notify 的布尔值只是变量存在性标记；通用脱敏按键名隐藏后，这里单独恢复这三个非秘密字段。
@@ -447,7 +526,9 @@ export function createDoctorHandler(overrides: Partial<DoctorDeps> = {}): Comman
       const lines = safeChecks.map((check) => {
         // 每个外部模型名分别脱敏并限长，详细模式仍在同一检查行列出所有模型。
         const allModels = check.name === "models" && Array.isArray(check.models)
-          ? `；全部模型：${check.models.map((model) => safeSummary(String(model.model ?? model.id ?? "未命名"))).join("、")}` : "";
+          ? tr(
+            `；全部模型：${check.models.map((model) => safeSummary(String(model.model ?? model.id ?? "未命名"))).join("、")}`,
+            `; all models: ${check.models.map((model) => safeSummary(String(model.model ?? model.id ?? "unnamed"))).join(", ")}`) : "";
         return `${check.status.toUpperCase()} ${check.name}: ${check.detail}${allModels}`;
       });
       ctx.out.result(`${lines.join("\n")}\nDoctor result: ${ok ? "PASS" : "FAIL"} (warnings: ${summary.warn}, failures: ${summary.fail})\n`);

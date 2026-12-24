@@ -1,3 +1,4 @@
+import { tr } from "../i18n";
 import { childEntry, showChildThread, showSubagents } from "./subagents";
 import { sanitizeForTerminal } from "./terminal-text";
 import { CxbError, rpcFailure, type BrokerRpc, type NotifyRecord, type RunResult, type RunModelSummary, type ThreadSummary, type TurnResult } from "./contracts";
@@ -41,7 +42,9 @@ function printLine(ctx: CommandContext, line: { ts: string; kind: string; text: 
 }
 
 function modelNotice(ctx: CommandContext, model: ModelDisplay) {
-  ctx.out.notice(clean(`模型：${modelLabel(model)}；请求强度：${model.reasoning ?? "-"}`));
+  ctx.out.notice(clean(tr(
+    `模型：${modelLabel(model)}；请求强度：${model.reasoning ?? "-"}`,
+    `Model: ${modelLabel(model)}; requested effort: ${model.reasoning ?? "-"}`)));
 }
 
 function notifyFields(run: RunResult): NotifyOutputFields {
@@ -51,14 +54,22 @@ function notifyFields(run: RunResult): NotifyOutputFields {
 }
 
 function notifyText(record: NotifyRecord): string {
-  if (record.state === "registered" && record.armed === false) return "推送：未推送（wait 已接收）";
+  if (record.state === "registered" && record.armed === false) return tr(
+    "推送：未推送（wait 已接收）",
+    "Notification: not sent (a wait already received the result)");
   switch (record.state) {
-    case "off": return "推送：关闭";
-    case "unavailable": return `推送：不可用${record.reason ? `（${record.reason}）` : ""}`;
-    case "registered": return "推送：已登记";
-    case "sent": return `推送：已投出${record.lastEvent === "ended" ? "（结束）" : record.lastEvent === "pending" ? "（待答）" : ""}`;
-    case "failed": return `推送：失败${record.reason ? `（${record.reason}）` : ""}`;
-    case "dropped": return "推送：已丢弃（broker 重启）";
+    case "off": return tr("推送：关闭", "Notification: off");
+    case "unavailable": return tr(
+      `推送：不可用${record.reason ? `（${record.reason}）` : ""}`,
+      `Notification: unavailable${record.reason ? ` (${record.reason})` : ""}`);
+    case "registered": return tr("推送：已登记", "Notification: registered");
+    case "sent": return tr(
+      `推送：已投出${record.lastEvent === "ended" ? "（结束）" : record.lastEvent === "pending" ? "（待答）" : ""}`,
+      `Notification: sent${record.lastEvent === "ended" ? " (run ended)" : record.lastEvent === "pending" ? " (pending items)" : ""}`);
+    case "failed": return tr(
+      `推送：失败${record.reason ? `（${record.reason}）` : ""}`,
+      `Notification: failed${record.reason ? ` (${record.reason})` : ""}`);
+    case "dropped": return tr("推送：已丢弃（broker 重启）", "Notification: dropped (the broker restarted)");
   }
 }
 
@@ -75,7 +86,9 @@ async function readThreadModel(ctx: CommandContext, ref: ThreadRef, connect: () 
     online = (await rpc.request<{ runs: RunModelSummary[] }>("broker/runs/modelSummaries", { threadIds: [ref.threadId] })).runs;
   } catch (error) {
     if (error instanceof CxbError && error.code === "INTERRUPTED") throw error;
-    ctx.out.notice("无法连接 broker 或读取在线运行摘要，模型来源降级为本地账本");
+    ctx.out.notice(tr(
+      "无法连接 broker 或读取在线运行摘要，模型来源降级为本地账本",
+      "Cannot connect to the broker or read online run summaries; model sources fall back to local records"));
   }
   return threadModelDisplay(ref.threadId, indexModel, disk, online);
 }
@@ -84,24 +97,26 @@ function resultNotice(ctx: CommandContext, run: RunResult, id: string) {
   showSubagents(ctx, run);
   if (run.childrenStop?.cleanupState === "abandoned") return;
   if (run.state === "lost" || run.stopOutcome === "unconfirmed") {
-    ctx.out.notice(`停止中（未确认），先 cxb stop ${id} 核实`);
+    ctx.out.notice(tr(`停止中（未确认），先 cxb stop ${id} 核实`, `Stopping (not confirmed); run cxb stop ${id} to verify it first`));
   } else if (run.status === "interrupted") {
     const reasons: Record<NonNullable<RunResult["interruptReason"]>, string> = {
-      budgetExhausted: "原运行预算已耗尽",
-      budgetIncomplete: "预算证据不完整",
-      convergeDeadline: "子树收敛期限已到",
-      wakeLimit: "汇总轮次数已用尽",
-      autoTurnLimit: "自动父轮次数已用尽",
-      discoveryIncomplete: "子树发现不完整",
-      ownershipConflict: "轮次归属存在冲突",
-      wakeUnknown: "汇总启动结果不明",
-      wakeFailed: "汇总启动失败",
-      goalInactive: "目标禁止自动续轮",
-      rootNoDirectInput: "根线程不能直接输入",
-      abandoned: "已放弃子树清理责任",
-      stallTimeout: "无进展超时", upstreamAccessError: "上游访问报错即停",
-      clientDisconnected: "客户端断开", stop: "主动停止", brokerLost: "broker 失联", goalLoop: "空转刹车", subagentsUnfinished: "子代理未完成" };
-    ctx.out.notice(`已中断（${run.interruptReason ? reasons[run.interruptReason] : "服务器中断"}），可继续：cxb run --resume ${id} --continue`);
+      budgetExhausted: tr("原运行预算已耗尽", "the original run's budget is used up"),
+      budgetIncomplete: tr("预算证据不完整", "budget evidence incomplete"),
+      convergeDeadline: tr("子树收敛期限已到", "the deadline for the sub-agent tree to settle has passed"),
+      wakeLimit: tr("汇总轮次数已用尽", "no summary turns are left"),
+      autoTurnLimit: tr("自动父轮次数已用尽", "no automatic parent turns are left"),
+      discoveryIncomplete: tr("子树发现不完整", "sub-agent discovery incomplete"),
+      ownershipConflict: tr("轮次归属存在冲突", "turn attribution conflicts"),
+      wakeUnknown: tr("汇总启动结果不明", "unclear whether the summary turn started"),
+      wakeFailed: tr("汇总启动失败", "summary turn failed to start"),
+      goalInactive: tr("目标禁止自动续轮", "the goal does not allow automatic continuation"),
+      rootNoDirectInput: tr("根线程不能直接输入", "root thread does not accept direct input"),
+      abandoned: tr("已放弃子树清理责任", "responsibility for cleaning up the sub-agent tree was given up"),
+      stallTimeout: tr("无进展超时", "no progress within the time limit"), upstreamAccessError: tr("上游访问报错即停", "stopped on an upstream access error"),
+      clientDisconnected: tr("客户端断开", "the client disconnected"), stop: tr("主动停止", "stopped on request"), brokerLost: tr("broker 失联", "the broker lost the run"), goalLoop: tr("空转刹车", "idle-loop brake"), subagentsUnfinished: tr("子代理未完成", "sub-agents not finished") };
+    ctx.out.notice(tr(
+      `已中断（${run.interruptReason ? reasons[run.interruptReason] : "服务器中断"}），可继续：cxb run --resume ${id} --continue`,
+      `Interrupted (${run.interruptReason ? reasons[run.interruptReason] : "interrupted by the server"}); to continue: cxb run --resume ${id} --continue`));
   }
 }
 
@@ -114,31 +129,45 @@ function showUpstream(ctx: CommandContext, run: RunResult, output = "") {
 function runDiagnosticLines(run: RunResult): string[] {
   const lines: string[] = [];
   if (run.stall) {
-    const phase = { verifying: "核实中", resumed: "已恢复", stopping: "停止中", deferred: "等待轮次归属落定" }[run.stall.phase];
-    lines.push(`无进展：期限 ${Math.floor(run.stall.timeoutMs / 1000)} 秒；最近到期 ${new Date(run.stall.expiredAt).toISOString()}（已 ${Math.floor(run.stall.idleMs / 1000)} 秒无进展）；${phase}`);
+    const phase = { verifying: tr("核实中", "checking"), resumed: tr("已恢复", "progress resumed"), stopping: tr("停止中", "stopping"), deferred: tr("等待轮次归属落定", "waiting for turn attribution to settle") }[run.stall.phase];
+    lines.push(tr(
+      `无进展：期限 ${Math.floor(run.stall.timeoutMs / 1000)} 秒；最近到期 ${new Date(run.stall.expiredAt).toISOString()}（已 ${Math.floor(run.stall.idleMs / 1000)} 秒无进展）；${phase}`,
+      `No progress: limit ${Math.floor(run.stall.timeoutMs / 1000)} seconds; last expired ${new Date(run.stall.expiredAt).toISOString()} (no progress for ${Math.floor(run.stall.idleMs / 1000)} seconds); ${phase}`));
   }
   if (run.stopDiagnostics && (run.state === "stopping" || run.stopOutcome === "unconfirmed")) {
     const diagnostics = run.stopDiagnostics;
-    const reply = diagnostics.interruptReply === null ? "等待回包" : { ok: "成功", error: "失败", timeout: "超时" }[diagnostics.interruptReply];
+    const reply = diagnostics.interruptReply === null ? tr("等待回包", "waiting for the reply") : { ok: tr("成功", "succeeded"), error: tr("失败", "failed"), timeout: tr("超时", "timed out") }[diagnostics.interruptReply];
     const interrupt = diagnostics.interruptSent
-      ? `已发出 ${new Date(diagnostics.interruptSentAt!).toISOString()}（${reply}）` : "未发出";
-    lines.push(`停止诊断：${stopStageDescription(diagnostics, run.stopCheck)}；开始 ${new Date(diagnostics.startedAt).toISOString()}；interrupt ${interrupt}`);
+      ? tr(
+        `已发出 ${new Date(diagnostics.interruptSentAt!).toISOString()}（${reply}）`,
+        `sent ${new Date(diagnostics.interruptSentAt!).toISOString()} (${reply})`) : tr("未发出", "not sent");
+    lines.push(tr(
+      `停止诊断：${stopStageDescription(diagnostics, run.stopCheck)}；开始 ${new Date(diagnostics.startedAt).toISOString()}；interrupt ${interrupt}`,
+      `Stop diagnostics: ${stopStageDescription(diagnostics, run.stopCheck)}; started ${new Date(diagnostics.startedAt).toISOString()}; interrupt ${interrupt}`));
   }
   for (const late of (run.stopDiagnostics?.lateTurns ?? []).slice(-5)) {
     const thread = clean(late.threadId.slice(0, 8));
     const turn = clean(late.turnId.slice(0, 8));
-    const outcome = late.outcome === "stopping" ? "补停中"
-      : late.outcome === "stopped" ? "已补停" : `补停未确认（${clean(late.reason ?? "原因未知")}）`;
-    lines.push(`确认停止后线程 ${thread} 又自动开了一轮 ${turn}，${outcome}`);
+    const outcome = late.outcome === "stopping" ? tr("补停中", "being stopped")
+      : late.outcome === "stopped" ? tr("已补停", "stopped as well") : tr(
+        `补停未确认（${clean(late.reason ?? "原因未知")}）`,
+        `not confirmed as stopped (${clean(late.reason ?? "reason unknown")})`);
+    lines.push(tr(
+      `确认停止后线程 ${thread} 又自动开了一轮 ${turn}，${outcome}`,
+      `After the stop was confirmed, thread ${thread} started another turn ${turn} by itself: ${outcome}`));
   }
   const children = run.childUpstreamErrors ?? [];
   for (const child of children.slice(0, 5)) {
     const error = child.upstreamError;
-    const status = run.state === "ended" || run.state === "lost" ? "运行已结束"
-      : error.willRetry === true ? "仍在重试" : error.willRetry === false ? "已报告终止错误" : "重试状态未知";
-    lines.push(`子代理 ${clean(child.threadId.slice(0, 8))} 最近上游报错：${upstreamLabel(error)}；${error.count} 次；${status}`);
+    const status = run.state === "ended" || run.state === "lost" ? tr("运行已结束", "the run has ended")
+      : error.willRetry === true ? tr("仍在重试", "still retrying") : error.willRetry === false ? tr("已报告终止错误", "a final error was reported") : tr("重试状态未知", "retry state unknown");
+    lines.push(tr(
+      `子代理 ${clean(child.threadId.slice(0, 8))} 最近上游报错：${upstreamLabel(error)}；${error.count} 次；${status}`,
+      `Latest upstream error of sub-agent ${clean(child.threadId.slice(0, 8))}: ${upstreamLabel(error)}; ${error.count} times; ${status}`));
   }
-  if (children.length > 5) lines.push(`另有 ${children.length - 5} 个子代理有报错`);
+  if (children.length > 5) lines.push(tr(
+    `另有 ${children.length - 5} 个子代理有报错`,
+    `${children.length - 5} more sub-agents reported errors`));
   return lines;
 }
 
@@ -170,7 +199,7 @@ async function localResult(ctx: CommandContext, ref: ThreadRef, connect: () => P
   const sharedConnect = () => connection ??= connect();
   const model = await readThreadModel(ctx, ref, sharedConnect, index.model, disk);
   modelNotice(ctx, model);
-  if (!run) throw new CxbError("NOT_FOUND", "线程没有运行记录", { id: ref.threadId });
+  if (!run) throw new CxbError("NOT_FOUND", tr("线程没有运行记录", "The thread has no run record"), { id: ref.threadId });
   const mcp = await readThreadMcp(ctx, ref, sharedConnect, run);
   let onlineDiagnostic: { convergenceDiagnostic: ConvergenceDiagnostic | null; convergenceDiagnosticStatus: "current" | "none" | "unavailable" } | undefined;
   if (run.state === "running" || run.state === "stopping") {
@@ -178,12 +207,12 @@ async function localResult(ctx: CommandContext, ref: ThreadRef, connect: () => P
       const rpc = await sharedConnect();
       const reply = await rpc.request<{ diagnostic: ConvergenceDiagnostic | null }>(
         "broker/runs/convergenceDiagnostics", { runId: run.runId }, { timeoutMs: 3000 });
-      if (!("diagnostic" in reply)) throw new Error("诊断接口没有返回快照状态");
+      if (!("diagnostic" in reply)) throw new Error(tr("诊断接口没有返回快照状态", "The diagnostics call returned no snapshot state"));
       onlineDiagnostic = { convergenceDiagnostic: reply.diagnostic, convergenceDiagnosticStatus: reply.diagnostic === null ? "none" : "current" };
     } catch (error) {
       if (error instanceof CxbError && error.code === "INTERRUPTED") throw error;
       onlineDiagnostic = { convergenceDiagnostic: null, convergenceDiagnosticStatus: "unavailable" };
-      ctx.out.notice("无当前诊断（broker 离线或查询未按期返回）");
+      ctx.out.notice(tr("无当前诊断（broker 离线或查询未按期返回）", "No current diagnostics (the broker is offline or did not answer in time)"));
     }
   }
   const last = resultTurn(run);
@@ -191,8 +220,10 @@ async function localResult(ctx: CommandContext, ref: ThreadRef, connect: () => P
   notifyNotice(ctx, run);
   if (run.state === "running" || run.state === "stopping" || resultPending(run)) {
     const stage = run.subagentJoin && run.finalTurnId === undefined && last?.ready === "ready" ? last : undefined;
-    if (stage) { ctx.out.notice("阶段结果（运行尚未完成）"); ctx.out.result(stage.output); }
-    ctx.out.notice(`结果尚未就绪，请用 cxb wait ${ref.shortId ?? ref.threadId}`);
+    if (stage) { ctx.out.notice(tr("阶段结果（运行尚未完成）", "Interim result (the run has not finished)")); ctx.out.result(stage.output); }
+    ctx.out.notice(tr(
+      `结果尚未就绪，请用 cxb wait ${ref.shortId ?? ref.threadId}`,
+      `The result is not ready yet; use cxb wait ${ref.shortId ?? ref.threadId}`));
     showUpstream(ctx, run, stage?.output);
     ctx.out.resultJson({ ok: true, command: "show", ...ref, ...model, mode: "result", runId: run.runId, state: run.state,
       ...convergenceFields(run), ...onlineDiagnostic, ...(mcp ? { mcpStatus: mcp } : {}), ...selectedResultFields(run), ...upstreamFields(run), ...diagnosticFields(run), ...newInterruptFields(run), ...notifyFields(run), ...(stage ? { result: stage.output, stageResult: true } : {}),
@@ -207,10 +238,12 @@ async function localResult(ctx: CommandContext, ref: ThreadRef, connect: () => P
   if (!last) {
     const failure = ref.shortId ? ownLogLines(readRunLog(ctx.workspace.workspaceDir, ref.shortId) ?? [])
       .filter((line) => line.runId === run.runId && line.event === "startFailed").at(-1) : null;
-    if (run.subagentJoin) ctx.out.notice("最终结果不可用（unavailable）");
-    else ctx.out.notice(failure ? String(redactParams(failure.text)) : "运行启动失败，没有生成轮次");
+    if (run.subagentJoin) ctx.out.notice(tr("最终结果不可用（unavailable）", "The final result is unavailable"));
+    else ctx.out.notice(failure ? String(redactParams(failure.text)) : tr("运行启动失败，没有生成轮次", "The run failed to start; no turn was created"));
   }
-  ctx.out.progress(`结果来自本地；运行 ${run.runId}，状态 ${run.state}/${run.status ?? "未知"}`);
+  ctx.out.progress(tr(
+    `结果来自本地；运行 ${run.runId}，状态 ${run.state}/${run.status ?? "未知"}`,
+    `The result comes from local records; run ${run.runId}, state ${run.state}/${run.status ?? "unknown"}`));
   return 0 as const;
 }
 
@@ -230,10 +263,10 @@ const TURN_STATUSES = new Set(["inProgress", "completed", "failed", "interrupted
 /** 轮次分页的一页：data 必须是数组；空页不得带续页游标；轮次要有非空 id 与四种状态之一。 */
 function checkedTurn(page: { data?: unknown; nextCursor?: unknown }): ServerTurn | undefined {
   if (!Array.isArray(page?.data) || !(page.nextCursor === null || typeof page.nextCursor === "string")
-    || (page.data.length === 0 && page.nextCursor !== null)) throw new CxbError("CODEX_FAILED", "服务器轮次分页回包损坏");
+    || (page.data.length === 0 && page.nextCursor !== null)) throw new CxbError("CODEX_FAILED", tr("服务器轮次分页回包损坏", "The server's turn page reply is corrupt"));
   const turn = page.data[0] as ServerTurn | undefined;
   if (turn !== undefined && (typeof turn?.id !== "string" || !turn.id || !TURN_STATUSES.has(turn.status))) {
-    throw new CxbError("CODEX_FAILED", "服务器轮次分页回包损坏");
+    throw new CxbError("CODEX_FAILED", tr("服务器轮次分页回包损坏", "The server's turn page reply is corrupt"));
   }
   return turn;
 }
@@ -249,11 +282,11 @@ async function turnItems(rpc: BrokerRpc, threadId: string, turnId: string): Prom
     });
     if (!Array.isArray(page.data) || !(page.nextCursor === null || typeof page.nextCursor === "string")
       || page.data.some((entry) => entry.turnId !== turnId || !entry.item || typeof entry.item.type !== "string")) {
-      throw new CxbError("CODEX_FAILED", "服务器条目分页回包损坏");
+      throw new CxbError("CODEX_FAILED", tr("服务器条目分页回包损坏", "The server's item page reply is corrupt"));
     }
     items.push(...page.data.map((entry) => entry.item));
     cursor = page.nextCursor;
-    if (cursor !== null && (!cursor || seen.has(cursor) || !page.data.length)) throw new CxbError("CODEX_FAILED", "服务器条目分页游标没有前进");
+    if (cursor !== null && (!cursor || seen.has(cursor) || !page.data.length)) throw new CxbError("CODEX_FAILED", tr("服务器条目分页游标没有前进", "The server's item page cursor did not advance"));
     if (cursor !== null) seen.add(cursor);
   } while (cursor !== null);
   return items;
@@ -268,10 +301,12 @@ async function legacyTurnItems(rpc: BrokerRpc, threadId: string, turnId: string)
     threadId, cursor: null, limit: 1, sortDirection: "desc", itemsView: "full",
   });
   const turn = checkedTurn(page) as (ServerTurn & { itemsView?: unknown }) | undefined;
-  if (!turn || turn.id !== turnId) throw new CxbError("CODEX_FAILED", "服务器最新轮次在读取期间变化，请重试");
+  if (!turn || turn.id !== turnId) throw new CxbError("CODEX_FAILED", tr(
+    "服务器最新轮次在读取期间变化，请重试",
+    "The server's latest turn changed while it was being read; try again"));
   if (turn.itemsView !== "full" || !Array.isArray(turn.items)
     || turn.items.some((item) => !item || typeof item.type !== "string")) {
-    throw new CxbError("CODEX_FAILED", "服务器没有给出最新轮次的完整条目");
+    throw new CxbError("CODEX_FAILED", tr("服务器没有给出最新轮次的完整条目", "The server did not return the complete items of the latest turn"));
   }
   return turn.items;
 }
@@ -289,7 +324,9 @@ async function serverResult(ctx: CommandContext, rpc: BrokerRpc, ref: ThreadRef,
     }));
   } catch (error) {
     if (!unsupported(error)) throw error;
-    throw new CxbError("CODEX_FAILED", "服务器不支持轮次分页（thread/turns/list），无法从服务器读取结果；去掉 --server 可查看本地结果");
+    throw new CxbError("CODEX_FAILED", tr(
+      "服务器不支持轮次分页（thread/turns/list），无法从服务器读取结果；去掉 --server 可查看本地结果",
+      "The server does not support turn pages (thread/turns/list), so the result cannot be read from it; drop --server to see the local result"));
   }
   if (turn) {
     let items: ServerItem[];
@@ -297,7 +334,7 @@ async function serverResult(ctx: CommandContext, rpc: BrokerRpc, ref: ThreadRef,
       items = await turnItems(rpc, ref.threadId, turn.id);
     } catch (error) {
       if (!unsupported(error)) throw error;
-      ctx.out.progress("服务器不支持条目分页，改用单轮完整读取");
+      ctx.out.progress(tr("服务器不支持条目分页，改用单轮完整读取", "The server does not support item pages; reading the whole turn instead"));
       items = await legacyTurnItems(rpc, ref.threadId, turn.id);
     }
     turn = { ...turn, items };
@@ -307,14 +344,16 @@ async function serverResult(ctx: CommandContext, rpc: BrokerRpc, ref: ThreadRef,
   modelNotice(ctx, model);
   ctx.out.result(result.output);
   if (turn?.status === "failed" && turn.error != null) {
-    ctx.out.result(`${result.output && !result.output.endsWith("\n") ? "\n" : ""}错误：${turnErrorLine(turn.error)}\n`);
+    ctx.out.result(tr(
+      `${result.output && !result.output.endsWith("\n") ? "\n" : ""}错误：${turnErrorLine(turn.error)}\n`,
+      `${result.output && !result.output.endsWith("\n") ? "\n" : ""}Error: ${turnErrorLine(turn.error)}\n`));
     const info = turnCodexErrorInfo(turn.error);
-    if (info != null) ctx.out.result(`codexErrorInfo：${diagnosticLine(info)}\n`);
+    if (info != null) ctx.out.result(tr(`codexErrorInfo：${diagnosticLine(info)}\n`, `codexErrorInfo: ${diagnosticLine(info)}\n`));
   }
   ctx.out.resultJson({ ok: true, command: "show", ...ref, ...model, mode: "result", runId: null, status: turn?.status ?? null,
     result: result.output, outputSource: result.outputSource, updatedAt: null,
     ...(turn?.status === "failed" && turn.error != null ? { error: redactParams(turn.error) } : {}) });
-  ctx.out.progress("结果来自服务器");
+  ctx.out.progress(tr("结果来自服务器", "The result comes from the server"));
   return 0 as const;
 }
 
@@ -343,19 +382,30 @@ async function showLog(ctx: CommandContext, ref: ThreadRef, connect: () => Promi
       input: clean(run.input), items: lines, turns: run.turns.map((turn) => ({ ...turn, output: clean(turn.output), error: redactParams(turn.error) })),
       ...(ctx.parsed.options.full ? { meta: redactParams(run.meta), interruptReason: run.interruptReason, stopOutcome: run.stopOutcome,
         progress: redactParams(run.progress) } : {}) };
-    ctx.out.result(`运行 ${run.runId} ${run.state}/${run.status ?? "未知"} ${new Date(run.startedAt).toISOString()}\n用户：${entry.input}\n`);
+    ctx.out.result(tr(
+      `运行 ${run.runId} ${run.state}/${run.status ?? "未知"} ${new Date(run.startedAt).toISOString()}\n用户：${entry.input}\n`,
+      `Run ${run.runId} ${run.state}/${run.status ?? "unknown"} ${new Date(run.startedAt).toISOString()}\nUser: ${entry.input}\n`));
     for (const line of incompleteLines(run)) ctx.out.notice(line);
     showUpstream(ctx, run);
-    ctx.out.result(clean(`请求模型：${entry.model ?? "-"}；请求强度：${entry.reasoning ?? "-"}\n`));
+    ctx.out.result(clean(tr(
+      `请求模型：${entry.model ?? "-"}；请求强度：${entry.reasoning ?? "-"}\n`,
+      `Requested model: ${entry.model ?? "-"}; requested effort: ${entry.reasoning ?? "-"}\n`)));
     for (const line of lines) ctx.out.result(`${line.ts} ${line.text}\n`);
     for (const turn of entry.turns) {
-      if (turn.reroute) ctx.out.result(clean(`轮次 ${turn.turnId}${rerouteLabel(turn.reroute)}：${turn.reroute.fromModel} → ${turn.reroute.toModel}；原因：${turn.reroute.reason}\n`));
-      ctx.out.result(`Codex：${turn.output}\n`);
-      if (turn.error != null) ctx.out.result(`错误：${turnErrorLine(turn.error)}\n`);
+      if (turn.reroute) ctx.out.result(clean(tr(
+        `轮次 ${turn.turnId}${rerouteLabel(turn.reroute)}：${turn.reroute.fromModel} → ${turn.reroute.toModel}；原因：${turn.reroute.reason}\n`,
+        `Turn ${turn.turnId}${rerouteLabel(turn.reroute)}: ${turn.reroute.fromModel} → ${turn.reroute.toModel}; reason: ${turn.reroute.reason}\n`)));
+      ctx.out.result(tr(`Codex：${turn.output}\n`, `Codex: ${turn.output}\n`));
+      if (turn.error != null) ctx.out.result(tr(`错误：${turnErrorLine(turn.error)}\n`, `Error: ${turnErrorLine(turn.error)}\n`));
     }
-    if (entry.pendingReroute) ctx.out.result(clean(`运行中轮次 ${entry.pendingReroute.turnId}${rerouteLabel(entry.pendingReroute)}：${entry.pendingReroute.fromModel} → ${entry.pendingReroute.toModel}；原因：${entry.pendingReroute.reason}\n`));
-    if (ctx.parsed.options.full) ctx.out.result(`元数据：${safeSummary({ meta: run.meta, interruptReason: run.interruptReason,
-      stopOutcome: run.stopOutcome, progress: run.progress })}\n`);
+    if (entry.pendingReroute) ctx.out.result(clean(tr(
+      `运行中轮次 ${entry.pendingReroute.turnId}${rerouteLabel(entry.pendingReroute)}：${entry.pendingReroute.fromModel} → ${entry.pendingReroute.toModel}；原因：${entry.pendingReroute.reason}\n`,
+      `Running turn ${entry.pendingReroute.turnId}${rerouteLabel(entry.pendingReroute)}: ${entry.pendingReroute.fromModel} → ${entry.pendingReroute.toModel}; reason: ${entry.pendingReroute.reason}\n`)));
+    if (ctx.parsed.options.full) ctx.out.result(tr(
+      `元数据：${safeSummary({ meta: run.meta, interruptReason: run.interruptReason,
+      stopOutcome: run.stopOutcome, progress: run.progress })}\n`,
+      `Metadata: ${safeSummary({ meta: run.meta, interruptReason: run.interruptReason,
+      stopOutcome: run.stopOutcome, progress: run.progress })}\n`));
     return entry;
   });
   ctx.out.resultJson({ ok: true, command: "show", ...ref, ...model, mode: "log", runs });
@@ -363,7 +413,7 @@ async function showLog(ctx: CommandContext, ref: ThreadRef, connect: () => Promi
 }
 
 interface Snapshot extends ConvergenceSummary { thread: ThreadSummary; run: RunResult | null; revision?: number }
-const PROGRESS_LABELS: Record<string, string> = { "turn/started": "轮次开始", "turn/completed": "轮次完成", "item/started": "条目开始", "item/completed": "条目完成" };
+const PROGRESS_LABELS: Record<string, string> = { "turn/started": tr("轮次开始", "Turn started"), "turn/completed": tr("轮次完成", "Turn completed"), "item/started": tr("条目开始", "Item started"), "item/completed": tr("条目完成", "Item completed") };
 /** 上游进展通知 → 显示行；只认 `source` 线程上的（null 表示还不知道该认哪个线程，一律丢弃）。 */
 function renderNotification(method: string, raw: unknown, source: string | null) {
   const p = raw as { threadId?: string; turn?: { id?: string }; item?: { type?: string; id?: string; text?: string } } | null;
@@ -466,7 +516,7 @@ async function follow(ctx: CommandContext, rpc: BrokerRpc, ref: ThreadRef, signa
       else handle(method, params);
     } catch (error) { reject(error); }
   });
-  const close = rpc.onClose(() => reject(new CxbError("BROKER_UNAVAILABLE", "跟随期间 broker 连接断开")));
+  const close = rpc.onClose(() => reject(new CxbError("BROKER_UNAVAILABLE", tr("跟随期间 broker 连接断开", "The broker disconnected while following"))));
   try {
     snapshot = await Promise.race([rpc.request<Snapshot>("broker/threads/watch", { threadId: ref.threadId }), failure]);
     runId = snapshot.run?.runId ?? snapshot.thread.lastRunId;
@@ -503,7 +553,7 @@ async function follow(ctx: CommandContext, rpc: BrokerRpc, ref: ThreadRef, signa
     const indexModel = snapshot.thread.model;
     const model = await readThreadModel(ctx, ref, async () => rpc, indexModel).catch((error: unknown) => {
       keep(error);
-      ctx.out.notice("本地账本无法读取，模型来源降级为线程索引");
+      ctx.out.notice(tr("本地账本无法读取，模型来源降级为线程索引", "Local records cannot be read; model sources fall back to the thread index"));
       return threadModelDisplay(ref.threadId, indexModel, [], []);
     });
     // 最终输出前按本运行现取一次 broker 当前值（含 terminal:false 的最后一行）。
@@ -512,7 +562,9 @@ async function follow(ctx: CommandContext, rpc: BrokerRpc, ref: ThreadRef, signa
     const run = chosen && runId ? await finalCoverage(rpc, { threadId: ref.threadId, runId, workspaceDir: ctx.workspace.workspaceDir, signal }, chosen) : chosen;
     modelNotice(ctx, model);
     const unconfirmed = run && isUnconfirmedRun(run);
-    if (!unconfirmed) ctx.out.result(`运行结束：${run?.status ?? "无运行"}${runId ? `（${runId}）` : ""}\n`);
+    if (!unconfirmed) ctx.out.result(tr(
+      `运行结束：${run?.status ?? "无运行"}${runId ? `（${runId}）` : ""}\n`,
+      `Run ended: ${run?.status ?? "no run"}${runId ? ` (${runId})` : ""}\n`));
     const hasConvergence = run && (run.finalTurnId !== undefined || run.subagentJoin);
     if (hasConvergence) { showSubagents(ctx, run); ctx.out.result(resultTurn(run)?.output ?? ""); }
     else if (run) for (const line of incompleteLines(run)) ctx.out.notice(line);
@@ -533,14 +585,18 @@ export const show: CommandHandler = async (ctx) => {
       const resolved = await resolveThreadViaBroker(rpc, id, { passThrough: !!options.server });
       const lifecycle = resolved.summary?.lifecycle;
       // 待核实的归档或删除照样提示（与本地分支一致）；--server 的 JSON 一并带出记录。
-      if (lifecycle) ctx.out.notice(`${lifecycleLabel(lifecycle)}：${lifecycleHint(lifecycle.kind, lifecycle.phase, resolved.shortId ?? resolved.threadId)}`);
+      if (lifecycle) ctx.out.notice(tr(
+        `${lifecycleLabel(lifecycle)}：${lifecycleHint(lifecycle.kind, lifecycle.phase, resolved.shortId ?? resolved.threadId)}`,
+        `${lifecycleLabel(lifecycle)}: ${lifecycleHint(lifecycle.kind, lifecycle.phase, resolved.shortId ?? resolved.threadId)}`));
       const ref = { threadId: resolved.threadId, shortId: resolved.shortId, ...(lifecycle ? { lifecycle } : {}) };
       return options.follow ? await follow(ctx, rpc, ref, session.signal) : await serverResult(ctx, rpc, ref, resolved.summary?.model ?? null);
     }
     const ref = resolveThreadLocal(ctx.workspace.workspaceDir, id);
     if (options.tree) return showTreeLog(ctx, ref);
     if (ref.lifecycle) {
-      ctx.out.notice(`${lifecycleLabel(ref.lifecycle)}：${lifecycleHint(ref.lifecycle.kind, ref.lifecycle.phase, ref.shortId ?? ref.threadId)}`);
+      ctx.out.notice(tr(
+        `${lifecycleLabel(ref.lifecycle)}：${lifecycleHint(ref.lifecycle.kind, ref.lifecycle.phase, ref.shortId ?? ref.threadId)}`,
+        `${lifecycleLabel(ref.lifecycle)}: ${lifecycleHint(ref.lifecycle.kind, ref.lifecycle.phase, ref.shortId ?? ref.threadId)}`));
       // purge 已删索引、只剩记录：没有本地结果可显示，--json 带出记录供调用方判断。
       if (!readThreadIndex(ctx.workspace.workspaceDir).some((entry) => entry.threadId === ref.threadId)) {
         const model = await readThreadModel(ctx, ref, session.connect, null);

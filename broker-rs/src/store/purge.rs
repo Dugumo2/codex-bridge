@@ -1,5 +1,6 @@
 //! purge 的磁盘阶段：先准备清单，再持久化删除标记，最后逐项删除。
 use super::{disk::Disk, StoreError};
+use crate::i18n::{tr, trf};
 use crate::runs::{PurgeFailure, PurgePlan, PurgeReport, RunRecord, ThreadIndexFile};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -126,7 +127,11 @@ impl Disk {
         }
         include_rotated_logs(&mut plan);
         if !plan.files.iter().all(|file| valid_file(file)) {
-            return Err(std::io::Error::other("删除清单含无效的文件标识").into());
+            return Err(std::io::Error::other(tr(
+                "删除清单含无效的文件标识",
+                "The deletion list contains an invalid file identifier",
+            ))
+            .into());
         }
         Ok(plan)
     }
@@ -137,7 +142,11 @@ impl Disk {
             ..Default::default()
         };
         if !work.plan.files.iter().all(|file| valid_file(file)) {
-            return Err(std::io::Error::other("删除清单含无效的文件标识").into());
+            return Err(std::io::Error::other(tr(
+                "删除清单含无效的文件标识",
+                "The deletion list contains an invalid file identifier",
+            ))
+            .into());
         }
         // 标记必须先成功落盘；否则一个文件都不删除。
         self.write_json(
@@ -147,7 +156,11 @@ impl Disk {
         for file in &work.plan.files {
             self.gate.check()?;
             if work.ticket.result().is_some() {
-                return Err(std::io::Error::other("删除任务已取消").into());
+                return Err(std::io::Error::other(tr(
+                    "删除任务已取消",
+                    "The deletion task was cancelled",
+                ))
+                .into());
             }
             self.check_epoch("broker.json")?;
             // JSON 文件还须检查它自己的 epoch；日志没有 JSON 外壳。
@@ -159,7 +172,10 @@ impl Disk {
                     Err(error) => {
                         report.failed.push(PurgeFailure {
                             path: file.clone(),
-                            reason: format!("无法核实文件：{error}"),
+                            reason: trf!(
+                                "无法核实文件：{error}",
+                                "Cannot verify the file: {error}"
+                            ),
                         });
                         continue;
                     }
@@ -177,7 +193,7 @@ impl Disk {
                 }
                 Err(error) => report.failed.push(PurgeFailure {
                     path: file.clone(),
-                    reason: format!("删除失败：{error}"),
+                    reason: trf!("删除失败：{error}", "Deletion failed: {error}"),
                 }),
             }
         }

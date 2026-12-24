@@ -3,6 +3,7 @@
 //! 状态包括跨认领保留的线程记录。step 返回新状态和动作，外部 I/O 由
 //! core 执行。本模块仅依赖标准库、proto 与 serde_json。
 
+use crate::i18n::tr;
 use crate::proto::{self, code};
 use crate::runs::upstream_error::{UpstreamError, UpstreamErrorSource};
 use crate::runs::{ReleaseKind, RunOpen};
@@ -1481,7 +1482,10 @@ impl Machine {
                     request.id.clone(),
                     proto::error_object(
                         -32001,
-                        "线程正在删除本地记录",
+                        tr(
+                            "线程正在删除本地记录",
+                            "The thread's local records are being deleted",
+                        ),
                         Some(json!({"reason":"purgePending"})),
                     ),
                 ),
@@ -1631,7 +1635,10 @@ impl Machine {
                     send_error(
                         &request,
                         code::GENERAL_ERROR,
-                        "子线程释放责任表已满，请稍后重试",
+                        tr(
+                            "子线程释放责任表已满，请稍后重试",
+                            "The table of sub-threads to release is full; try again later",
+                        ),
                         actions,
                     );
                     return;
@@ -1706,7 +1713,10 @@ impl Machine {
                     send_error(
                         &request,
                         -32602,
-                        "cxbRunPolicy 必须是有效的运行策略",
+                        tr(
+                            "cxbRunPolicy 必须是有效的运行策略",
+                            "cxbRunPolicy must be a valid run policy",
+                        ),
                         actions,
                     );
                 }
@@ -1757,7 +1767,10 @@ impl Machine {
                     send_error(
                         &request,
                         -32602,
-                        "cxbConvergence 必须是有效的独立收敛配置",
+                        tr(
+                            "cxbConvergence 必须是有效的独立收敛配置",
+                            "cxbConvergence must be a valid, separate convergence configuration",
+                        ),
                         actions,
                     );
                 }
